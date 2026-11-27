@@ -48,3 +48,12 @@ ADR 0011 把提示词压缩到 3,774 → 937 字符量级之后，暴露了另�
   改文案必须同步测试。本轮已统一改为 `工单 ticket-` 与 `仓库规则：动手前读`，并把这个易碎点记在
   `dispatch-prompt-budget.boot.spec.ts` 的过滤注释里。
 - 内容段落的排版（中英文之间空格、全角标点）由出单方决定，渲染层不做二次改写——改写用户原文比排版不齐更糟。
+
+## 参考
+
+- Anthropic 关于用显式标签/分节组织提示词的说明（XML 标签是它们推荐的分隔机制，本仓选择更轻的 Markdown 标题）：
+  https://academy.claude.com/zh-TW/courses/building-with-the-claude-api/structure-with-xml-tags
+- AGENTS.md 开放式标准的社区解读（同一份规则文档同时被人与 30+ agent 读取，版式以 Markdown 标题为主）：
+  https://www.morphllm.com/agents-md-guide
+- 中文文案排版指北（中文与英文/数字之间加空格、全角与半角标点的边界）：
+  https://github.com/sparanoid/chinese-copywriting-guidelines
