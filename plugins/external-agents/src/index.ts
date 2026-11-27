@@ -40,6 +40,7 @@ import { ExternalAgentConfigStore } from './config-store.ts'
 import { inspectWorkspaceGitStatus } from './git-status.ts'
 import { ExternalAgentCatalog } from './llm-providers.ts'
 import { HostToolsMcpBridge } from './mcp-bridge.ts'
+import { installPromptImageAdmissionBridge } from './image-admission-bridge.ts'
 import { ExternalQuotaStore } from './quota-store.ts'
 import { ExternalSessionStore } from './session-store.ts'
 import { registerExternalSubagents } from './subagent-bridge.ts'
@@ -183,6 +184,17 @@ export class ExternalAgentsService extends TypertRemoteService {
       },
     })
     this.ctx.effect(() => disposeTurnDriver, 'external-agents: turn driver')
+
+    const imageAdmissionBridge = installPromptImageAdmissionBridge({
+      ctx: this.ctx,
+      resolveExternalAgentId: (sessionId) => {
+        const agentId = this.readSessionAgentId(sessionId)
+        return agentId === 'native' ? undefined : agentId
+      },
+      resolveSupportsImage: agentId => adapters.get(agentId)?.supportsImage ?? true,
+    })
+    this.ctx.effect(() => imageAdmissionBridge.dispose, 'external-agents: prompt image admission bridge')
+    await imageAdmissionBridge.ready
 
     this.ctx.effect(() => async () => {
       await Promise.allSettled([...adapters.values()].map(adapter => adapter.dispose?.()))

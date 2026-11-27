@@ -149,6 +149,8 @@ export interface ExternalAgentAdapter {
   readonly label: string
   readonly command: string
   readonly permissionModes: readonly AgentPermissionOption[]
+  /** Whether the adapter accepts image inputs; omitted defaults to `true`. */
+  readonly supportsImage?: boolean
   /** Selectable reasoning levels the CLI exposes for every model; absent when it has no effort control. */
   readonly reasoning?: AgentReasoning
   readonly defaultPermissionMode?: string
