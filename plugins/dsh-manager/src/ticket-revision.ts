@@ -13,6 +13,8 @@ export interface TicketRevisionPatch {
   readonly mandateScope?: string | undefined
   readonly acceptanceCriteria?: string | undefined
   readonly scratchDir?: string | undefined
+  /** `human` (default) or `auto`; an empty string resets to the default. */
+  readonly closePolicy?: 'human' | 'auto' | '' | undefined
   readonly worktree?: Partial<TicketWorktreePlan> | undefined
 }
 
@@ -72,6 +74,19 @@ export function applyTicketRevision(
     changed.push('mandate.scope')
   }
 
+  if (patch.closePolicy !== undefined) {
+    const policy = patch.closePolicy === 'auto' ? 'auto' : undefined
+    if (policy !== record.closePolicy) {
+      if (policy === undefined) {
+        const cleared: TicketRecord = { ...next }
+        delete cleared.closePolicy
+        next = cleared
+      } else {
+        next = { ...next, closePolicy: policy }
+      }
+      changed.push('closePolicy')
+    }
+  }
   if (patch.acceptanceCriteria !== undefined) {
     const acceptance = patch.acceptanceCriteria.trim()
     const normalized = acceptance === '' ? undefined : acceptance

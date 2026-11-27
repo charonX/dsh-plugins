@@ -108,6 +108,8 @@ export const ticketRecord = z.object({
   scratchDir: z.string().optional(),
   /** Prerequisite root ticket IDs that must reach `ended` before this ticket dispatches. */
   dependsOn: z.array(z.string()).optional(),
+  /** How the ticket ends once review passes: `human` acceptance (default) or `auto`. */
+  closePolicy: z.enum(['human', 'auto']).optional(),
   /** Existing ticket ID that absorbed/resolved this work (duplicate/subsumed tracking). */
   supersededBy: z.string().optional(),
   /** Epoch millis when the ticket was accepted. */

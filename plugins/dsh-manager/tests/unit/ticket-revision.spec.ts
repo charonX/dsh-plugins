@@ -65,3 +65,22 @@ describe('ticket-revision', () => {
     expect(todoTicket.updatedAt).toBe(1)
   })
 })
+
+describe('closePolicy revision', () => {
+  test('sets auto, keeps it unchanged when repeated, and clears back to the human default', () => {
+    const base: TicketRecord = { ...todoTicket }
+    const auto = applyTicketRevision(base, { closePolicy: 'auto' }, 5_000)
+    expect(auto.ok).toBe(true)
+    if (!auto.ok) return
+    expect(auto.record.closePolicy).toBe('auto')
+    expect(auto.changed).toContain('closePolicy')
+
+    expect(applyTicketRevision(auto.record, { closePolicy: 'auto' }, 6_000).ok).toBe(false)
+
+    const cleared = applyTicketRevision(auto.record, { closePolicy: '' }, 7_000)
+    expect(cleared.ok).toBe(true)
+    if (!cleared.ok) return
+    expect(cleared.record.closePolicy).toBeUndefined()
+    expect(cleared.changed).toContain('closePolicy')
+  })
+})

@@ -17,6 +17,7 @@ import z from '@deepseek-ai/schemastery'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { resolveAgentModelOptions } from './agent-model-options.ts'
 import type { EvalRecord, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
+import { closePolicyOf } from './review/close-policy.ts'
 import { POLICY_VERSION, abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
 import {
   acceptCandidateInputSchema,
@@ -1534,6 +1535,13 @@ export class DshManagerSteward extends TypertRemoteService {
           await this.enqueueFlowAdvance({ ticketId: entry.ticketId })
           return
         }
+      }
+      // `auto` is for read-only verification and smoke tickets: the Steward's own
+      // pass ends them, since no code needs a second human read. Code tickets keep
+      // the default `human` policy and wait for an acceptance answer.
+      if (closePolicyOf(ticket ?? {}) === 'auto') {
+        await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto)' })
+        return
       }
       const attention = await askAttention(this.attentionStore(), {
         ticketId: entry.ticketId,

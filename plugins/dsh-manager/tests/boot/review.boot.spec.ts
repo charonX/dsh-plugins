@@ -359,3 +359,45 @@ test(
 afterAll(async () => {
   for (const root of tempRoots) await rm(root, { recursive: true, force: true })
 })
+
+test(
+  'a closePolicy=auto ticket ends on the Steward pass instead of waiting for an acceptance answer',
+  async () => {
+    const plan: ReviewPlan = {
+      reviews: [{ verdict: 'pass', feedback: 'smoke checks all reported' }],
+      reports: ['prompt length 937 chars, pointer present, scratch dir exists'],
+      dispatchPrompts: [],
+    }
+    const adapter = new AdaptiveAdapter(adaptiveTurn(plan))
+    const ctx = await bootTestProfile({
+      binName: 'dsh-manager-test', profile: 'web', overlayPaths: [join(await testHome(), 'review.patch.yml')], home: tempRoots.at(-1)!,
+    })
+    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerSteward')
+    ctx.llm.registerAdapter(['mock'], adapter)
+
+    const createTool = ctx.tools.get('dsh_manager_create_ticket')
+    const created = await createTool!.execute({
+      title: 'Smoke check the dispatch prompt budget',
+      description: 'Read-only smoke run: report the prompt length',
+      acceptanceCriteria: '1. report the prompt character count',
+      mode: 'direct',
+      closePolicy: 'auto',
+    }, {} as never) as { readonly ticketId: string }
+    expect(ctx.dshManagerBoard.ticketRecord(created.ticketId)?.closePolicy).toBe('auto')
+
+    if ((await ctx.dshManagerExecutor.dispatchList({ ticketId: created.ticketId })).dispatches.length === 0) {
+      await ctx.dshManagerExecutor.dispatchTicket({ ticketId: created.ticketId })
+    }
+    await awaitReady(ctx, created.ticketId)
+    await ctx.dshManagerSteward.reviewPending()
+
+    expect(ctx.dshManagerBoard.ticketRecord(created.ticketId)?.state).toBe('ended')
+    const pending = (await ctx.dshManagerExecutor.attentionList({ ticketId: created.ticketId })).attentions
+      .filter(item => item.status === 'pending')
+    expect(pending).toHaveLength(0)
+    const reviews = ctx.dshManagerBoard.reviewStore().listReviews().filter(item => item.ticketId === created.ticketId)
+    expect(reviews.map(item => item.verdict)).toEqual(['pass'])
+  },
+  300_000,
+)
