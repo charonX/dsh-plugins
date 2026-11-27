@@ -254,6 +254,16 @@ test(
       const card = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id === ticketA)
       expect(card?.state).toBe('attention')
     })
+    // The same projection must reach the board-summary tool: a ticket waiting on
+    // an acceptance reads `attention` there too, never `todo` beside an
+    // `attention` column count of 1.
+    const summaryTool = ctx.tools.get('dsh_manager_board_summary')
+    const summaryResult = await summaryTool!.execute({}, {} as never) as {
+      readonly columns: readonly { readonly id: string; readonly count: number }[]
+      readonly activeTickets: readonly { readonly id: string; readonly state: string }[]
+    }
+    expect(summaryResult.columns.find(column => column.id === 'attention')?.count).toBe(1)
+    expect(summaryResult.activeTickets.find(ticket => ticket.id === ticketA)?.state).toBe('attention')
 
     // A dispatch-ready state never ends the ticket — only the acceptance
     // answer does. The human returns the work with an opinion: the record

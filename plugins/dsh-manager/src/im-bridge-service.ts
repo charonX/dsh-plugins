@@ -357,9 +357,11 @@ export class DshManagerIm extends TypertRemoteService {
             question: item.question,
             ...(item.details === undefined ? {} : { details: item.details }),
           }))
-        const activeTickets = self.ctx.dshManagerBoard.ticketRecords()
+        // Projected views, not raw records: a ticket whose only attention is a
+        // pending acceptance still reads `todo` in storage, and reporting that
+        // next to an `attention` column count of 1 made the board look stuck.
+        const activeTickets = (await self.ctx.dshManagerBoard.ticketList({})).tickets
           .filter(ticket => ticket.state !== 'ended')
-          .sort((left, right) => right.updatedAt - left.updatedAt)
           .slice(0, 12)
           .map(ticket => ({
             id: ticket.id,
