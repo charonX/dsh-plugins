@@ -456,6 +456,7 @@ export class DshManagerIm extends TypertRemoteService {
         baseBranch: { type: 'string', description: 'Base branch for the worktree.' },
         branch: { type: 'string', description: 'Feature branch name.' },
         mergeTarget: { type: 'string', description: 'Local integration branch this repo merges into, if any.' },
+        closePolicy: { type: 'string', enum: ['human', 'auto'], description: 'New close policy: human (default) needs your acceptance; auto ends on the Steward pass.' },
         reason: { type: 'string', description: 'Why this revision is needed; recorded on the ticket timeline.' },
       },
       output: {
@@ -491,6 +492,7 @@ export class DshManagerIm extends TypertRemoteService {
           ...(typeof args.scope === 'string' ? { mandateScope: args.scope } : {}),
           ...(typeof args.acceptanceCriteria === 'string' ? { acceptanceCriteria: args.acceptanceCriteria } : {}),
           ...(typeof args.scratchDir === 'string' && args.scratchDir.trim() !== '' ? { scratchDir: args.scratchDir } : {}),
+          ...(args.closePolicy === 'human' || args.closePolicy === 'auto' ? { closePolicy: args.closePolicy } : {}),
           ...(Object.keys(worktree).length === 0 ? {} : { worktree }),
         }
         const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : undefined
@@ -522,6 +524,7 @@ export class DshManagerIm extends TypertRemoteService {
           description: 'Optional prerequisite root ticket IDs that must reach ended before this ticket dispatches.',
         },
         mode: { type: 'string', enum: ['direct', 'inbox'], description: 'direct (default) mints immediately onto todo and routes/dispatches; inbox queues for Steward eval.' },
+        closePolicy: { type: 'string', enum: ['human', 'auto'], description: 'How the ticket ends once review passes: human (default) waits for your acceptance; auto ends it on the Steward pass (use for read-only verification, smoke runs and doc chores).' },
       },
       output: {
         schema: {
@@ -595,6 +598,7 @@ export class DshManagerIm extends TypertRemoteService {
           ...(handoffSessionId === undefined ? {} : { handoffSessionId }),
           ...(resolvedScratchDir === undefined ? {} : { scratchDir: resolvedScratchDir }),
           ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
+          ...(args.closePolicy === 'auto' ? { closePolicy: 'auto' as const } : {}),
         }, Date.now())
 
         let routed = false

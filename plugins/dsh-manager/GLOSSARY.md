@@ -190,6 +190,14 @@ _Avoid_: 静态项目片段文件、把 AGENTS.md 全文拼进提示词
 派工提示词（executor 与 external-cli 两种渲染路径）的硬上限 `MAX_DISPATCH_PROMPT_CHARS = 8000` 字符，按段落统计后校验：超限即抛 `PromptBudgetExceededError`（带最大段落明细），由执行器写一条 failed 汇报并开一条 attention，绝不静默截断。管家轮次提示词仍用 `MAX_RENDERED_PROMPT_BYTES` 字节截断，两者互不影响。
 _Avoid_: 静默截断、按字节估算字符预算
 
+**收口策略（Close Policy）**:
+工单字段 `closePolicy: 'human' | 'auto'`，缺省 `human`。`human` 下 review pass 会开一条 `kind: 'review'` 的验收 attention，只有人的回答能结束票（`canEndTicket()` 只认 `acceptance-passed` 与 `suggest-end-confirmed`）；`auto` 下 Steward 自己 pass 即 `finishTicket`，理由落时间线，不建验收 attention——只用于只读验证、冒烟与文档类票。
+_Avoid_: 按标题前缀隐式推导收口方式、把所有票都设成 auto
+
+**worktree 收口清理（Worktree Cleanup on End）**:
+票结束时只在这四项都成立才删 worktree：目录存在、无活动派工、`git status --porcelain` 为空、`git rev-list --count <mergeTarget|base>..<branch>` 为 0；否则保留并在时间线写 `worktree kept: <原因>`。`removeTicketWorktree` 用的是 `git worktree remove --force`，所以前置检查不可省。
+_Avoid_: 无条件删 worktree、把未提交的工作当垃圾一起清掉
+
 **完成门禁（Acceptance Gate）**:
 `create_ticket` / `revise_ticket` 写入的 3–5 条命令级或实跑级检查，用来直接判定工单是否完成（构建/测试命令、一次真实端到端运行及其证据路径）。是行为契约的最小持久副本（align card 在 `scratch/` 会被清理），不是实现清单；实现步骤写在 `mandate.scope`，行为用例留在 align card。
 _Avoid_: 实现步骤清单、验收用例全集

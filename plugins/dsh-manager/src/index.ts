@@ -349,7 +349,16 @@ export class DshManagerBoard extends TypertRemoteService {
         : `工单已结束: ${(mutatedTarget ?? record).title}`,
       at: now,
     })
-    void this.ctx.get('dshManagerExecutor')?.pump()
+    // A per-ticket worktree outlives its ticket unless someone removes it; for
+    // tickets without a flow nobody does. Remove it only when that is safe.
+    const executor = this.ctx.get('dshManagerExecutor')
+    if (executor !== undefined) {
+      const cleanup = await executor.cleanupWorktreeOnEnd(id)
+      if (cleanup.keptBecause !== undefined) {
+        await this.appendTicketEvent(id, now, 'system', `worktree kept: ${cleanup.keptBecause}`, 'system')
+      }
+    }
+    void executor?.pump()
     return mutatedTarget ?? record
   }
 
@@ -476,6 +485,7 @@ export class DshManagerBoard extends TypertRemoteService {
       readonly handoffSessionId?: string
       readonly scratchDir?: string
       readonly dependsOn?: readonly string[]
+      readonly closePolicy?: 'human' | 'auto'
     },
     now: number,
   ): Promise<TicketRecord> {
@@ -494,6 +504,7 @@ export class DshManagerBoard extends TypertRemoteService {
       ...(input.acceptanceCriteria === undefined ? {} : { acceptanceCriteria: input.acceptanceCriteria }),
       ...(input.scratchDir === undefined ? {} : { scratchDir: input.scratchDir }),
       ...(validatedDeps.length === 0 ? {} : { dependsOn: validatedDeps }),
+      ...(input.closePolicy === undefined ? {} : { closePolicy: input.closePolicy }),
       createdAt: now,
       updatedAt: now,
     }

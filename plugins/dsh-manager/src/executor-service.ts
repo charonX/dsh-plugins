@@ -39,8 +39,9 @@ import { cancelDispatch, enqueueDispatch, latestExternalSession, recordDispatchP
 import { buildExternalCliPrompt, runCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
 import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
-import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
+import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
 import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
+import { shouldRemoveWorktree } from './review/close-policy.ts'
 import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
 import { discoverWorkspaceSkills, type DiscoveredSkill, type HostSkillsPort } from './dispatch/workspace-skills.ts'
 import { checkBranchRebaseStatus, createMrOrPr, localMergeBranch, pushBranch } from './dispatch/landing-ops.ts'
@@ -970,6 +971,44 @@ export class DshManagerExecutor extends TypertRemoteService {
       branch: spec.branch,
       ...(spec.path === undefined ? {} : { path: spec.path }),
     })
+  }
+
+  /**
+   * Remove a ended ticket's per-ticket worktree when nothing in it would be lost.
+   * Tickets without a flow never reach a landing step, so this is their only
+   * cleanup path; dirty trees and unmerged branches stay on disk with a reason.
+   */
+  async cleanupWorktreeOnEnd(ticketId: string): Promise<{ readonly removed: boolean; readonly keptBecause?: string }> {
+    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    const plan = ticket?.worktree
+    if (plan === undefined || plan.mode !== 'worktree') return { removed: false }
+    const repoRoot = plan.repoRoot
+    if (repoRoot === undefined) return { removed: false, keptBecause: 'the worktree plan names no repository root' }
+    const worktreePath = plan.path ?? worktreePathFor(repoRoot, ticketId, plan.branch === undefined ? undefined : { branch: plan.branch })
+    const activeDispatch = this.ctx.dshManagerBoard.dispatchStore().listDispatches()
+      .some(record => record.ticketId === ticketId && record.state !== 'ended')
+    const exists = existsSync(worktreePath)
+    let dirty = true
+    let unmergedCommits = 1
+    if (exists) {
+      const git = await this.ctx.subprocess.resolveExecutable('git')
+      const status = await runGit(this.ctx.subprocess, git, ['status', '--porcelain'], worktreePath)
+      dirty = status.exitCode !== 0 || status.stdout.trim() !== ''
+      const base = plan.mergeTarget ?? plan.baseBranch
+      if (!dirty && base !== undefined && plan.branch !== undefined) {
+        const count = await runGit(this.ctx.subprocess, git, ['rev-list', '--count', `${base}..${plan.branch}`], repoRoot)
+        unmergedCommits = count.exitCode === 0 ? Number.parseInt(count.stdout.trim(), 10) || 0 : 1
+      }
+    }
+    const decision = shouldRemoveWorktree({ exists, dirty, unmergedCommits, activeDispatch })
+    if (!decision.remove) {
+      return { removed: false, ...(decision.keptBecause === undefined ? {} : { keptBecause: decision.keptBecause }) }
+    }
+    const result = await removeTicketWorktree(this.ctx.subprocess, repoRoot, ticketId, {
+      ...(plan.branch === undefined ? {} : { branch: plan.branch }),
+      path: worktreePath,
+    })
+    return { removed: result.removed }
   }
 
   /**
