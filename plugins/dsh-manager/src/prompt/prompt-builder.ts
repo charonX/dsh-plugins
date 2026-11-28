@@ -78,7 +78,19 @@ export interface ExecutorPromptInput {
   readonly handoffLines?: readonly string[]
   readonly upstreamLines?: readonly string[]
   readonly answeredLines?: readonly string[]
+  readonly instruction?: string
   readonly reworkLines?: readonly string[]
+  readonly templateRevision: number
+}
+
+/** Input for building a resumed continuation turn prompt after a user follow-up. */
+export interface ExecutorContinuationPromptInput {
+  readonly turnId: 'executor' | 'external-cli'
+  readonly ticket: TicketRecord
+  readonly projectId?: string
+  readonly cwd: string
+  readonly readOnly: boolean
+  readonly instruction: string
   readonly templateRevision: number
 }
 
@@ -94,6 +106,7 @@ const SECTION_HEADINGS: Readonly<Record<string, string | undefined>> = {
   step: '流程',
   upstream: '上游产出',
   answers: '人类回答',
+  instruction: '人类指令',
   skills: '技能',
   worktree: '环境',
   artifacts: '环境',
@@ -141,6 +154,61 @@ function worktreeContextLine(worktree: TicketWorktreePlan | undefined): string |
   return parts.length === 0 ? undefined : `工作树：${parts.join(', ')}`
 }
 
+function appendSection(sections: DispatchPromptSectionRecord[], id: string, lines: readonly (string | undefined)[], locked = false): void {
+  const clean = lines.filter((l): l is string => l !== undefined && l.trim() !== '')
+  if (clean.length === 0) return
+  sections.push(buildSection(id, clean.join('\n'), locked))
+}
+
+function appendScopeAndContracts(
+  sections: DispatchPromptSectionRecord[],
+  input: { readonly turnId: 'executor' | 'external-cli'; readonly projectId?: string; readonly cwd: string; readonly readOnly: boolean },
+): void {
+  const mapped = input.projectId !== undefined
+  const scopeText = !mapped
+    ? '未映射项目：只分析，不修改文件。'
+    : input.readOnly
+      ? `在 ${input.cwd} 内只读作业，不修改任何被跟踪文件。`
+      : `在 ${input.cwd} 内作业；本地编辑与自测已授权，外部动作需用户批准。`
+  appendSection(sections, 'scope', [scopeText], true)
+
+  if (input.turnId !== 'external-cli') {
+    appendSection(sections, 'report', ['submit_report：progress / waiting / blocked / failed / not-needed / ready'], true)
+    appendSection(sections, 'ask', ['ask_user：提出一个具体问题后结束本轮。'], true)
+    appendSection(sections, 'approval', [
+      '外部写与落地（local_merge_branch、push_branch、create_mr_or_pr 等）需用户批准；落地前先跑 check_branch_rebase。',
+    ], true)
+    appendSection(sections, 'deliver', ['present：ready 前先声明交付物。'], true)
+  } else {
+    appendSection(sections, 'headless', [
+      '非交互 headless CLI 模式：不要调用 ask_question / ask_user 等交互工具；把结果与待决事项写进最终 Markdown 回复。',
+    ], true)
+  }
+}
+
+function finalizeExecutorPrompt(
+  turnId: 'executor' | 'external-cli',
+  sections: DispatchPromptSectionRecord[],
+  templateRevision: number,
+): { readonly text: string; readonly record: DispatchPromptRecord } {
+  const sectionSizes: PromptSectionSize[] = sections.map(section => ({ id: section.id, chars: section.text.length }))
+  const rawText = renderSectionBlocks(sections)
+  if (rawText.length > MAX_DISPATCH_PROMPT_CHARS) {
+    throw new PromptBudgetExceededError(rawText.length, sectionSizes)
+  }
+  return {
+    text: rawText,
+    record: {
+      turnId,
+      text: rawText,
+      truncated: false,
+      sections,
+      templateRevision,
+      renderedAt: Date.now(),
+    },
+  }
+}
+
 /** Build the executor or external-cli prompt and its persisted snapshot record. */
 export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
   readonly text: string
@@ -148,12 +216,9 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
 } {
   const sections: DispatchPromptSectionRecord[] = []
   const add = (id: string, lines: readonly (string | undefined)[], locked = false): void => {
-    const clean = lines.filter((l): l is string => l !== undefined && l.trim() !== '')
-    if (clean.length === 0) return
-    sections.push(buildSection(id, clean.join('\n'), locked))
+    appendSection(sections, id, lines, locked)
   }
 
-  const isExternal = input.turnId === 'external-cli'
   add('identity', [`工单 ${input.ticket.id}：${input.ticket.title}`])
 
   if (input.alignCardPath !== undefined) {
@@ -184,6 +249,10 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
     ? ['人类回答与确认：', ...(input.answeredLines ?? [])]
     : [])
 
+  if (input.instruction !== undefined && input.instruction.trim() !== '') {
+    add('instruction', [input.instruction.trim()])
+  }
+
   const mountedSkills = input.step?.skills ?? []
   const skillLines = formatSkillPromptLines(input.skills, mountedSkills)
   add('skills', skillLines)
@@ -206,46 +275,26 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
     add('repoRules', [`仓库规则：动手前读 ${input.repoRulesPath}（正文不在这里重复）。`])
   }
 
-  // Locked deterministic boundary & tool contracts.
-  const mapped = input.projectId !== undefined
-  const scopeText = !mapped
-    ? '未映射项目：只分析，不修改文件。'
-    : input.readOnly
-      ? `在 ${input.cwd} 内只读作业，不修改任何被跟踪文件。`
-      : `在 ${input.cwd} 内作业；本地编辑与自测已授权，外部动作需用户批准。`
-  add('scope', [scopeText], true)
-
-  if (!isExternal) {
-    add('report', ['submit_report：progress / waiting / blocked / failed / not-needed / ready'], true)
-    add('ask', ['ask_user：提出一个具体问题后结束本轮。'], true)
-    add('approval', [
-      '外部写与落地（local_merge_branch、push_branch、create_mr_or_pr 等）需用户批准；落地前先跑 check_branch_rebase。',
-    ], true)
-    add('deliver', ['present：ready 前先声明交付物。'], true)
-  } else {
-    add('headless', [
-      '非交互 headless CLI 模式：不要调用 ask_question / ask_user 等交互工具；把结果与待决事项写进最终 Markdown 回复。',
-    ], true)
-  }
-
+  appendScopeAndContracts(sections, input)
   add('rework', input.reworkLines ?? [])
 
-  const sectionSizes: PromptSectionSize[] = sections.map(section => ({ id: section.id, chars: section.text.length }))
-  const rawText = renderSectionBlocks(sections)
-  if (rawText.length > MAX_DISPATCH_PROMPT_CHARS) {
-    throw new PromptBudgetExceededError(rawText.length, sectionSizes)
-  }
-  return {
-    text: rawText,
-    record: {
-      turnId: input.turnId,
-      text: rawText,
-      truncated: false,
-      sections,
-      templateRevision: input.templateRevision,
-      renderedAt: Date.now(),
-    },
-  }
+  return finalizeExecutorPrompt(input.turnId, sections, input.templateRevision)
+}
+
+/**
+ * Build a concise continuation prompt when resuming an existing Executor Session
+ * from `continueTicket`: the resumed session already holds the initial ticket context,
+ * so repeating the full dispatch template obscures the user's follow-up instruction.
+ */
+export function buildExecutorContinuationPrompt(input: ExecutorContinuationPromptInput): {
+  readonly text: string
+  readonly record: DispatchPromptRecord
+} {
+  const sections: DispatchPromptSectionRecord[] = []
+  appendSection(sections, 'identity', [`工单 ${input.ticket.id}：${input.ticket.title}`])
+  appendSection(sections, 'instruction', [input.instruction.trim()])
+  appendScopeAndContracts(sections, input)
+  return finalizeExecutorPrompt(input.turnId, sections, input.templateRevision)
 }
 
 export function buildStewardBatchEvalPrompt(input: {

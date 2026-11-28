@@ -92,6 +92,8 @@ export const dispatchRecord = z.object({
   agentKind: z.enum(AGENT_KINDS).optional(),
   /** Sticky external CLI session id captured from stream-json for rework `--resume`. */
   externalSessionId: z.string().optional(),
+  /** User continuation instruction supplied when enqueuing this dispatch via continueTicket. */
+  instruction: z.string().optional(),
   /** Rendered prompt snapshot actually dispatched to the executor. */
   prompt: dispatchPromptRecord.optional(),
   /** Every report the executor submitted, in order. */
@@ -114,7 +116,7 @@ export async function enqueueDispatch(
   store: DispatchStorePort,
   ticketId: string,
   now: number,
-  options: { readonly sessionId?: string; readonly resumeOf?: string } = {},
+  options: { readonly sessionId?: string; readonly resumeOf?: string; readonly instruction?: string } = {},
 ): Promise<DispatchRecord> {
   const record: DispatchRecord = {
     id: `dispatch-${crypto.randomUUID()}`,
@@ -123,6 +125,7 @@ export async function enqueueDispatch(
     reports: [],
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
     ...(options.resumeOf === undefined ? {} : { resumeOf: options.resumeOf }),
+    ...(options.instruction === undefined ? {} : { instruction: options.instruction }),
     createdAt: now,
     updatedAt: now,
   }

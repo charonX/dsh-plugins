@@ -148,5 +148,18 @@ describe('dispatch state machine', () => {
     const cancelledRunning = await cancelDispatch(store, running.id, 230)
     expect(cancelledRunning).toMatchObject({ state: 'ended', outcome: 'interrupted' })
     expect(await cancelDispatch(store, running.id, 240)).toBeUndefined()
+
+    const continued = await enqueueDispatch(store, 'ticket-2', 250, {
+      sessionId: 'dsh-manager-exec-prev',
+      resumeOf: 'dispatch-prev',
+      instruction: '合并到test吧',
+    })
+    expect(continued).toMatchObject({
+      ticketId: 'ticket-2',
+      state: 'queued',
+      sessionId: 'dsh-manager-exec-prev',
+      resumeOf: 'dispatch-prev',
+      instruction: '合并到test吧',
+    })
   })
 })
