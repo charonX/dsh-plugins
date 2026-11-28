@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ToolCallId, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
@@ -420,6 +421,40 @@ test(
       }
     } finally {
       await rm(nudgeHome, { recursive: true, force: true }).catch(() => {})
+    }
+
+    // After host restart, if an external viewer (e.g. SessionController in UI) holds
+    // the write lock on jiraTickets[0]'s prior session, continueTicket forks its completed
+    // prefix onto a new writable session instead of failing with SessionAlreadyOwnedError.
+    let forkedSawPriorHistory = false
+    const forkAdapter = new AdaptiveAdapter(async (options) => {
+      const last = options.messages.at(-1)
+      if (JSON.stringify(last ?? '').includes('Generate the session title')) return textResponse('Title')
+      if (last?.role !== 'user') return textResponse('done')
+      forkedSawPriorHistory = options.messages.some(msg => JSON.stringify(msg).includes('the analysis is complete'))
+      return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'forked after writer conflict' } }])
+    })
+    restarted.llm.registerAdapter(['mock'], forkAdapter)
+    const externalViewer = await restarted.agents.resume({
+      resumeSessionId: dispatchAView!.sessionId as SessionId,
+    })
+    try {
+      const forked = await restarted.dshManagerExecutor.continueTicket({
+        ticketId: jiraTickets[0]!.id,
+        text: '基于前面结论继续合并',
+      })
+      expect(forked).toMatchObject({ ok: true, mode: 'resumed' })
+      await vi.waitFor(async () => {
+        const detail = await restarted.dshManagerExecutor.ticketDetail({ ticketId: jiraTickets[0]!.id })
+        expect(detail.dispatches[0]?.state).toBe('ended')
+        expect(detail.dispatches[0]?.outcome).toBe('ready')
+        expect(detail.dispatches[0]?.reports.some(r => r.message === 'forked after writer conflict')).toBe(true)
+        expect(detail.dispatches[0]?.sessionId).not.toBe(dispatchAView!.sessionId)
+        expect(detail.dispatches[0]?.prompt?.text ?? '').toContain('基于前面结论继续合并')
+      }, { timeout: 20_000 })
+      expect(forkedSawPriorHistory).toBe(true)
+    } finally {
+      await externalViewer.dispose()
     }
 
     await restarted.fiber.dispose()

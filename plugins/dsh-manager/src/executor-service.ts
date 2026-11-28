@@ -19,7 +19,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session, type SessionEvent, type SessionId, type SessionSeq } from '@deepseek-ai/dsh-session'
+import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -35,7 +36,7 @@ import { categorizeTool, requiresApproval } from './approval/approval-policy.ts'
 import { resolveAgentModelOptions, type ModelOptionLayer } from './agent-model-options.ts'
 import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
-import { cancelDispatch, enqueueDispatch, latestExternalSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
+import { cancelDispatch, enqueueDispatch, latestExternalSession, rebindDispatchSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
 import { buildExternalCliPrompt, runCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
 import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
@@ -137,6 +138,23 @@ function formatExecutorSessionTitle(ticket: TicketRecord): string {
   return `[工单] ${label}`
 }
 
+function isSessionAlreadyOwnedError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'SessionAlreadyOwnedError'
+}
+
+function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): SessionSeq | undefined {
+  const lastTurnEnd = events.findLast(event => event.type === 'turn/end')
+  if (lastTurnEnd === undefined) return undefined
+  let boundary = lastTurnEnd.seq
+  for (const next of events.slice(boundary + 1)) {
+    if (next.type === 'turn/start'
+      || (next.type === 'user/message' && (next as { readonly surfaceOp?: string }).surfaceOp === 'append')
+      || next.type === 'agent/inbox/spliced') break
+    boundary = next.seq
+  }
+  return events[boundary]?.seq === boundary ? boundary : undefined
+}
+
 /** The concurrency ceiling when unconfigured. */
 const DEFAULT_MAX_CONCURRENT = 3
 
@@ -165,8 +183,10 @@ export class DshManagerExecutor extends TypertRemoteService {
   private readonly nudgedMissingReportDispatches = new Set<string>()
   private readonly activeSettlers = new Map<string, Promise<void>>()
   private liveAgents = new Map<string, Agent>()
-  /** The owning handles by dispatch id; a resumed turn disposes its predecessor first. */
-  private liveHandles = new Map<string, AgentHandle>()
+  /** The owning handles keyed by session id so prior writers always release before re-resume. */
+  private liveHandlesBySession = new Map<string, { readonly dispatchId: string; readonly handle: AgentHandle }>()
+  /** In-flight handle disposals keyed by session id so reopen/resume awaits lock release. */
+  private disposingSessions = new Map<string, Promise<void>>()
   /** Abort controllers for active dispatches (external CLIs and built-in turns). */
   private activeControllers = new Map<string, AbortController>()
   /** The parked approval decisions by attention id; the board's answer resolves them. */
@@ -225,6 +245,13 @@ export class DshManagerExecutor extends TypertRemoteService {
       this.sessionEventUnsubs.clear()
       if (this.activeRuns.size > 0) {
         await Promise.allSettled([...this.activeRuns])
+      }
+      const pendingDisposals = [
+        ...this.disposingSessions.values(),
+        ...[...this.liveHandlesBySession.keys()].map(id => this.releaseSessionHandle(id)),
+      ]
+      if (pendingDisposals.length > 0) {
+        await Promise.allSettled(pendingDisposals)
       }
     }, 'dsh-manager: stop executor tick')
   }
@@ -1145,17 +1172,25 @@ export class DshManagerExecutor extends TypertRemoteService {
       return
     }
 
-    const executorSessionId = (record.sessionId ?? `dsh-manager-exec-${record.id}`) as SessionId
+    const initialSessionId = (record.sessionId ?? `dsh-manager-exec-${record.id}`) as SessionId
     let agent: Agent
+    let executorSessionId: SessionId
+    let hasHistory: boolean
     try {
-      agent = await this.createExecutorAgent(record, ticket, executorSessionId, cwd, repoRoot, projectId, taskScratchDir, readOnly, step)
+      const created = await this.createExecutorAgent(record, ticket, initialSessionId, cwd, repoRoot, projectId, taskScratchDir, readOnly, step)
+      agent = created.agent
+      executorSessionId = created.sessionId
+      hasHistory = created.hasHistory
     } catch (error) {
       await recordReport(store, record.id, 'failed', `the executor session failed to start: ${String(error)}`, Date.now())
       return
     }
-    this.ensureSessionEventListener(record, executorSessionId)
+    const activeRecord = executorSessionId === record.sessionId
+      ? record
+      : { ...record, sessionId: executorSessionId }
+    this.ensureSessionEventListener(activeRecord, executorSessionId)
     try {
-      const isResumedContinuation = record.resumeOf !== undefined && record.instruction !== undefined && record.instruction.trim() !== ''
+      const isResumedContinuation = hasHistory && record.instruction !== undefined && record.instruction.trim() !== ''
       const skills = isResumedContinuation ? [] : await discoverWorkspaceSkills(cwd, this.hostSkills())
       const projectName = projectId === undefined ? undefined : this.ctx.workspaceRegistry.get(projectId as WorkspaceId)?.title
       const rendered = this.renderExecutorPrompt(
@@ -1169,12 +1204,12 @@ export class DshManagerExecutor extends TypertRemoteService {
         alignCardPath,
         worktreeSpec,
         lastRework,
-        record.resumeOf !== undefined,
+        hasHistory,
         record.instruction,
       )
       await recordDispatchPrompt(store, record.id, rendered.record, Date.now())
       agent.followup(createUserMessage({ content: [{ type: 'text', text: rendered.text }], source: { kind: 'user' } }))
-      const settlement = this.runTrackedTurn(record, agent, executorSessionId).finally(() => {
+      const settlement = this.runTrackedTurn(activeRecord, agent, executorSessionId).finally(() => {
         if (this.activeSettlers.get(record.id) === settlement) this.activeSettlers.delete(record.id)
       })
       this.activeSettlers.set(record.id, settlement)
@@ -1182,6 +1217,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     } catch (error) {
       if (error instanceof PromptBudgetExceededError) {
         await this.escalatePromptBudget(store, record, ticket, error)
+        this.cleanupDispatchLiveState(record.id, true)
         return
       }
       // A crashed prompt render leaves the dispatch running with its history;
@@ -1204,6 +1240,31 @@ export class DshManagerExecutor extends TypertRemoteService {
       void touchDispatch(store, record.id, now).catch(() => undefined)
     })
     this.sessionEventUnsubs.set(record.id, offSessionEvent)
+  }
+
+  /** Release any live handle owned by `dsh-manager` for `sessionId` and await its close. */
+  private async releaseSessionHandle(sessionId: string): Promise<void> {
+    const entry = this.liveHandlesBySession.get(sessionId)
+    if (entry !== undefined) {
+      this.liveHandlesBySession.delete(sessionId)
+      this.liveAgents.delete(entry.dispatchId)
+      const disposal = entry.handle.dispose().catch(error => {
+        if (!this.isDisposing()) {
+          this.ctx.logger?.warn('dsh-manager: failed to dispose session handle %s: %s', sessionId, String(error))
+        }
+      }).finally(() => {
+        if (this.disposingSessions.get(sessionId) === disposal) {
+          this.disposingSessions.delete(sessionId)
+        }
+      })
+      this.disposingSessions.set(sessionId, disposal)
+      await disposal
+      return
+    }
+    const pending = this.disposingSessions.get(sessionId)
+    if (pending !== undefined) {
+      await pending
+    }
   }
 
   /** Dispose live session mirroring and per-dispatch turn tracking once a dispatch settles or is replaced. */
@@ -2081,7 +2142,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     return /(?:pr|mr|ship|land|release|ship-pr|交付|合并|发布)/i.test(stepText)
   }
 
-  /** Create one fresh Executor Session under the dedicated preset. */
+  /** Create or resume one Executor Session under the dedicated preset, forking if another writer owns `sessionId`. */
   private async createExecutorAgent(
     record: DispatchRecord,
     ticket: TicketRecord,
@@ -2092,7 +2153,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     taskScratchDir?: string,
     readOnly = false,
     step?: FlowStepDef,
-  ): Promise<Agent> {
+  ): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly hasHistory: boolean }> {
     const mapped = projectId !== undefined
     const stepOverrides: ModelOptionLayer = {
       ...(step?.agent?.provider === undefined ? {} : { provider: step.agent.provider }),
@@ -2106,7 +2167,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       },
       stepOverrides,
     )
-    const setup = async (agentCtx: Context): Promise<void> => {
+    const makeSetup = (targetSessionId: SessionId) => async (agentCtx: Context): Promise<void> => {
       await this.ctx.agentPresets.mount(agentCtx, EXECUTOR_PRESET_ID)
       agentCtx.tools.register(this.reportTool(record))
       agentCtx.tools.register(this.askTool(record))
@@ -2116,7 +2177,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       agentCtx.tools.register(this.localMergeBranchTool(ticket, cwd, repoRoot, projectId))
       agentCtx.tools.register(this.pushBranchTool(cwd, projectId))
       agentCtx.tools.register(this.createMrOrPrTool(cwd))
-      agentCtx.tools.register(this.registerWorktreeTool(sessionId, ticket))
+      agentCtx.tools.register(this.registerWorktreeTool(targetSessionId, ticket))
       this.installApprovalGate(agentCtx, record)
     }
     const workspace = projectId === undefined ? undefined : this.ctx.workspaceRegistry.get(projectId as WorkspaceId)
@@ -2129,6 +2190,15 @@ export class DshManagerExecutor extends TypertRemoteService {
     const sessionTitle = ctxLookup.get?.('sessionTitle') as
       | { rename?(target: Session, title: string): unknown }
       | undefined
+    const sessionQuery = ctxLookup.get?.('sessionQuery') as
+      | {
+          observeSession?(id: SessionId): Promise<{
+            readonly header: { readonly cwd?: string }
+            readonly events: readonly SessionEvent[]
+            [Symbol.dispose]?: () => void
+          }>
+        }
+      | undefined
     // Harness `workspace.attachSession` enforces `header.cwd === workspace.path`.
     // Anchor the session to the mapped project root when live `workingDirectory`
     // can immediately move into the isolated worktree so the session groups under
@@ -2136,36 +2206,77 @@ export class DshManagerExecutor extends TypertRemoteService {
     const sessionMetaCwd = workspace !== undefined && (cwd === workspace.path || workingDirectory?.set !== undefined)
       ? workspace.path
       : cwd
-    // A continuation turn keeps the same session: dispose the predecessor's
-    // live handle (if any), then reload the persisted session under a fresh
-    // scoped world whose tools bind to THIS dispatch.
     const priorDispatchId = record.resumeOf
-    const priorHandle = priorDispatchId === undefined ? undefined : this.liveHandles.get(priorDispatchId)
-    if (priorHandle !== undefined) {
-      this.liveHandles.delete(priorDispatchId!)
-      this.cleanupDispatchLiveState(priorDispatchId!, true)
-      await priorHandle.dispose()
-    }
-    const handle = priorDispatchId !== undefined
-      ? await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
-      : await this.ctx.agents.create({
+    // Ensure any handle `dsh-manager` previously owned for `sessionId` is fully
+    // released before attempting `resume` (or `create`), even across intermediate failures.
+    await this.releaseSessionHandle(sessionId)
+
+    let effectiveSessionId = sessionId
+    let hasHistory = priorDispatchId !== undefined
+    let handle: AgentHandle
+    if (priorDispatchId !== undefined) {
+      try {
+        handle = await this.ctx.agents.resume({
+          resumeSessionId: sessionId,
+          agentOptions,
+          setup: makeSetup(sessionId),
+        })
+      } catch (error) {
+        if (!isSessionAlreadyOwnedError(error)) throw error
+        // Another owner (e.g. SessionController when the user opened this session
+        // in the UI, or another host process) holds the write lock on `sessionId`.
+        // Fork its latest completed prefix into a new executor session so the
+        // ticket continues without blocking on the external viewer.
+        const fallbackSessionId = `dsh-manager-exec-${record.id}` as SessionId
+        const sourceEvents = await this.readSessionEventsReadOnly(sessionId, sessionQuery)
+        const boundary = sourceEvents === undefined ? undefined : latestCompletedPrefixBoundary(sourceEvents)
+        if (sourceEvents !== undefined && boundary !== undefined) {
+          const seed = buildForkSeed(sourceEvents, boundary)
+          handle = await this.ctx.agents.create({
+            sessionId: fallbackSessionId,
+            seed,
+            inheritedEventCount: SessionLogOffset(boundary + 1),
+            agentOptions,
+            meta: { cwd: sessionMetaCwd, isSeeded: true },
+            setup: makeSetup(fallbackSessionId),
+          })
+          hasHistory = true
+        } else {
+          handle = await this.ctx.agents.create({
+            sessionId: fallbackSessionId,
+            agentOptions,
+            meta: { cwd: sessionMetaCwd },
+            setup: makeSetup(fallbackSessionId),
+          })
+          hasHistory = false
+        }
+        effectiveSessionId = fallbackSessionId
+        await rebindDispatchSession(this.ctx.dshManagerBoard.dispatchStore(), record.id, fallbackSessionId, Date.now())
+      }
+    } else {
+      handle = await this.ctx.agents.create({
         sessionId,
         agentOptions,
         meta: { cwd: sessionMetaCwd },
-        setup,
+        setup: makeSetup(sessionId),
       })
+    }
+
     this.liveAgents.set(record.id, handle.agent)
-    this.liveHandles.set(record.id, handle)
+    this.liveHandlesBySession.set(effectiveSessionId, { dispatchId: record.id, handle })
     this.ctx.effect(() => async () => {
+      const active = this.liveHandlesBySession.get(effectiveSessionId)
+      if (active === undefined || active.handle !== handle) return
       // Mark disposed before handle.dispose() aborts the active turn: Cordis
       // disposes effects LIFO, so session teardown runs before init's disposer.
       this.disposed = true
+      this.liveHandlesBySession.delete(effectiveSessionId)
       await handle.dispose()
-    }, `dsh-manager: dispose executor session ${sessionId}`)
+    }, `dsh-manager: dispose executor session ${effectiveSessionId}`)
     // Sandbox mode and approval policy are durable session state: headless
     // background executors never block on native `ctx.approval` prompts
     // (external writes still gate through `tools/pre-execute` Attention).
-    const session = this.ctx.sessions.get(sessionId)
+    const session = this.ctx.sessions.get(effectiveSessionId)
     if (session !== undefined) {
       setApprovalPolicy(session, 'never')
       if (!mapped || readOnly) {
@@ -2173,14 +2284,14 @@ export class DshManagerExecutor extends TypertRemoteService {
       } else {
         setSandboxMode(session, 'workspace-write')
         const disposeRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, cwd)
-        this.ctx.effect(() => disposeRoot, `dsh-manager: release executor worktree grant ${sessionId}`)
+        this.ctx.effect(() => disposeRoot, `dsh-manager: release executor worktree grant ${effectiveSessionId}`)
         if (taskScratchDir !== undefined) {
           const disposeScratch = this.ctx.sandboxPolicy.registerWritableRoot(session, taskScratchDir)
-          this.ctx.effect(() => disposeScratch, `dsh-manager: release executor scratch grant ${sessionId}`)
+          this.ctx.effect(() => disposeScratch, `dsh-manager: release executor scratch grant ${effectiveSessionId}`)
         }
         if (repoRoot !== cwd) {
           const disposeRepoRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, repoRoot)
-          this.ctx.effect(() => disposeRepoRoot, `dsh-manager: release executor repo root grant ${sessionId}`)
+          this.ctx.effect(() => disposeRepoRoot, `dsh-manager: release executor repo root grant ${effectiveSessionId}`)
         }
       }
       const title = formatExecutorSessionTitle(ticket)
@@ -2194,12 +2305,12 @@ export class DshManagerExecutor extends TypertRemoteService {
           })
         }
       } catch (error) {
-        this.ctx.logger?.warn('dsh-manager: failed to set executor session title %s: %s', sessionId, String(error))
+        this.ctx.logger?.warn('dsh-manager: failed to set executor session title %s: %s', effectiveSessionId, String(error))
       }
     }
     if (workspace !== undefined && sessionMetaCwd === workspace.path && typeof workspace.attachSession === 'function') {
-      await workspace.attachSession(sessionId).catch(error => {
-        this.ctx.logger?.warn('dsh-manager: failed to attach executor session %s to workspace %s: %s', sessionId, workspace.id, String(error))
+      await workspace.attachSession(effectiveSessionId).catch(error => {
+        this.ctx.logger?.warn('dsh-manager: failed to attach executor session %s to workspace %s: %s', effectiveSessionId, workspace.id, String(error))
       })
     }
     if (workingDirectory?.set !== undefined && cwd !== sessionMetaCwd) {
@@ -2207,7 +2318,35 @@ export class DshManagerExecutor extends TypertRemoteService {
         this.ctx.logger?.warn('dsh-manager: failed to switch executor working directory to %s: %s', cwd, String(error))
       })
     }
-    return handle.agent
+    return { agent: handle.agent, sessionId: effectiveSessionId, hasHistory }
+  }
+
+  /** Read a session's event log read-only from memory or `sessionQuery` for fork recovery. */
+  private async readSessionEventsReadOnly(
+    sessionId: SessionId,
+    sessionQuery?: {
+      observeSession?(id: SessionId): Promise<{
+        readonly events: readonly SessionEvent[]
+        [Symbol.dispose]?: () => void
+      }>
+    },
+  ): Promise<readonly SessionEvent[] | undefined> {
+    const live = this.ctx.sessions.get(sessionId)
+    if (live !== undefined) {
+      // oxlint-disable-next-line typescript/no-deprecated -- Fork recovery snapshots the live source log before copying its completed prefix.
+      return live.snapshotEvents()
+    }
+    if (sessionQuery?.observeSession === undefined) return undefined
+    try {
+      const observation = await sessionQuery.observeSession(sessionId)
+      try {
+        return [...observation.events]
+      } finally {
+        observation[Symbol.dispose]?.()
+      }
+    } catch {
+      return undefined
+    }
   }
 
   /**
