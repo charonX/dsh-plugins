@@ -255,7 +255,10 @@ describe('ExternalAgentsService', () => {
 
     const spawnLog: Array<{ bin: string; cwd?: string | undefined; args: readonly string[] }> = []
     const fakeSubprocess = {
-      resolveExecutable: async (cmd: string) => `/fake/bin/${cmd}`,
+      resolveExecutable: async (cmd: string) => {
+        if (cmd === 'claude' || cmd === 'agent') return `/fake/bin/${cmd}`
+        throw new Error(`ENOENT: ${cmd} not found`)
+      },
       spawn: ((opts: { argv: readonly string[]; cwd?: string }) => {
         const bin = opts.argv[0] ?? ''
         spawnLog.push({ bin, cwd: opts.cwd, args: opts.argv })
@@ -437,4 +440,210 @@ describe('ExternalAgentsService', () => {
     // Session remains cleanly on native after failed switch to uninstalled cursor.
     expect((await svc.getSessionState('sess-native-safe')).agentId).toBe('native')
   })
+
+  it('exposes listAgentCatalog and runHeadlessTurn for dsh-manager delegation with permission mapping and resumeRejected handling', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-headless-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const spawnCalls: Array<{ bin: string; args: readonly string[]; cwd?: string | undefined }> = []
+    const fakeSubprocess = {
+      resolveExecutable: async (cmd: string) => {
+        if (cmd === 'claude' || cmd === 'agent') return `/fake/bin/${cmd}`
+        throw new Error(`ENOENT: ${cmd} not found`)
+      },
+      spawn: ((opts: { argv: readonly string[]; cwd?: string }) => {
+        const bin = opts.argv[0] ?? ''
+        spawnCalls.push({ bin, args: opts.argv, cwd: opts.cwd })
+        const stdout = new PassThrough()
+        const stdin = new PassThrough()
+        let resolveDone!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((r) => {
+          resolveDone = r
+        })
+
+        if (opts.argv.includes('--version')) {
+          queueMicrotask(() => {
+            stdout.end('1.2.3\n')
+            resolveDone({ exitCode: 0, signal: null, stdout: '1.2.3\n', stderr: '' })
+          })
+        } else if (bin.endsWith('/claude') && opts.argv.includes('auth')) {
+          queueMicrotask(() => {
+            stdout.end('{"loggedIn":true}\n')
+            resolveDone({ exitCode: 0, signal: null, stdout: '{"loggedIn":true}\n', stderr: '' })
+          })
+        } else if (bin.endsWith('/agent') && opts.argv.includes('acp')) {
+          let buf = ''
+          stdin.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8')
+            let nl = buf.indexOf('\n')
+            while (nl !== -1) {
+              const line = buf.slice(0, nl).trim()
+              buf = buf.slice(nl + 1)
+              nl = buf.indexOf('\n')
+              if (line === '') continue
+              const msg = JSON.parse(line) as { id?: number; method?: string; params?: { sessionId?: string } }
+              if (msg.id === undefined || msg.method === undefined) continue
+              if (msg.method === 'initialize') {
+                stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+                })}\n`)
+              } else if (msg.method === 'session/new') {
+                stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { sessionId: 'cursor-probe-1', modes: { currentModeId: 'agent', availableModes: [] } },
+                })}\n`)
+                stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId: 'cursor-probe-1',
+                    update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+                  },
+                })}\n`)
+              } else if (msg.method === 'session/load') {
+                stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  error: { code: -32001, message: `Session not found: ${msg.params?.sessionId ?? ''}` },
+                })}\n`)
+              } else {
+                stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {},
+                })}\n`)
+              }
+            }
+          })
+          stdin.on('end', () => {
+            stdout.end()
+            resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+          })
+          return {
+            stdin,
+            stdout,
+            done,
+            collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } },
+            terminate: async () => {
+              stdout.end()
+              resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+            },
+          } as unknown as SubprocessHandle
+        } else if (bin.endsWith('/claude') && opts.argv.includes('-p') && !opts.argv.includes('--input-format')) {
+          queueMicrotask(() => {
+            stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-headless-1' })}\n`)
+            stdout.write(`${JSON.stringify({
+              type: 'assistant',
+              message: { content: [{ type: 'text', text: 'Headless claude ok' }] },
+            })}\n`)
+            stdout.write(`${JSON.stringify({
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              result: 'Headless claude ok',
+              session_id: 'claude-headless-1',
+            })}\n`)
+            stdout.end()
+            resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+          })
+        } else if (bin.endsWith('/claude')) {
+          stdin.on('data', () => {
+            stdout.write(`${JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', response: { commands: [{ name: 'align', description: 'Align' }], models: [] } },
+            })}\n`)
+          })
+        } else {
+          queueMicrotask(() => {
+            stdout.end()
+            resolveDone({ exitCode: 1, signal: null, stdout: '', stderr: '' })
+          })
+        }
+
+        return {
+          stdin,
+          stdout,
+          done,
+          collected: {
+            stdout: { readFrom: () => ({ text: opts.argv.includes('--version') ? '1.2.3\n' : '' }) },
+            stderr: { readFrom: () => ({ text: '' }) },
+          },
+          terminate: async () => {
+            stdout.end()
+            resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+          },
+        } as unknown as SubprocessHandle
+      }) as SubprocessRuntime['spawn'],
+    } as unknown as SubprocessRuntime
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    ctx.provide('subprocess')
+    ;(ctx as unknown as { subprocess: SubprocessRuntime }).subprocess = fakeSubprocess
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(ExternalAgentsService, {
+      storeFile: join(dir, 'sessions.json'),
+      configFile: join(dir, 'config.json'),
+      quotaFile: join(dir, 'quotas.json'),
+      registerAgentPresets: false,
+      registerSubagents: false,
+    })
+
+    const svc = ctx.externalAgents
+    const catalog = await svc.listAgentCatalog({ refresh: true })
+    const claudeEntry = catalog.find(a => a.id === 'claude-code')
+    expect(claudeEntry?.available).toBe(true)
+    expect(claudeEntry?.version).toBe('1.2.3')
+
+    // Read-only headless turn maps writable=false -> --permission-mode plan
+    spawnCalls.length = 0
+    const seenEvents: string[] = []
+    const controller = new AbortController()
+    const outcome = await svc.runHeadlessTurn({
+      agentId: 'claude-code',
+      prompt: 'Inspect codebase',
+      cwd: dir,
+      writable: false,
+      signal: controller.signal,
+      onEvent: (evt) => { seenEvents.push(evt.type) },
+    })
+    expect(outcome.externalSessionId).toBe('claude-headless-1')
+    expect(outcome.finalText).toBe('Headless claude ok')
+    expect(seenEvents).toContain('session')
+    const roSpawn = spawnCalls.find(s => s.bin.endsWith('/claude') && s.args.includes('-p'))
+    expect(roSpawn?.args).toContain('plan')
+
+    // Writable headless turn maps writable=true -> --permission-mode acceptEdits
+    spawnCalls.length = 0
+    await svc.runHeadlessTurn({
+      agentId: 'claude-code',
+      prompt: 'Edit codebase',
+      cwd: dir,
+      writable: true,
+      signal: controller.signal,
+    })
+    const rwSpawn = spawnCalls.find(s => s.bin.endsWith('/claude') && s.args.includes('-p'))
+    expect(rwSpawn?.args).toContain('acceptEdits')
+
+    // Stale ACP resume session surfaces resumeRejected: true cleanly without crashing
+    const rejected = await svc.runHeadlessTurn({
+      agentId: 'cursor',
+      prompt: 'Resume stale',
+      cwd: dir,
+      resumeSessionId: 'stale-sid',
+      writable: true,
+      signal: controller.signal,
+    })
+    expect(rejected.resumeRejected).toBe(true)
+  }, 20_000)
 })

@@ -1215,9 +1215,16 @@ describe('external agent stream parsers and probes', () => {
         throw new Error('not found')
       },
     } as unknown as SubprocessRuntime
-    const resolved = await resolveAgentExecutable(fakeSubprocess, 'agent')
-    expect(resolved).toBe('/Users/tester/.cursor/bin/agent')
-    expect(seenLookups.length).toBeGreaterThanOrEqual(2)
+    const prevPath = process.env.PATH
+    process.env.PATH = '/usr/bin:/bin'
+    try {
+      const resolved = await resolveAgentExecutable(fakeSubprocess, 'agent')
+      expect(resolved).toBe('/Users/tester/.cursor/bin/agent')
+      expect(seenLookups.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
+    }
   })
 
   it('diagnoses ENOEXEC stub binaries with package postinstall repair instructions idempotently', () => {

@@ -104,7 +104,7 @@ describe('prompt image admission bridge', () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
 
     const ctx = new Context()
-    ctx[Context.root].accessor('invocation' as never, { get: () => undefined })
+    ctx.accessor('invocation' as never, { get: () => undefined })
     cleanups.push(() => ctx.fiber.dispose())
     await ctx.plugin(SessionProjectionPlugin)
     await ctx.plugin(SessionPlugin)
@@ -194,7 +194,7 @@ describe('prompt image admission bridge', () => {
 
   it('respects adapter supportsImage=false and isolates per-request AsyncLocalStorage', async () => {
     const ctx = new Context()
-    ctx[Context.root].accessor('invocation' as never, { get: () => undefined })
+    ctx.accessor('invocation' as never, { get: () => undefined })
     cleanups.push(() => ctx.fiber.dispose())
     await ctx.plugin(SessionProjectionPlugin)
     await ctx.plugin(SessionPlugin)
