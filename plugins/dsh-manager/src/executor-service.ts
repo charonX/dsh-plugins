@@ -36,7 +36,7 @@ import { resolveAgentModelOptions, type ModelOptionLayer } from './agent-model-o
 import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
 import { cancelDispatch, enqueueDispatch, latestExternalSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
-import { buildExternalCliPrompt, runCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
+import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
 import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
@@ -1395,9 +1395,10 @@ export class DshManagerExecutor extends TypertRemoteService {
   }
 
   /**
-   * Multica-style headless CLI execution (`claude-code`, `codex`, `agy`):
-   * streams NDJSON progress into dispatch reports, persists sticky external
-   * session ids for rework `--resume`, and settles as `ready` or `failed`.
+   * Headless external CLI execution (`claude-code`, `codex`, `agy`, `cursor`, `pi`):
+   * delegates execution to `ctx.get('externalAgents').runHeadlessTurn`, streams
+   * normalized progress into dispatch reports, persists sticky external session
+   * ids for rework resume, and settles as `ready` or `failed`.
    */
   private async runExternalCliExecutor(
     store: DispatchStorePort,
@@ -1458,11 +1459,11 @@ export class DshManagerExecutor extends TypertRemoteService {
     let lastLoggedText = ''
     let bufferedDelta = ''
     try {
-      const outcome = await runCliBackend(this.ctx.subprocess, {
+      const outcome = await runDelegatedCliBackend(resolveExternalAgentsPort(this.ctx), {
         kind: agentKind,
         cwd,
         prompt,
-        mapped: projectId !== undefined && !readOnly,
+        writable: projectId !== undefined && !readOnly,
         ...(step?.agent?.model === undefined ? {} : { model: step.agent.model }),
         ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
         signal: controller.signal,

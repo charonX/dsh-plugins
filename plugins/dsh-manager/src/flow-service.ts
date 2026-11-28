@@ -8,7 +8,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import z from '@deepseek-ai/schemastery'
-import { probeAgentKinds } from './dispatch/cli-backend.ts'
+import { queryAgentKindOptions, resolveExternalAgentsPort } from './dispatch/cli-backend.ts'
 import {
   discoverWorkspaceSkills,
   type DiscoveredSkill,
@@ -30,7 +30,6 @@ import {
   materializeCompiledPlaybook,
   normalizeStepInputs,
   type AgentKindOption,
-  type AgentSlashCommand,
   type DiscoveredPlaybook,
   type FlowDef,
   type FlowIdInput,
@@ -73,7 +72,6 @@ export class DshManagerFlow extends TypertRemoteService {
 
   static Config: z<FlowServiceConfig> = FlowServiceConfig
 
-  private agentKindCache?: readonly AgentKindOption[]
   private readonly playbookCwdConfig: string | undefined
 
   constructor(ctx: Context, config: FlowServiceConfig = {}) {
@@ -346,17 +344,11 @@ export class DshManagerFlow extends TypertRemoteService {
     return { providers: entries.filter(entry => entry.models.length > 0) }
   }
 
-  /** Available execution backends (`builtin` + probed external CLIs). */
+  /** Available execution backends (`builtin` + external CLIs via `externalAgents` when installed). */
   @Remote
   async agentKindOptions(rawInput?: { readonly refresh?: boolean }): Promise<{ readonly kinds: readonly AgentKindOption[] }> {
     const refresh = rawInput?.refresh === true
-    const baseKinds = (!refresh && this.agentKindCache !== undefined)
-      ? this.agentKindCache
-      : await probeAgentKinds((this.ctx as unknown as { get?: (key: string) => unknown }).get?.('subprocess') as never)
-    if (refresh || this.agentKindCache === undefined) {
-      this.agentKindCache = baseKinds
-    }
-    const kinds = await this.attachExternalSlashCommands(baseKinds)
+    const kinds = await queryAgentKindOptions(resolveExternalAgentsPort(this.ctx), { refresh })
     return { kinds }
   }
 
@@ -376,48 +368,6 @@ export class DshManagerFlow extends TypertRemoteService {
       if (chunk.type === 'text-delta') output += chunk.text
     }
     return output
-  }
-
-  private async attachExternalSlashCommands(kinds: readonly AgentKindOption[]): Promise<readonly AgentKindOption[]> {
-    type CatalogEntry = {
-      readonly id?: unknown
-      readonly commands?: readonly {
-        readonly name?: unknown
-        readonly description?: unknown
-        readonly argumentHint?: unknown
-      }[]
-    }
-    const ext = (this.ctx as unknown as {
-      get?: (key: string) => {
-        getCatalog?: () => Promise<{ readonly agents?: readonly CatalogEntry[] }>
-        listAgentCatalog?: () => Promise<readonly CatalogEntry[]>
-      } | undefined
-    }).get?.('externalAgents')
-    if (ext?.getCatalog === undefined && ext?.listAgentCatalog === undefined) return kinds
-    try {
-      const catalog = ext.getCatalog !== undefined
-        ? (await ext.getCatalog()).agents ?? []
-        : await ext.listAgentCatalog!()
-      const byId = new Map<string, readonly AgentSlashCommand[]>()
-      for (const entry of catalog) {
-        if (typeof entry.id !== 'string' || !Array.isArray(entry.commands)) continue
-        const cmds: AgentSlashCommand[] = entry.commands
-          .filter((cmd): cmd is { name: string; description?: string; argumentHint?: string } =>
-            typeof cmd.name === 'string' && cmd.name.trim() !== '')
-          .map(cmd => ({
-            name: cmd.name.trim(),
-            ...(typeof cmd.description === 'string' && cmd.description.trim() !== '' ? { description: cmd.description.trim() } : {}),
-            ...(typeof cmd.argumentHint === 'string' && cmd.argumentHint.trim() !== '' ? { argumentHint: cmd.argumentHint.trim() } : {}),
-          }))
-        byId.set(entry.id, cmds)
-      }
-      return kinds.map((kind) => {
-        const commands = byId.get(kind.kind)
-        return commands === undefined || commands.length === 0 ? kind : { ...kind, slashCommands: commands }
-      })
-    } catch {
-      return kinds
-    }
   }
 }
 
