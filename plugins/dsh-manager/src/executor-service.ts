@@ -38,7 +38,7 @@ import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAns
 import { cancelDispatch, enqueueDispatch, latestExternalSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
 import { buildExternalCliPrompt, runCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
 import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
-import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
+import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
 import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
 import { shouldRemoveWorktree } from './review/close-policy.ts'
@@ -325,6 +325,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       const queued = await enqueueDispatch(store, ticket.id, now, {
         ...(prior.sessionId === undefined ? {} : { sessionId: prior.sessionId }),
         resumeOf: prior.id,
+        instruction: text,
       })
       await this.appendEvent(ticket.id, 'instruction', 'user', 'queued', text, now, queued.id)
       void this.pump()
@@ -346,8 +347,8 @@ export class DshManagerExecutor extends TypertRemoteService {
       await board.reopenStageTicket(ticket.id, { reason: text, author: 'user' })
     }
     const record = await enqueueDispatch(store, ticket.id, now, resume
-      ? { sessionId: last!.sessionId!, resumeOf: last!.id }
-      : {})
+      ? { sessionId: last!.sessionId!, resumeOf: last!.id, instruction: text }
+      : { instruction: text })
     await this.appendEvent(ticket.id, 'instruction', 'user', resume ? 'resumed' : 'started', text, now, record.id)
     await settleMatchingPendingAttentions(
       this.attentionStore(),
@@ -1154,9 +1155,23 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
     this.ensureSessionEventListener(record, executorSessionId)
     try {
-      const skills = await discoverWorkspaceSkills(cwd, this.hostSkills())
+      const isResumedContinuation = record.resumeOf !== undefined && record.instruction !== undefined && record.instruction.trim() !== ''
+      const skills = isResumedContinuation ? [] : await discoverWorkspaceSkills(cwd, this.hostSkills())
       const projectName = projectId === undefined ? undefined : this.ctx.workspaceRegistry.get(projectId as WorkspaceId)?.title
-      const rendered = this.renderExecutorPrompt(ticket, projectId, projectName, cwd, skills, taskScratchDir, readOnly, alignCardPath, worktreeSpec, lastRework)
+      const rendered = this.renderExecutorPrompt(
+        ticket,
+        projectId,
+        projectName,
+        cwd,
+        skills,
+        taskScratchDir,
+        readOnly,
+        alignCardPath,
+        worktreeSpec,
+        lastRework,
+        record.resumeOf !== undefined,
+        record.instruction,
+      )
       await recordDispatchPrompt(store, record.id, rendered.record, Date.now())
       agent.followup(createUserMessage({ content: [{ type: 'text', text: rendered.text }], source: { kind: 'user' } }))
       const settlement = this.runTrackedTurn(record, agent, executorSessionId).finally(() => {
@@ -1416,11 +1431,14 @@ export class DshManagerExecutor extends TypertRemoteService {
   ): Promise<void> {
     const resumeSessionId = latestExternalSession(store, ticket.id, agentKind)
     await recordExternalSession(store, record.id, agentKind, resumeSessionId, Date.now())
-    const skills = resumeSessionId !== undefined && lastRework !== undefined ? [] : await discoverWorkspaceSkills(cwd, this.hostSkills())
+    const isResumedContinuation = resumeSessionId !== undefined && record.instruction !== undefined && record.instruction.trim() !== ''
+    const skills = (resumeSessionId !== undefined && lastRework !== undefined) || isResumedContinuation
+      ? []
+      : await discoverWorkspaceSkills(cwd, this.hostSkills())
     const projectName = projectId === undefined ? undefined : this.ctx.workspaceRegistry.get(projectId as WorkspaceId)?.title
     let rendered: { readonly text: string; readonly record: DispatchPromptRecord }
     try {
-      rendered = this.renderExternalCliPrompt(ticket, projectId, projectName, cwd, lastRework, resumeSessionId !== undefined, skills, taskScratchDir, readOnly, alignCardPath, worktreeSpec)
+      rendered = this.renderExternalCliPrompt(ticket, projectId, projectName, cwd, lastRework, resumeSessionId !== undefined, skills, taskScratchDir, readOnly, alignCardPath, worktreeSpec, record.instruction)
     } catch (error) {
       if (error instanceof PromptBudgetExceededError) {
         await this.escalatePromptBudget(store, record, ticket, error)
@@ -1830,6 +1848,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     alignCardPath: string | undefined,
     worktreeSpec: ReturnType<DshManagerExecutor['resolveWorktreeSpec']> | undefined,
     reworkLines: readonly string[],
+    instruction?: string,
   ): {
     readonly text: string
     readonly record: DispatchPromptRecord
@@ -1871,6 +1890,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       handoffLines,
       upstreamLines,
       answeredLines,
+      ...(instruction === undefined ? {} : { instruction }),
       reworkLines,
       templateRevision: this.teamConfigRevision(),
     })
@@ -1892,6 +1912,8 @@ export class DshManagerExecutor extends TypertRemoteService {
     alignCardPath?: string,
     worktreeSpec?: ReturnType<DshManagerExecutor['resolveWorktreeSpec']>,
     lastRework?: { readonly origin: 'steward' | 'human'; readonly feedback: string },
+    resumed = false,
+    instruction?: string,
   ): { readonly text: string; readonly record: DispatchPromptRecord } {
     const reworkLines = lastRework === undefined
       ? []
@@ -1900,6 +1922,17 @@ export class DshManagerExecutor extends TypertRemoteService {
             ? `The user returned this work with this opinion: "${lastRework.feedback}". Address it before reporting ready.`
             : `The Steward reworked this work with this opinion: "${lastRework.feedback}". Address it before reporting ready.`,
         ]
+    if (resumed && instruction !== undefined && instruction.trim() !== '') {
+      return buildExecutorContinuationPrompt({
+        turnId: 'executor',
+        ticket,
+        ...(projectId === undefined ? {} : { projectId }),
+        cwd,
+        readOnly,
+        instruction,
+        templateRevision: this.teamConfigRevision(),
+      })
+    }
     const rendered = this.renderDispatchTurnPrompt(
       'executor',
       ticket,
@@ -1912,6 +1945,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       alignCardPath,
       worktreeSpec,
       reworkLines,
+      instruction,
     )
     return { text: rendered.text, record: rendered.record }
   }
@@ -1929,8 +1963,40 @@ export class DshManagerExecutor extends TypertRemoteService {
     readOnly = false,
     alignCardPath?: string,
     worktreeSpec?: ReturnType<DshManagerExecutor['resolveWorktreeSpec']>,
+    instruction?: string,
   ): { readonly text: string; readonly record: DispatchPromptRecord } {
     const revision = this.teamConfigRevision()
+    const reworkLines = lastRework === undefined
+      ? []
+      : [
+          lastRework.origin === 'human'
+            ? `Rework feedback from user: "${lastRework.feedback}".`
+            : `Rework feedback from Steward: "${lastRework.feedback}".`,
+        ]
+    if (resumed && instruction !== undefined && instruction.trim() !== '') {
+      const rendered = buildExecutorContinuationPrompt({
+        turnId: 'external-cli',
+        ticket,
+        ...(projectId === undefined ? {} : { projectId }),
+        cwd,
+        readOnly,
+        instruction,
+        templateRevision: revision,
+      })
+      const combinedText = buildExternalCliPrompt({
+        candidates: [instruction],
+        bodyLines: [rendered.text],
+      })
+      const capped = truncateUtf8Bytes(combinedText, MAX_RENDERED_PROMPT_BYTES)
+      return {
+        text: capped.text,
+        record: {
+          ...rendered.record,
+          text: capped.text,
+          truncated: rendered.record.truncated || capped.truncated,
+        },
+      }
+    }
     if (resumed && (lastRework !== undefined || this.answeredAttentionLines(ticket.id).length > 0)) {
       const answeredLines = this.answeredAttentionLines(ticket.id)
       const text = buildExternalCliPrompt({
@@ -1963,13 +2029,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
     }
 
-    const reworkLines = lastRework === undefined
-      ? []
-      : [
-          lastRework.origin === 'human'
-            ? `Rework feedback from user: "${lastRework.feedback}".`
-            : `Rework feedback from Steward: "${lastRework.feedback}".`,
-        ]
     const rendered = this.renderDispatchTurnPrompt(
       'external-cli',
       ticket,
@@ -1982,6 +2041,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       alignCardPath,
       worktreeSpec,
       reworkLines,
+      instruction,
     )
     const combinedText = buildExternalCliPrompt({
       candidates: [

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import {
   MAX_DISPATCH_PROMPT_CHARS,
   PromptBudgetExceededError,
+  buildExecutorContinuationPrompt,
   buildExecutorTurnPrompt,
   buildStewardGatePrompt,
   buildStewardRoutePrompt,
@@ -197,5 +198,38 @@ describe('prompt-builder', () => {
     })
     expect(gatePrompt).toContain('Step criteria/goal: 先读已有笔记')
     expect(gatePrompt).toContain('record_review')
+  })
+
+  test('builds a concise continuation prompt without repeating initial mandate or context', () => {
+    const out = buildExecutorContinuationPrompt({
+      turnId: 'executor',
+      ticket: sampleTicket,
+      projectId: 'proj-1',
+      cwd: '/tmp/knowledge',
+      readOnly: false,
+      instruction: '合并到test吧',
+      templateRevision: 4,
+    })
+
+    const headings = out.text.split('\n').filter(line => line.startsWith('## '))
+    expect(headings).toEqual(['## 人类指令', '## 约束', '## 工具契约'])
+    expect(out.text).toContain('工单 ticket-1：Draft architecture summary')
+    expect(out.text).toContain('合并到test吧')
+    expect(out.text).not.toContain('summarize docs')
+    expect(out.text).toContain('submit_report：progress / waiting / blocked / failed / not-needed / ready')
+    expect(out.record.sections.map(s => s.id)).toEqual(['identity', 'instruction', 'scope', 'report', 'ask', 'approval', 'deliver'])
+
+    const cliOut = buildExecutorContinuationPrompt({
+      turnId: 'external-cli',
+      ticket: sampleTicket,
+      projectId: 'proj-1',
+      cwd: '/tmp/knowledge',
+      readOnly: false,
+      instruction: '合并到test吧',
+      templateRevision: 4,
+    })
+    expect(cliOut.text).toContain('合并到test吧')
+    expect(cliOut.text).toContain('非交互 headless CLI 模式')
+    expect(cliOut.record.sections.map(s => s.id)).toEqual(['identity', 'instruction', 'scope', 'headless'])
   })
 })

@@ -317,6 +317,7 @@ test(
         `          cwd: ${JSON.stringify(execCwd)}`,
         '',
       ].join('\n'))
+      const resumedPrompts: string[] = []
       const nudgeAdapter = new AdaptiveAdapter(async (options) => {
         const last = options.messages.at(-1)
         const tail = JSON.stringify(options.messages.slice(-2))
@@ -330,6 +331,13 @@ test(
             { name: 'present', args: { files: [{ path: 'analysis.md', description: 'Turn 2 deliverable' }] } },
             { name: 'submit_report', args: { kind: 'ready', message: 'merged after confirm' } },
           ])
+        }
+        if (tail.includes('Resumed followup ticket')) {
+          resumedPrompts.push(JSON.stringify(last))
+          if (tail.includes('合并到test吧')) {
+            return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'merged to test' } }])
+          }
+          return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'initial work done' } }])
         }
         if (tail.includes('Live followup ticket')) {
           return toolCallsResponse([{ name: 'submit_report', args: { kind: 'progress', message: 'waiting confirmation' } }])
@@ -375,6 +383,38 @@ test(
           expect(detail2.dispatches[0]?.outcome).toBe('ready')
           expect(detail2.deliverables.some(ref => ref.description === 'Turn 2 deliverable')).toBe(true)
         }, { timeout: 20_000 })
+
+        // Resumed follow-up after Turn 1 ended delivers the continuation instruction instead of repeating the initial prompt.
+        const resumedTicket = await nudgeCtx.dshManagerBoard.mintDirectTicket({
+          title: 'Resumed followup ticket',
+          scope: 'initial scope never repeated',
+        }, Date.now())
+        await nudgeCtx.dshManagerExecutor.dispatchTicket({ ticketId: resumedTicket.id })
+        await vi.waitFor(async () => {
+          const d = (await dispatchesOf(nudgeCtx, resumedTicket.id))[0]
+          expect(d?.state).toBe('ended')
+          expect(d?.outcome).toBe('ready')
+        }, { timeout: 20_000 })
+
+        const resumed = await nudgeCtx.dshManagerExecutor.continueTicket({
+          ticketId: resumedTicket.id,
+          text: '合并到test吧',
+        })
+        expect(resumed).toMatchObject({ ok: true, mode: 'resumed' })
+        await vi.waitFor(async () => {
+          const detail3 = await nudgeCtx.dshManagerExecutor.ticketDetail({ ticketId: resumedTicket.id })
+          expect(detail3.dispatches).toHaveLength(2)
+          expect(detail3.dispatches[0]?.state).toBe('ended')
+          expect(detail3.dispatches[0]?.outcome).toBe('ready')
+          expect(detail3.dispatches[0]?.reports.some(r => r.message === 'merged to test')).toBe(true)
+          const turn2Prompt = detail3.dispatches[0]?.prompt?.text ?? ''
+          expect(turn2Prompt).toContain('## 人类指令')
+          expect(turn2Prompt).toContain('合并到test吧')
+          expect(turn2Prompt).not.toContain('initial scope never repeated')
+        }, { timeout: 20_000 })
+        expect(resumedPrompts).toHaveLength(2)
+        expect(resumedPrompts[1]).toContain('合并到test吧')
+        expect(resumedPrompts[1]).not.toContain('initial scope never repeated')
       } finally {
         await nudgeCtx.fiber.dispose()
       }
