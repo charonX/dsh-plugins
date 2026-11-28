@@ -7,9 +7,47 @@ import { CodexAdapter } from './codex.ts'
 
 export * from './base.ts'
 export { AGY_REASONING, AgyAdapter, type AgyAdapterOptions, buildAcpPromptBlocks, extractAcpAvailableCommands, extractAcpUsageEvent, extractReasoningFromSessionResponse } from './agy.ts'
-export { CLAUDE_REASONING, ClaudeCodeAdapter, buildClaudeRunArgs, buildClaudeStreamUserMessage, parseClaudeInitResponse, parseClaudeLine } from './claude.ts'
-export { PI_REASONING, PiAdapter, buildPiRunArgs, parsePiCommandsResponse, parsePiLine, parsePiListModelsOutput, parsePiListModelsWithContext } from './pi.ts'
-export { CODEX_REASONING, CodexAdapter, buildCodexRunArgs, parseCodexLine } from './codex.ts'
+export {
+  CLAUDE_REASONING,
+  ClaudeCodeAdapter,
+  type ClaudeCodeAdapterOptions,
+  type ClaudeParseState,
+  buildClaudeControlResponse,
+  buildClaudeRunArgs,
+  buildClaudeStreamUserMessage,
+  captureClaudeUsageBaseline,
+  checkClaudeRootSudoPreflight,
+  isClaudeResumeRejectedText,
+  parseClaudeInitResponse,
+  parseClaudeLine,
+  resolveClaudeAllowedMcpTools,
+} from './claude.ts'
+export {
+  PI_REASONING,
+  PiAdapter,
+  type PiParseState,
+  acquirePiSessionLock,
+  buildPiExtensionDialogResponse,
+  buildPiRunArgs,
+  parsePiCommandsResponse,
+  parsePiLine,
+  parsePiListModelsOutput,
+  parsePiListModelsWithContext,
+  stripPiToolCallMarkup,
+} from './pi.ts'
+export {
+  CODEX_REASONING,
+  CODEX_SANDBOX_MODES,
+  CodexAdapter,
+  type CodexAdapterOptions,
+  type CodexParseState,
+  buildCodexRunArgs,
+  parseCodexLine,
+  parseCodexNotification,
+  prepareCodexTaskHome,
+  renderCodexMcpConfigBlock,
+  stripCodexUserMcpTables,
+} from './codex.ts'
 
 export type CustomModelsResolver =
   | Partial<Record<ExternalAgentId, readonly AgentModelOption[]>>

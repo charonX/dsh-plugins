@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
@@ -6,11 +9,18 @@ import {
   ClaudeCodeAdapter,
   CodexAdapter,
   PiAdapter,
+  ResumeRejectedError,
+  acquirePiSessionLock,
   buildAcpPromptBlocks,
+  buildClaudeControlResponse,
   buildClaudeRunArgs,
   buildClaudeStreamUserMessage,
   buildCodexRunArgs,
+  buildPiExtensionDialogResponse,
   buildPiRunArgs,
+  buildSanitizedChildEnv,
+  checkClaudeRootSudoPreflight,
+  diagnoseSpawnError,
   extractAcpAvailableCommands,
   extractAcpUsageEvent,
   extractReasoningFromSessionResponse,
@@ -22,6 +32,9 @@ import {
   parsePiLine,
   parsePiListModelsOutput,
   parsePiListModelsWithContext,
+  prepareCodexTaskHome,
+  renderCodexMcpConfigBlock,
+  stripPiToolCallMarkup,
 } from '../src/adapters/index.ts'
 import { resolveClaudeAllowedMcpTools, type ClaudeParseState } from '../src/adapters/claude.ts'
 import type { PiParseState } from '../src/adapters/pi.ts'
@@ -153,9 +166,12 @@ describe('external agent stream parsers and probes', () => {
     expect(buildClaudeRunArgs({ model: 'sonnet', reasoningEffort: 'high' }, 'acceptEdits')).toEqual([
       '-p',
       '--output-format', 'stream-json',
+      '--input-format', 'stream-json',
       '--verbose',
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
+      '--permission-prompt-tool', 'stdio',
+      '--disallowedTools', 'AskUserQuestion',
       '--model', 'sonnet',
       '--effort', 'high',
     ])
@@ -164,17 +180,7 @@ describe('external agent stream parsers and probes', () => {
       '--model', 'magpie/deepseek/deepseek-flash',
       '--thinking', 'xhigh',
     ])
-    expect(buildCodexRunArgs({ reasoningEffort: 'medium' }, 'workspace-write')).toEqual([
-      'exec', '--json',
-      '-c', 'model_reasoning_effort=medium',
-      '--sandbox', 'workspace-write',
-      '-',
-    ])
-    expect(buildCodexRunArgs({ externalSessionId: 'thread-1' }, 'read-only')).toEqual([
-      'exec', 'resume', 'thread-1', '--json',
-      '--sandbox', 'read-only',
-      '-',
-    ])
+    expect(buildCodexRunArgs()).toEqual(['app-server', '--listen', 'stdio://'])
   })
 
   it('extracts slash commands from Antigravity ACP, Claude initialize, and Pi RPC responses', () => {
@@ -406,7 +412,7 @@ describe('external agent stream parsers and probes', () => {
         isTurnTotal: true,
       },
     ])
-    expect(buildCodexRunArgs({}, 'workspace-write', ['/tmp/a.png'])).toContain('--image')
+    expect(buildCodexRunArgs()).toEqual(['app-server', '--listen', 'stdio://'])
 
     const piModels = parsePiListModelsWithContext([
       'provider  model                    context  max-out  thinking  images',
@@ -727,9 +733,13 @@ describe('external agent stream parsers and probes', () => {
     expect(buildClaudeRunArgs({ model: 'sonnet' }, 'acceptEdits', false, '/tmp/mcp.json', ['mcp__dsh-manager__*'])).toEqual([
       '-p',
       '--output-format', 'stream-json',
+      '--input-format', 'stream-json',
       '--verbose',
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
+      '--permission-prompt-tool', 'stdio',
+      '--disallowedTools', 'AskUserQuestion',
+      '--strict-mcp-config',
       '--mcp-config', '/tmp/mcp.json',
       '--allowedTools', 'mcp__dsh-manager__*',
       '--model', 'sonnet',
@@ -737,13 +747,11 @@ describe('external agent stream parsers and probes', () => {
     expect(buildPiRunArgs({ model: 'default' }, false, ['/tmp/ext.mjs'])).toEqual([
       '--mode', 'json', '--print', '-e', '/tmp/ext.mjs',
     ])
-    expect(buildCodexRunArgs({}, 'workspace-write', [], [serverCfg])).toEqual([
-      'exec', '--json',
-      '-c', 'mcp_servers.dsh_manager.url="http://127.0.0.1:41234/mcp"',
-      '-c', 'mcp_servers.dsh_manager.http_headers={ "Authorization" = "Bearer tok-1", "X-Dsh-Session-Id" = "s-1" }',
-      '--sandbox', 'workspace-write',
-      '-',
-    ])
+    expect(buildCodexRunArgs()).toEqual(['app-server', '--listen', 'stdio://'])
+    const codexMcp = renderCodexMcpConfigBlock([serverCfg])
+    expect(codexMcp.block).toContain('bearer_token_env_var = "DSH_CODEX_MCP_BEARER_0"')
+    expect(codexMcp.block).not.toContain('tok-1')
+    expect(codexMcp.env.DSH_CODEX_MCP_BEARER_0).toBe('tok-1')
 
     const clientToAgent = new PassThrough()
     const agentToClient = new PassThrough()
@@ -1121,5 +1129,631 @@ describe('external agent stream parsers and probes', () => {
         usedPercent: 45,
       })
     }
+  })
+
+  it('sanitizes CLAUDECODE* internal markers while keeping user CLAUDE_CODE_* config vars and diagnoses ENOEXEC', () => {
+    const env = buildSanitizedChildEnv(
+      { CODEX_HOME: '/tmp/codex-home' },
+      {
+        CLAUDECODE: '1',
+        CLAUDECODE_SESSION: 'secret',
+        CLAUDE_CODE_ENTRYPOINT: 'cli',
+        CLAUDE_CODE_EXECPATH: '/usr/bin/claude',
+        CLAUDE_CODE_SESSION_ID: 'sess-1',
+        CLAUDE_CODE_SSE_PORT: '9999',
+        CLAUDE_CODE_GIT_BASH_PATH: 'C:\\bash.exe',
+        CLAUDE_CODE_USE_BEDROCK: '1',
+        CLAUDE_CODE_TMPDIR: '/tmp/claude',
+      },
+    )
+    expect(env.CLAUDECODE).toBeUndefined()
+    expect(env.CLAUDECODE_SESSION).toBeUndefined()
+    expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+    expect(env.CLAUDE_CODE_EXECPATH).toBeUndefined()
+    expect(env.CLAUDE_CODE_SESSION_ID).toBeUndefined()
+    expect(env.CLAUDE_CODE_SSE_PORT).toBeUndefined()
+    expect('CLAUDE_CODE_GIT_BASH_PATH' in env).toBe(false)
+    expect('CLAUDE_CODE_USE_BEDROCK' in env).toBe(false)
+    expect('CLAUDE_CODE_TMPDIR' in env).toBe(false)
+    expect(env.CODEX_HOME).toBe('/tmp/codex-home')
+
+    const enoexec = Object.assign(new Error('spawn ENOEXEC'), { code: 'ENOEXEC' })
+    expect(diagnoseSpawnError(enoexec, '/tmp/bad-stub').message).toContain('ENOEXEC')
+  })
+
+  it('prepares 0o600 CODEX_HOME/config.toml with bearer_token_env_var and strips user mcp_servers tables', () => {
+    const sharedHome = mkdtempSync(join(tmpdir(), 'codex-shared-'))
+    let taskHomePath: string | undefined
+    try {
+      writeFileSync(join(sharedHome, 'auth.json'), '{"token":"secret"}\n', 'utf8')
+      writeFileSync(join(sharedHome, 'config.toml'), [
+        'model = "gpt-5.4"',
+        '',
+        '[mcp_servers.user_fetch]',
+        'url = "https://example.com/mcp"',
+        '',
+        '[mcp_servers.user_fetch.env]',
+        'API_KEY = "abc"',
+        '',
+        '[[skills.config]]',
+        'name = "plugin-skill-without-path"',
+        '',
+        '[features]',
+        'fast_mode = true',
+      ].join('\n'), { mode: 0o644 })
+
+      const prepared = prepareCodexTaskHome(sharedHome, [{
+        name: 'dsh-manager',
+        url: 'http://127.0.0.1:41234/mcp',
+        headers: { Authorization: 'Bearer super-secret-tok', 'X-Dsh-Session-Id': 's-1' },
+      }])
+      taskHomePath = prepared.codexHome
+
+      const content = readFileSync(prepared.configPath, 'utf8')
+      expect(content).toContain('model = "gpt-5.4"')
+      expect(content).toContain('[features]')
+      expect(content).not.toContain('user_fetch')
+      expect(content).not.toContain('plugin-skill-without-path')
+      expect(content).not.toContain('super-secret-tok')
+      expect(content).toContain('bearer_token_env_var = "DSH_CODEX_MCP_BEARER_0"')
+      expect(content).toContain('http_headers = { "X-Dsh-Session-Id" = "s-1" }')
+      expect(prepared.env.DSH_CODEX_MCP_BEARER_0).toBe('super-secret-tok')
+      expect(statSync(prepared.configPath).mode & 0o777).toBe(0o600)
+      expect(existsSync(join(prepared.codexHome, 'auth.json'))).toBe(true)
+    } finally {
+      rmSync(sharedHome, { recursive: true, force: true })
+      if (taskHomePath !== undefined) rmSync(taskHomePath, { recursive: true, force: true })
+    }
+  })
+
+  it('drives Codex app-server bidirectional JSON-RPC with delta streaming, approvals, and token isolation', async () => {
+    const sharedHome = mkdtempSync(join(tmpdir(), 'codex-rpc-shared-'))
+    const spawns: Array<{ argv: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+    const clientRequests: Array<{ method?: string; params?: Record<string, unknown> }> = []
+    const clientResponses: Array<{ id?: unknown; result?: unknown }> = []
+
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/codex',
+      spawn: (spec: { argv: readonly string[]; env?: NodeJS.ProcessEnv }) => {
+        spawns.push({ argv: spec.argv, ...(spec.env === undefined ? {} : { env: spec.env }) })
+        const clientToAgent = new PassThrough()
+        const agentToClient = new PassThrough()
+        let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((r) => {
+          doneResolve = r
+        })
+
+        let turnReqId: unknown
+        let buf = ''
+        clientToAgent.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          let nl = buf.indexOf('\n')
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (line !== '') {
+              const msg = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown }
+              if (msg.method !== undefined) {
+                clientRequests.push({ method: msg.method, ...(msg.params === undefined ? {} : { params: msg.params }) })
+              }
+              if (msg.method === 'initialize') {
+                agentToClient.write(`${JSON.stringify({ id: msg.id, result: { userAgent: 'codex-test' } })}\n`)
+              } else if (msg.method === 'thread/start') {
+                agentToClient.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 'thr-123' } } })}\n`)
+              } else if (msg.method === 'turn/start') {
+                turnReqId = msg.id
+                agentToClient.write(`${JSON.stringify({ id: turnReqId, result: { turn: { id: 'turn-1' } } })}\n`)
+                agentToClient.write(`${JSON.stringify({ method: 'turn/started', params: { threadId: 'thr-123', turn: { id: 'turn-1' } } })}\n`)
+                agentToClient.write(`${JSON.stringify({ method: 'item/reasoning/summaryTextDelta', params: { threadId: 'thr-123', turnId: 'turn-1', itemId: 'r1', delta: 'thinking...' } })}\n`)
+                agentToClient.write(`${JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: 'thr-123', turnId: 'turn-1', itemId: 'm1', delta: 'Checking ' } })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  method: 'item/started',
+                  params: { threadId: 'thr-123', turnId: 'turn-1', item: { id: 'cmd-1', type: 'commandExecution', command: 'ls -la' } },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  id: 901,
+                  method: 'item/commandExecution/requestApproval',
+                  params: { threadId: 'thr-123', turnId: 'turn-1', itemId: 'cmd-1' },
+                })}\n`)
+              } else if (msg.id === 901) {
+                clientResponses.push({ id: msg.id, result: msg.result })
+                agentToClient.write(`${JSON.stringify({
+                  method: 'item/completed',
+                  params: { threadId: 'thr-123', turnId: 'turn-1', item: { id: 'cmd-1', type: 'commandExecution', command: 'ls -la', aggregatedOutput: 'README.md', status: 'completed', exitCode: 0 } },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: 'thr-123', turnId: 'turn-1', itemId: 'm2', delta: 'All good.' } })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  method: 'item/completed',
+                  params: { threadId: 'thr-123', turnId: 'turn-1', item: { id: 'm2', type: 'agentMessage', text: 'All good.', phase: 'final_answer' } },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  method: 'thread/tokenUsage/updated',
+                  params: {
+                    threadId: 'thr-123',
+                    turnId: 'turn-1',
+                    tokenUsage: {
+                      modelContextWindow: 200_000,
+                      last: { inputTokens: 1000, cachedInputTokens: 200, outputTokens: 50, reasoningOutputTokens: 10 },
+                      total: { inputTokens: 1000, cachedInputTokens: 200, outputTokens: 50, reasoningOutputTokens: 10 },
+                    },
+                  },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  method: 'turn/completed',
+                  params: { threadId: 'thr-123', turn: { id: 'turn-1', status: 'completed' } },
+                })}\n`)
+              }
+            }
+            nl = buf.indexOf('\n')
+          }
+        })
+
+        clientToAgent.once('finish', () => {
+          agentToClient.end()
+          doneResolve({ exitCode: 0, signal: null })
+        })
+
+        return {
+          stdin: clientToAgent,
+          stdout: agentToClient,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            agentToClient.end()
+            doneResolve({ exitCode: 0, signal: 'SIGTERM' })
+          },
+        } as unknown as SubprocessHandle
+      },
+    } as unknown as SubprocessRuntime
+
+    try {
+      const adapter = new CodexAdapter([], { sharedCodexHome: sharedHome })
+      const events: Array<{ type: string; delta?: string; externalSessionId?: string; callId?: string; inputTokens?: number }> = []
+      const outcome = await adapter.runTurn(fakeSubprocess, {
+        prompt: 'Inspect repo',
+        cwd: '/tmp',
+        model: 'gpt-5.4',
+        reasoningEffort: 'high',
+        permissionMode: 'workspace-write',
+        permissionPolicy: 'allow',
+        mcpServers: [{
+          name: 'dsh-manager',
+          url: 'http://127.0.0.1:41234/mcp',
+          headers: { Authorization: 'Bearer secret-token-xyz', 'X-Dsh-Session-Id': 's-1' },
+        }],
+        signal: new AbortController().signal,
+        onEvent: (evt) => { events.push(evt as { type: string; delta?: string; externalSessionId?: string; callId?: string; inputTokens?: number }) },
+      })
+
+      expect(spawns).toHaveLength(1)
+      expect(spawns[0]!.argv).toEqual(['/usr/local/bin/codex', 'app-server', '--listen', 'stdio://'])
+      expect(spawns[0]!.argv.join(' ')).not.toContain('secret-token-xyz')
+      expect(spawns[0]!.env?.DSH_CODEX_MCP_BEARER_0).toBe('secret-token-xyz')
+      expect(clientRequests.map(r => r.method)).toEqual(['initialize', 'initialized', 'thread/start', 'turn/start'])
+      expect(clientResponses).toEqual([{ id: 901, result: { decision: 'accept' } }])
+      expect(events.filter(e => e.type === 'thinking_delta').map(e => e.delta).join('')).toBe('thinking...')
+      expect(events.filter(e => e.type === 'text_delta').map(e => e.delta).join('')).toBe('Checking All good.')
+      expect(events.some(e => e.type === 'tool_start' && e.callId === 'cmd-1')).toBe(true)
+      expect(events.some(e => e.type === 'tool_result' && e.callId === 'cmd-1')).toBe(true)
+      expect(events.find(e => e.type === 'usage')?.inputTokens).toBe(800)
+      expect(outcome).toEqual({ externalSessionId: 'thr-123', finalText: 'All good.' })
+    } finally {
+      rmSync(sharedHome, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces Codex first-turn no-progress timeout and handles thread/resume line overflow', async () => {
+    const sharedHome = mkdtempSync(join(tmpdir(), 'codex-timeout-shared-'))
+    const makeFakeSubprocess = (mode: 'stall' | 'overflow') => {
+      let attempt = 0
+      return {
+        resolveExecutable: async () => '/usr/local/bin/codex',
+        spawn: () => {
+          attempt += 1
+          const clientToAgent = new PassThrough()
+          const agentToClient = new PassThrough()
+          let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+          const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((r) => {
+            doneResolve = r
+          })
+          let buf = ''
+          clientToAgent.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8')
+            let nl = buf.indexOf('\n')
+            while (nl !== -1) {
+              const line = buf.slice(0, nl).trim()
+              buf = buf.slice(nl + 1)
+              if (line !== '') {
+                const msg = JSON.parse(line) as { id?: number; method?: string }
+                if (msg.method === 'initialize') {
+                  agentToClient.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`)
+                } else if (msg.method === 'thread/resume') {
+                  if (mode === 'overflow') {
+                    // Exceeds maxLineBytes configured for test.
+                    agentToClient.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 'old', turns: 'x'.repeat(2048) } } })}\n`)
+                  }
+                } else if (msg.method === 'thread/start') {
+                  agentToClient.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: `fresh-${attempt}` } } })}\n`)
+                } else if (msg.method === 'turn/start') {
+                  agentToClient.write(`${JSON.stringify({ id: msg.id, result: { turn: { id: 't-1' } } })}\n`)
+                  if (mode === 'stall') {
+                    // userMessage echo + retrying error must NOT clear first-turn no-progress timeout.
+                    agentToClient.write(`${JSON.stringify({ method: 'turn/started', params: { threadId: `fresh-${attempt}`, turn: { id: 't-1' } } })}\n`)
+                    agentToClient.write(`${JSON.stringify({ method: 'item/started', params: { threadId: `fresh-${attempt}`, turnId: 't-1', item: { id: 'u1', type: 'userMessage' } } })}\n`)
+                    agentToClient.write(`${JSON.stringify({ method: 'error', params: { threadId: `fresh-${attempt}`, turnId: 't-1', willRetry: true, error: { message: 'reconnecting...' } } })}\n`)
+                  } else {
+                    agentToClient.write(`${JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: `fresh-${attempt}`, turnId: 't-1', itemId: 'm1', delta: 'Recovered' } })}\n`)
+                    agentToClient.write(`${JSON.stringify({ method: 'turn/completed', params: { threadId: `fresh-${attempt}`, turn: { id: 't-1', status: 'completed' } } })}\n`)
+                  }
+                }
+              }
+              nl = buf.indexOf('\n')
+            }
+          })
+          clientToAgent.once('finish', () => {
+            agentToClient.end()
+            doneResolve({ exitCode: 0, signal: null })
+          })
+          return {
+            stdin: clientToAgent,
+            stdout: agentToClient,
+            done,
+            collected: { stderr: { readFrom: () => ({ text: '' }) } },
+            terminate: () => {
+              agentToClient.end()
+              doneResolve({ exitCode: 0, signal: 'SIGTERM' })
+            },
+          } as unknown as SubprocessHandle
+        },
+      } as unknown as SubprocessRuntime
+    }
+
+    try {
+      const stalledAdapter = new CodexAdapter([], {
+        sharedCodexHome: sharedHome,
+        firstTurnNoProgressTimeoutMs: 60,
+        semanticInactivityTimeoutMs: 5_000,
+        gracefulShutdownTimeoutMs: 100,
+      })
+      await expect(stalledAdapter.runTurn(makeFakeSubprocess('stall'), {
+        prompt: 'Hi',
+        cwd: '/tmp',
+        permissionPolicy: 'allow',
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      })).rejects.toThrow(/no progress timeout/i)
+
+      const strictOverflowAdapter = new CodexAdapter([], {
+        sharedCodexHome: sharedHome,
+        maxLineBytes: 512,
+        fallbackOnResumeError: false,
+        gracefulShutdownTimeoutMs: 100,
+      })
+      await expect(strictOverflowAdapter.runTurn(makeFakeSubprocess('overflow'), {
+        prompt: 'Hi',
+        cwd: '/tmp',
+        externalSessionId: 'oversized-thread',
+        permissionPolicy: 'allow',
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      })).rejects.toBeInstanceOf(ResumeRejectedError)
+
+      const fallbackOverflowAdapter = new CodexAdapter([], {
+        sharedCodexHome: sharedHome,
+        maxLineBytes: 512,
+        fallbackOnResumeError: true,
+        gracefulShutdownTimeoutMs: 100,
+      })
+      const recovered = await fallbackOverflowAdapter.runTurn(makeFakeSubprocess('overflow'), {
+        prompt: 'Continue',
+        cwd: '/tmp',
+        externalSessionId: 'oversized-thread',
+        permissionPolicy: 'allow',
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      })
+      expect(recovered.externalSessionId).toBe('fresh-2')
+      expect(recovered.finalText).toBe('Recovered')
+    } finally {
+      rmSync(sharedHome, { recursive: true, force: true })
+    }
+  })
+
+  it('hardens Claude Code: bidirectional control_request, prompt_too_long/refusal, resume usage baseline, and error linger termination', async () => {
+    // 1. control_request forces run_in_background=false and keeps stdin open until replied
+    const replyJson = buildClaudeControlResponse({
+      type: 'control_request',
+      request_id: 'req-1',
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls', run_in_background: true } },
+    }, 'allow')
+    expect(replyJson).toBeDefined()
+    const reply = JSON.parse(replyJson!) as { response: { response: { behavior: string; updatedInput: Record<string, unknown> } } }
+    expect(reply.response.response.behavior).toBe('allow')
+    expect(reply.response.response.updatedInput.run_in_background).toBe(false)
+
+    // 2. Root/sudo bypassPermissions preflight
+    expect(() => checkClaudeRootSudoPreflight('bypassPermissions', {}, () => 0)).toThrow(/root\/sudo/i)
+    expect(() => checkClaudeRootSudoPreflight('bypassPermissions', { IS_SANDBOX: '1' }, () => 0)).not.toThrow()
+
+    // 3. prompt_too_long & refusal & transitional narration clearing
+    const overflowState: ClaudeParseState = { sawStreamDeltas: false, lastText: '' }
+    parseClaudeLine(JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: 'Let me check...' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+    }), overflowState)
+    expect(overflowState.lastText).toBe('')
+    parseClaudeLine(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      terminal_reason: 'prompt_too_long',
+      result: 'Prompt is too long',
+    }), overflowState)
+    expect(overflowState.resumeRejected).toBe(true)
+    expect(overflowState.errorText).toContain('prompt_too_long')
+
+    const refusalState: ClaudeParseState = { sawStreamDeltas: false, lastText: '' }
+    parseClaudeLine(JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback' }), refusalState)
+    parseClaudeLine(JSON.stringify({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      stop_reason: 'refusal',
+      result: 'Cannot help with that',
+    }), refusalState)
+    expect(refusalState.resumeRejected).toBe(true)
+    expect(refusalState.errorText).toContain('stop_reason=refusal')
+
+    // 4. --resume cumulative modelUsage with & without baseline
+    const resumeNoBaseline: ClaudeParseState = { sawStreamDeltas: false, lastText: '', isResume: true }
+    expect(parseClaudeLine(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+      modelUsage: { 'claude-sonnet': { inputTokens: 99_000, outputTokens: 5_000, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+    }), resumeNoBaseline)).toEqual([])
+
+    const resumeWithBaseline: ClaudeParseState = {
+      sawStreamDeltas: false,
+      lastText: '',
+      isResume: true,
+      usageBaseline: { 'claude-sonnet': { inputTokens: 90_000, outputTokens: 4_000, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+    }
+    expect(parseClaudeLine(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+      modelUsage: { 'claude-sonnet': { inputTokens: 91_200, outputTokens: 4_150, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+    }), resumeWithBaseline)).toEqual([{
+      type: 'usage',
+      inputTokens: 1_200,
+      outputTokens: 150,
+      isTurnTotal: true,
+    }])
+
+    // 5. Bidirectional runTurn: control_request answered + error-result linger termination
+    let terminatedByLinger = false
+    const wroteFrames: string[] = []
+    const claudeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/claude',
+      spawn: () => {
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((r) => {
+          doneResolve = r
+        })
+        let buf = ''
+        stdin.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          let nl = buf.indexOf('\n')
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (line !== '') {
+              wroteFrames.push(line)
+              const parsed = JSON.parse(line) as { type?: string }
+              if (parsed.type === 'user') {
+                stdout.write(`${JSON.stringify({
+                  type: 'control_request',
+                  request_id: 'ctrl-1',
+                  request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo 1', run_in_background: true } },
+                })}\n`)
+              } else if (parsed.type === 'control_response') {
+                stdout.write(`${JSON.stringify({
+                  type: 'result',
+                  subtype: 'error_during_execution',
+                  is_error: true,
+                  stop_reason: 'refusal',
+                  result: 'refused',
+                })}\n`)
+                // Deliberately do NOT end stdout or exit to exercise errorResultGraceMs termination!
+              }
+            }
+            nl = buf.indexOf('\n')
+          }
+        })
+        return {
+          stdin,
+          stdout,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            terminatedByLinger = true
+            stdout.end()
+            doneResolve({ exitCode: null, signal: 'SIGTERM' })
+          },
+        } as unknown as SubprocessHandle
+      },
+    } as unknown as SubprocessRuntime
+
+    const claude = new ClaudeCodeAdapter([], { errorResultGraceMs: 40 })
+    await expect(claude.runTurn(claudeSubprocess, {
+      prompt: 'Run tool',
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    })).rejects.toBeInstanceOf(ResumeRejectedError)
+    expect(terminatedByLinger).toBe(true)
+    expect(wroteFrames.some(f => f.includes('"control_response"') && f.includes('"run_in_background":false'))).toBe(true)
+  })
+
+  it('hardens Pi: retry recovery clears errorText, strips control/tool markup, locks --session, and answers extension_ui_request', async () => {
+    // 1. Control & tool call markup stripping (complete + chunked streaming)
+    expect(stripPiToolCallMarkup('Hi <|tool_call|>call:bash{cmd:<|"|>ls<|"|>}<tool_call|> world!')).toBe('Hi  world!')
+
+    const piState: PiParseState = { sawStreamDeltas: false, lastText: '' }
+    const streamedChunks: string[] = []
+    for (const delta of ['Hello ', 'ca', 'll:read{path:<|"|>a.ts<|"|>}<tool_call|>', ' <|end|>done']) {
+      for (const evt of parsePiLine(JSON.stringify({
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta },
+      }), piState)) {
+        if (evt.type === 'text_delta') streamedChunks.push(evt.delta)
+      }
+    }
+    for (const evt of parsePiLine(JSON.stringify({
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Hello done' }], stopReason: 'error', errorMessage: '429 transient' },
+    }), piState)) {
+      if (evt.type === 'text_delta') streamedChunks.push(evt.delta)
+    }
+    expect(streamedChunks.join('')).toBe('Hello  done')
+    expect(piState.errorText).toBe('429 transient')
+
+    // 2. auto_retry_start / turn_start clears errorText and residual text
+    parsePiLine(JSON.stringify({ type: 'auto_retry_start' }), piState)
+    expect(piState.errorText).toBeUndefined()
+    expect(piState.lastText).toBe('')
+    parsePiLine(JSON.stringify({
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Recovered answer' }], stopReason: 'stop' },
+    }), piState)
+    parsePiLine(JSON.stringify({ type: 'auto_retry_end', success: true }), piState)
+    parsePiLine(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop' }] }), piState)
+    expect(piState.errorText).toBeUndefined()
+    expect(piState.lastText).toBe('Recovered answer')
+    expect(piState.sawAgentEnd).toBe(true)
+
+    // 3. --session concurrency lock prevents overlapping runs
+    const sessionDir = mkdtempSync(join(tmpdir(), 'pi-lock-test-'))
+    const sessionFile = join(sessionDir, 'sess.jsonl')
+    try {
+      const release = acquirePiSessionLock(sessionFile)
+      expect(() => acquirePiSessionLock(sessionFile)).toThrow(/locked/i)
+      release()
+      const release2 = acquirePiSessionLock(sessionFile)
+      release2()
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true })
+    }
+
+    // 4. RPC extension_ui_request dismissal
+    expect(JSON.parse(buildPiExtensionDialogResponse({
+      type: 'extension_ui_request',
+      id: 'ui-1',
+      method: 'confirm',
+    })!)).toEqual({ type: 'extension_ui_response', id: 'ui-1', cancelled: true })
+
+    // 5. PiAdapter.runTurn RPC mode answers extension_ui_request and fails closed without agent_end
+    const rpcWrites: string[] = []
+    const piSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/pi',
+      spawn: () => {
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((r) => {
+          doneResolve = r
+        })
+        let buf = ''
+        stdin.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          let nl = buf.indexOf('\n')
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (line !== '') {
+              rpcWrites.push(line)
+              const msg = JSON.parse(line) as { type?: string }
+              if (msg.type === 'prompt') {
+                stdout.write(`${JSON.stringify({ type: 'extension_ui_request', id: 'dlg-1', method: 'select' })}\n`)
+              } else if (msg.type === 'extension_ui_response') {
+                stdout.write(`${JSON.stringify({
+                  type: 'message_update',
+                  assistantMessageEvent: { type: 'text_delta', delta: 'Image ok' },
+                })}\n`)
+                stdout.write(`${JSON.stringify({
+                  type: 'agent_end',
+                  messages: [{ role: 'assistant', stopReason: 'stop' }],
+                })}\n`)
+                stdout.end()
+                doneResolve({ exitCode: 0, signal: null })
+              }
+            }
+            nl = buf.indexOf('\n')
+          }
+        })
+        return {
+          stdin,
+          stdout,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            stdout.end()
+            doneResolve({ exitCode: 0, signal: 'SIGTERM' })
+          },
+        } as unknown as SubprocessHandle
+      },
+    } as unknown as SubprocessRuntime
+
+    const pi = new PiAdapter()
+    const piOut = await pi.runTurn(piSubprocess, {
+      prompt: 'See image',
+      images: [{ mediaType: 'image/png', base64: 'AQID' }],
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    })
+    expect(piOut.finalText).toBe('Image ok')
+    expect(rpcWrites.some(w => w.includes('"extension_ui_response"') && w.includes('"cancelled":true'))).toBe(true)
+  })
+
+  it('keeps Pi RPC stdin open across agent_end(willRetry=true) until final agent_end', () => {
+    const state: PiParseState = { sawStreamDeltas: false, lastText: '' }
+    const retryEvents = [
+      ...parsePiLine(JSON.stringify({
+        type: 'turn_end',
+        message: { role: 'assistant', stopReason: 'error', errorMessage: 'Connection error.' },
+      }), state),
+      ...parsePiLine(JSON.stringify({
+        type: 'agent_end',
+        messages: [{ role: 'assistant', stopReason: 'error', errorMessage: 'Connection error.' }],
+        willRetry: true,
+      }), state),
+    ]
+    expect(retryEvents).toEqual([])
+    expect(state.sawAgentEnd).toBeUndefined()
+    expect(state.errorText).toBe('Connection error.')
+
+    parsePiLine(JSON.stringify({ type: 'auto_retry_start', attempt: 1, errorMessage: 'Connection error.' }), state)
+    expect(state.errorText).toBeUndefined()
+    const recoveredEvents = [
+      ...parsePiLine(JSON.stringify({
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: 'Recovered after willRetry' },
+      }), state),
+      ...parsePiLine(JSON.stringify({
+        type: 'agent_end',
+        messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Recovered after willRetry' }] }],
+      }), state),
+    ]
+    expect(recoveredEvents).toEqual([{ type: 'text_delta', delta: 'Recovered after willRetry' }])
+    expect(state.sawAgentEnd).toBe(true)
+    expect(state.errorText).toBeUndefined()
   })
 })

@@ -1,13 +1,29 @@
 /**
- * Pi Agent (`pi --mode json --print` + `pi --list-models`) adapter.
+ * Pi Agent (`pi --mode json --print` / `--mode rpc` + `pi --list-models`) adapter,
+ * hardened with Multica-documented retry recovery, control-token sanitization,
+ * session file locking, and RPC extension UI auto-dismissal.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  closeSync,
+  constants as fsConstants,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
+import { dirname, join } from 'node:path'
+import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { AgentCommandOption, AgentModelOption, AgentQuotaSnapshot, AgentReasoning } from '../types.ts'
 import { parseContextSizeString } from '../context-windows.ts'
 import {
+  ResumeRejectedError,
+  buildSanitizedChildEnv,
+  diagnoseSpawnError,
   nonNegativeInt,
   normalizeCommandList,
   normalizeModelList,
@@ -37,6 +53,254 @@ export const PI_REASONING: AgentReasoning = {
     { id: 'xhigh', name: 'Extra High' },
     { id: 'max', name: 'Max' },
   ],
+}
+
+const PI_CONTROL_TOKEN_RE = /<\|[A-Za-z0-9_.:-]+\|>|<\|[A-Za-z0-9_-]+>[A-Za-z0-9_-]*|<[A-Za-z0-9_-]+\|>/g
+const PI_RESUME_REFUSED_MARKER = 'Stored session working directory does not exist'
+const PI_QUOTE_MARKER = '<|"|>'
+const PI_TOOL_CALL_CLOSE = '<tool_call|>'
+const PI_TOOL_MARKUP_PREFIXES = ['call:', 'response:'] as const
+
+const activePiSessionLocks = new Set<string>()
+
+function isPiToolNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (code >= 97 && code <= 122)
+    || (code >= 65 && code <= 90)
+    || (code >= 48 && code <= 57)
+    || ch === '_'
+    || ch === '-'
+}
+
+function nextPiToolMarkupPrefix(text: string, from: number): { readonly start: number; readonly prefixLen: number } {
+  let best = -1
+  let bestLen = 0
+  for (const prefix of PI_TOOL_MARKUP_PREFIXES) {
+    const idx = text.indexOf(prefix, from)
+    if (idx !== -1 && (best === -1 || idx < best)) {
+      best = idx
+      bestLen = prefix.length
+    }
+  }
+  return { start: best, prefixLen: bestLen }
+}
+
+function scanPiToolMarkupEnd(text: string, startAfterPrefix: number): number | undefined {
+  let i = startAfterPrefix
+  while (i < text.length && isPiToolNameChar(text[i]!)) {
+    i += 1
+  }
+  if (i === startAfterPrefix || i >= text.length || text[i] !== '{') {
+    return undefined
+  }
+  let depth = 0
+  let inQuote = false
+  while (i < text.length) {
+    if (text.startsWith(PI_QUOTE_MARKER, i)) {
+      inQuote = !inQuote
+      i += PI_QUOTE_MARKER.length
+      continue
+    }
+    if (!inQuote) {
+      const ch = text[i]
+      if (ch === '{') {
+        depth += 1
+      } else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          i += 1
+          if (text.startsWith(PI_TOOL_CALL_CLOSE, i)) {
+            i += PI_TOOL_CALL_CLOSE.length
+          }
+          return i
+        }
+      }
+    }
+    i += 1
+  }
+  return undefined
+}
+
+function looksLikePiControlTokenPrefix(suffix: string): boolean {
+  if (suffix.length === 0 || suffix[0] !== '<' || suffix.length > 64) return false
+  for (let i = 1; i < suffix.length; i++) {
+    const ch = suffix[i]!
+    const code = ch.charCodeAt(0)
+    const ok = (code >= 97 && code <= 122)
+      || (code >= 65 && code <= 90)
+      || (code >= 48 && code <= 57)
+      || ch === '_' || ch === '-' || ch === '|' || ch === '>' || ch === ':' || ch === '.'
+    if (!ok) return false
+  }
+  return true
+}
+
+function safePiTextEmitLen(text: string): number {
+  let hold = 0
+  for (const prefix of PI_TOOL_MARKUP_PREFIXES) {
+    for (let n = 1; n < prefix.length && n <= text.length; n++) {
+      if (text.endsWith(prefix.slice(0, n)) && n > hold) {
+        hold = n
+      }
+    }
+  }
+  const lastLt = text.lastIndexOf('<')
+  if (lastLt >= 0 && looksLikePiControlTokenPrefix(text.slice(lastLt))) {
+    const tailLen = text.length - lastLt
+    if (tailLen > hold) hold = tailLen
+  }
+  return text.length - hold
+}
+
+function drainPiSanitizedText(text: string): { readonly emit: string; readonly pending: string } {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const { start, prefixLen } = nextPiToolMarkupPrefix(text, i)
+    if (start === -1) {
+      const rest = text.slice(i)
+      const safeLen = safePiTextEmitLen(rest)
+      out += rest.slice(0, safeLen)
+      return {
+        emit: out.replace(PI_CONTROL_TOKEN_RE, ''),
+        pending: rest.slice(safeLen),
+      }
+    }
+    out += text.slice(i, start)
+    const end = scanPiToolMarkupEnd(text, start + prefixLen)
+    if (end === undefined) {
+      return {
+        emit: out.replace(PI_CONTROL_TOKEN_RE, ''),
+        pending: text.slice(start),
+      }
+    }
+    i = end
+  }
+  return {
+    emit: out.replace(PI_CONTROL_TOKEN_RE, ''),
+    pending: '',
+  }
+}
+
+/** Strip Pi `<|...|>` control tokens and `call:tool{...}` / `response:tool{...}` markup from complete text. */
+export function stripPiToolCallMarkup(text: string): string {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const { start, prefixLen } = nextPiToolMarkupPrefix(text, i)
+    if (start === -1) {
+      out += text.slice(i)
+      break
+    }
+    out += text.slice(i, start)
+    const end = scanPiToolMarkupEnd(text, start + prefixLen)
+    if (end === undefined) {
+      out += text.slice(start)
+      break
+    }
+    i = end
+  }
+  return out.replace(PI_CONTROL_TOKEN_RE, '')
+}
+
+/** Build an `extension_ui_response` dismissing non-interactive Pi RPC UI prompts. */
+export function buildPiExtensionDialogResponse(record: Record<string, unknown>): string | undefined {
+  if (record.type !== 'extension_ui_request' || typeof record.id !== 'string' || record.id === '') {
+    return undefined
+  }
+  const method = record.method
+  if (method === 'select' || method === 'confirm' || method === 'input' || method === 'editor') {
+    return JSON.stringify({ type: 'extension_ui_response', id: record.id, cancelled: true })
+  }
+  return undefined
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code
+    return code === 'EPERM'
+  }
+}
+
+function isFileLikeSessionId(sessionId: string): boolean {
+  return sessionId.includes('/') || sessionId.includes('\\') || sessionId.endsWith('.jsonl')
+}
+
+function resolvePiLockPath(sessionId: string): string {
+  if (isFileLikeSessionId(sessionId)) {
+    mkdirSync(dirname(sessionId), { recursive: true })
+    if (!existsSyncOrCreateEmpty(sessionId)) {
+      throw new Error(`unable to prepare pi session file "${sessionId}"`)
+    }
+    return `${sessionId}.dsh.lock`
+  }
+  const lockDir = join(tmpdir(), 'dsh-pi-locks')
+  mkdirSync(lockDir, { recursive: true })
+  const digest = createHash('sha256').update(sessionId).digest('hex').slice(0, 24)
+  return join(lockDir, `${digest}.lock`)
+}
+
+function existsSyncOrCreateEmpty(filePath: string): boolean {
+  try {
+    const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT, 0o644)
+    closeSync(fd)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Acquire an exclusive in-process + file-level lock for a Pi `--session` target
+ * so concurrent turns cannot corrupt the JSONL transcript.
+ */
+export function acquirePiSessionLock(sessionId: string): () => void {
+  if (activePiSessionLocks.has(sessionId)) {
+    throw new Error(`pi session "${sessionId}" is already locked by another execution`)
+  }
+  const lockPath = resolvePiLockPath(sessionId)
+  let acquired = false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600)
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, acquiredAt: Date.now() }), 'utf8')
+      closeSync(fd)
+      acquired = true
+      break
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code
+      if (code !== 'EEXIST') {
+        throw err instanceof Error ? err : new Error(String(err))
+      }
+      // Recover stale lock left behind by a crashed process.
+      try {
+        const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown }
+        if (typeof raw.pid === 'number' && !isPidAlive(raw.pid)) {
+          unlinkSync(lockPath)
+          continue
+        }
+      } catch {
+        // Unreadable/racing lockfile — treat as busy.
+      }
+      throw new Error(`pi session "${sessionId}" is already locked by another execution`)
+    }
+  }
+  if (!acquired) {
+    throw new Error(`pi session "${sessionId}" is already locked by another execution`)
+  }
+
+  activePiSessionLocks.add(sessionId)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    activePiSessionLocks.delete(sessionId)
+    try { unlinkSync(lockPath) } catch { /* ignore */ }
+  }
 }
 
 /** Parse `pi --list-models` tabular stdout into DSH model catalog items + context windows. */
@@ -96,7 +360,9 @@ export interface PiParseState {
   externalSessionId?: string
   sawStreamDeltas: boolean
   lastText: string
+  pendingText?: string
   errorText?: string
+  sawAgentEnd?: boolean
 }
 
 function extractPiText(content: unknown): string {
@@ -111,7 +377,29 @@ function extractPiText(content: unknown): string {
   return parts.join('\n')
 }
 
-/** Parse one Pi `--mode json` JSONL record. */
+function flushPiPendingText(state: PiParseState, events: ExternalTurnEvent[]): void {
+  const pending = state.pendingText ?? ''
+  state.pendingText = ''
+  if (pending === '') return
+  const clean = stripPiToolCallMarkup(pending)
+  if (clean !== '') {
+    state.lastText += clean
+    events.push({ type: 'text_delta', delta: clean })
+  }
+}
+
+function extractLastPiAssistantMessage(rawMessages: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(rawMessages)) return undefined
+  for (let i = rawMessages.length - 1; i >= 0; i--) {
+    const item = rawMessages[i]
+    if (typeof item === 'object' && item !== null && (item as Record<string, unknown>).role === 'assistant') {
+      return item as Record<string, unknown>
+    }
+  }
+  return undefined
+}
+
+/** Parse one Pi `--mode json` / `--mode rpc` JSONL record. */
 export function parsePiLine(rawLine: string, state: PiParseState): readonly ExternalTurnEvent[] {
   let parsed: unknown
   try {
@@ -129,8 +417,28 @@ export function parsePiLine(rawLine: string, state: PiParseState): readonly Exte
     return events
   }
 
+  if (record.type === 'turn_start' || record.type === 'auto_retry_start') {
+    delete state.errorText
+    state.lastText = ''
+    state.pendingText = ''
+    state.sawStreamDeltas = false
+    return events
+  }
+
+  if (record.type === 'auto_retry_end') {
+    if (record.success === true) {
+      delete state.errorText
+    } else {
+      state.errorText = typeof record.finalError === 'string' && record.finalError !== ''
+        ? record.finalError
+        : 'pi exhausted automatic retries'
+    }
+    return events
+  }
+
   if (record.type === 'message_start') {
     state.sawStreamDeltas = false
+    state.pendingText = ''
     return events
   }
 
@@ -141,13 +449,20 @@ export function parsePiLine(rawLine: string, state: PiParseState): readonly Exte
       events.push({ type: 'thinking_delta', delta: evt.delta })
     } else if (evt.type === 'text_delta' && typeof evt.delta === 'string' && evt.delta !== '') {
       state.sawStreamDeltas = true
-      state.lastText += evt.delta
-      events.push({ type: 'text_delta', delta: evt.delta })
+      const combined = (state.pendingText ?? '') + evt.delta
+      const { emit, pending } = drainPiSanitizedText(combined)
+      state.pendingText = pending
+      if (emit !== '') {
+        state.lastText += emit
+        events.push({ type: 'text_delta', delta: emit })
+      }
     }
     return events
   }
 
   if (record.type === 'tool_execution_start' && typeof record.toolName === 'string') {
+    flushPiPendingText(state, events)
+    state.lastText = ''
     const callId = typeof record.toolCallId === 'string' && record.toolCallId !== ''
       ? record.toolCallId
       : `pi-tool-${Date.now()}`
@@ -174,9 +489,10 @@ export function parsePiLine(rawLine: string, state: PiParseState): readonly Exte
   }
 
   if (record.type === 'message_end' && typeof record.message === 'object' && record.message !== null) {
+    flushPiPendingText(state, events)
     const msg = record.message as Record<string, unknown>
     if (msg.role === 'assistant') {
-      const text = extractPiText(msg.content)
+      const text = stripPiToolCallMarkup(extractPiText(msg.content))
       if (!state.sawStreamDeltas && text.trim() !== '') {
         state.lastText += text
         events.push({ type: 'text', text })
@@ -203,6 +519,45 @@ export function parsePiLine(rawLine: string, state: PiParseState): readonly Exte
           : `pi stopped with reason=${String(msg.stopReason)}`
       }
     }
+    return events
+  }
+
+  if (record.type === 'turn_end') {
+    flushPiPendingText(state, events)
+    if (typeof record.message === 'object' && record.message !== null) {
+      const msg = record.message as Record<string, unknown>
+      if (msg.stopReason === 'error' || msg.stopReason === 'aborted') {
+        state.errorText = typeof msg.errorMessage === 'string' && msg.errorMessage !== ''
+          ? msg.errorMessage
+          : `pi stopped with reason=${String(msg.stopReason)}`
+      } else if (msg.role === 'assistant') {
+        delete state.errorText
+      }
+    }
+    return events
+  }
+
+  if (record.type === 'agent_end') {
+    if (record.willRetry === true) {
+      return events
+    }
+    state.sawAgentEnd = true
+    flushPiPendingText(state, events)
+    const lastMsg = extractLastPiAssistantMessage(record.messages)
+    if (lastMsg !== undefined && (lastMsg.stopReason === 'error' || lastMsg.stopReason === 'aborted')) {
+      if (state.errorText === undefined) {
+        state.errorText = typeof lastMsg.errorMessage === 'string' && lastMsg.errorMessage !== ''
+          ? lastMsg.errorMessage
+          : `pi stopped with reason=${String(lastMsg.stopReason)}`
+      }
+    }
+    return events
+  }
+
+  if (record.type === 'error') {
+    state.errorText = typeof record.message === 'string' && record.message !== ''
+      ? record.message
+      : 'pi failed with an error event'
   }
 
   return events
@@ -352,6 +707,7 @@ export class PiAdapter implements ExternalAgentAdapter {
       const listHandle = subprocess.spawn({
         argv: [executablePath, '--list-models'],
         cwd: homedir(),
+        env: buildSanitizedChildEnv(),
         stdio: { stdin: 'ignore', stdout: { maxBytes: 128_000 }, stderr: { maxBytes: 8_192 } },
         graceMs: 1_500,
         signal: AbortSignal.timeout(3_500),
@@ -380,6 +736,7 @@ export class PiAdapter implements ExternalAgentAdapter {
       const handle = subprocess.spawn({
         argv: [executablePath, '--mode', 'rpc', '--no-session'],
         cwd,
+        env: buildSanitizedChildEnv(),
         stdio: {
           stdin: { data: `${JSON.stringify({ id: 'probe-cmds', type: 'get_commands' })}\n` },
           stdout: 'pipe',
@@ -424,6 +781,10 @@ export class PiAdapter implements ExternalAgentAdapter {
 
   async runTurn(subprocess: SubprocessRuntime, request: ExternalTurnRequest): Promise<ExternalTurnOutcome> {
     const executablePath = await resolveAgentExecutable(subprocess, this.command, request.signal)
+    const releaseSessionLock = request.externalSessionId !== undefined && request.externalSessionId !== ''
+      ? acquirePiSessionLock(request.externalSessionId)
+      : undefined
+
     const images = request.images ?? []
     const useRpc = images.length > 0
     const bridgedServers = (request.mcpServers ?? []).filter(srv => (srv.tools?.length ?? 0) > 0)
@@ -438,21 +799,27 @@ export class PiAdapter implements ExternalAgentAdapter {
     const args = buildPiRunArgs(request, useRpc, extensionPaths)
 
     try {
-      const handle = subprocess.spawn({
-        argv: [executablePath, ...args],
-        cwd: request.cwd,
-        stdio: {
-          stdin: useRpc ? 'pipe' : { data: request.prompt },
-          stdout: 'pipe',
-          stderr: { maxBytes: 100_000 },
-        },
-        graceMs: 3_000,
-        signal: request.signal,
-      })
+      let handle: SubprocessHandle
+      try {
+        handle = subprocess.spawn({
+          argv: [executablePath, ...args],
+          cwd: request.cwd,
+          env: buildSanitizedChildEnv(),
+          stdio: {
+            stdin: useRpc ? 'pipe' : { data: request.prompt },
+            stdout: 'pipe',
+            stderr: { maxBytes: 100_000 },
+          },
+          graceMs: 3_000,
+          signal: request.signal,
+        })
+      } catch (error) {
+        throw diagnoseSpawnError(error, executablePath)
+      }
 
       if (useRpc) {
         if (handle.stdin === undefined) {
-          try { await handle.terminate() } catch { /* ignore */ }
+          try { handle.terminate() } catch { /* ignore */ }
           throw new Error('pi rpc subprocess did not expose stdin pipe')
         }
         const rpcPrompt = JSON.stringify({
@@ -475,6 +842,11 @@ export class PiAdapter implements ExternalAgentAdapter {
           if (useRpc) {
             try {
               const parsed = JSON.parse(line) as Record<string, unknown>
+              const uiReply = buildPiExtensionDialogResponse(parsed)
+              if (uiReply !== undefined) {
+                try { handle.stdin?.write(`${uiReply}\n`) } catch { /* ignore */ }
+                return
+              }
               if (parsed.type === 'response' && parsed.command === 'prompt' && parsed.success === false) {
                 state.errorText = typeof parsed.error === 'string' && parsed.error !== ''
                   ? parsed.error
@@ -482,7 +854,10 @@ export class PiAdapter implements ExternalAgentAdapter {
                 try { handle.stdin?.end() } catch { /* ignore */ }
                 return
               }
-              if (parsed.type === 'agent_settled' || parsed.type === 'agent_end') {
+              if (parsed.type === 'agent_settled' || (parsed.type === 'agent_end' && parsed.willRetry !== true)) {
+                if (parsed.type === 'agent_settled') {
+                  state.sawAgentEnd = true
+                }
                 try { handle.stdin?.end() } catch { /* ignore */ }
               }
             } catch {
@@ -495,15 +870,29 @@ export class PiAdapter implements ExternalAgentAdapter {
         }),
       ])
 
+      const residualEvents: ExternalTurnEvent[] = []
+      flushPiPendingText(state, residualEvents)
+      for (const evt of residualEvents) {
+        await request.onEvent(evt)
+      }
+
       if (request.signal.aborted) {
         throw request.signal.reason ?? new DOMException('Aborted', 'AbortError')
       }
+
+      const stderr = handle.collected.stderr?.readFrom(0).text.trim() ?? ''
+      if (request.externalSessionId !== undefined && stderr.includes(PI_RESUME_REFUSED_MARKER)) {
+        throw new ResumeRejectedError(stderr)
+      }
+
       if (state.errorText !== undefined) {
         throw new Error(state.errorText)
       }
       if (outcome.exitCode !== 0 && outcome.signal === null) {
-        const stderr = handle.collected.stderr?.readFrom(0).text.trim() ?? ''
         throw new Error(stderr !== '' ? stderr : `pi exited with code ${String(outcome.exitCode)}`)
+      }
+      if (!state.sawAgentEnd) {
+        throw new Error('pi exited without emitting terminal agent_end event')
       }
 
       return {
@@ -511,6 +900,7 @@ export class PiAdapter implements ExternalAgentAdapter {
         finalText: state.lastText,
       }
     } finally {
+      releaseSessionLock?.()
       if (tempExtDir !== undefined) {
         try { rmSync(tempExtDir, { recursive: true, force: true }) } catch { /* ignore */ }
       }

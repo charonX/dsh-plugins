@@ -169,12 +169,94 @@ export interface ExternalAgentAdapter {
 
 function guiFallbackCandidates(command: string): readonly string[] {
   if (process.platform === 'win32' || command.includes('/') || command.includes('\\')) return []
-  return [
+  const candidates = [
     join(homedir(), '.local', 'bin', command),
     join(homedir(), '.pi', 'agent', 'bin', command),
+    join(homedir(), '.bun', 'bin', command),
+    join(homedir(), '.npm-global', 'bin', command),
     `/opt/homebrew/bin/${command}`,
     `/usr/local/bin/${command}`,
   ]
+  if (process.platform === 'darwin' && command === 'codex') {
+    candidates.push(
+      '/Applications/ChatGPT.app/Contents/Resources/codex',
+      '/Applications/Codex.app/Contents/Resources/codex',
+    )
+  }
+  return candidates
+}
+
+const FILTERED_CLAUDE_ENV_KEYS = new Set([
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CLAUDE_CODE_EXECPATH',
+  'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_CODE_SSE_PORT',
+])
+
+/**
+ * Returns true for internal Claude Code runtime/session markers that must not
+ * leak into child CLIs. Preserves user-facing `CLAUDE_CODE_*` config vars.
+ */
+export function isFilteredChildEnvKey(key: string): boolean {
+  return FILTERED_CLAUDE_ENV_KEYS.has(key) || key.startsWith('CLAUDECODE_')
+}
+
+/**
+ * Build explicit `SubprocessSpawnSpec.env` overrides that tombstone all
+ * internal `CLAUDECODE*` markers from the inherited parent environment while
+ * applying any adapter-specific entries on top.
+ */
+export function buildSanitizedChildEnv(
+  extra?: Readonly<Record<string, string | undefined>>,
+  ambientEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of FILTERED_CLAUDE_ENV_KEYS) {
+    env[key] = undefined
+  }
+  for (const key of Object.keys(ambientEnv)) {
+    if (isFilteredChildEnvKey(key)) {
+      env[key] = undefined
+    }
+  }
+  if (extra !== undefined) {
+    for (const [key, value] of Object.entries(extra)) {
+      env[key] = value
+    }
+  }
+  return env
+}
+
+/** Indicates a failed turn whose `externalSessionId` must not be reused. */
+export class ResumeRejectedError extends Error {
+  readonly resumeRejected = true
+  constructor(message: string) {
+    super(message)
+    this.name = 'ResumeRejectedError'
+  }
+}
+
+/** Indicates a single NDJSON stdout line exceeded the configured byte cap. */
+export class NdjsonLineOverflowError extends Error {
+  readonly code = 'NDJSON_LINE_TOO_LONG'
+  constructor(maxBytes: number) {
+    super(`token too long: NDJSON line exceeded ${maxBytes} bytes`)
+    this.name = 'NdjsonLineOverflowError'
+  }
+}
+
+/** Wrap spawn failures with actionable diagnostics (e.g. ENOEXEC on non-executable stubs). */
+export function diagnoseSpawnError(error: unknown, executablePath: string): Error {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'ENOEXEC' || /\bENOEXEC\b/u.test(err.message)) {
+    return new Error(
+      `Executable "${executablePath}" failed with ENOEXEC (exec format error): verify it has a valid #! shebang or native binary format.`,
+      { cause: err },
+    )
+  }
+  return err
 }
 
 /**
@@ -209,6 +291,7 @@ export async function probeAgentVersion(
     const handle = subprocess.spawn({
       argv: [executablePath, '--version'],
       cwd: homedir(),
+      env: buildSanitizedChildEnv(),
       stdio: {
         stdin: 'ignore',
         stdout: { maxBytes: 4096 },
@@ -232,9 +315,11 @@ export async function probeAgentVersion(
 export async function readNdjsonLines(
   handle: SubprocessHandle,
   onLine: (line: string) => void | Promise<void>,
+  options?: { readonly maxLineBytes?: number },
 ): Promise<void> {
   const stdout = handle.stdout
   if (stdout === undefined) return
+  const maxLineBytes = options?.maxLineBytes
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   for await (const chunk of stdout) {
@@ -243,11 +328,20 @@ export async function readNdjsonLines(
     while (nl !== -1) {
       const line = buffer.slice(0, nl)
       buffer = buffer.slice(nl + 1)
+      if (maxLineBytes !== undefined && Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+        throw new NdjsonLineOverflowError(maxLineBytes)
+      }
       if (line.trim() !== '') await onLine(line)
       nl = buffer.indexOf('\n')
     }
+    if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+      throw new NdjsonLineOverflowError(maxLineBytes)
+    }
   }
   buffer += decoder.end()
+  if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+    throw new NdjsonLineOverflowError(maxLineBytes)
+  }
   if (buffer.trim() !== '') await onLine(buffer)
 }
 
