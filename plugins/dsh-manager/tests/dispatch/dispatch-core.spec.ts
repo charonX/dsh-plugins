@@ -5,6 +5,7 @@ import {
   enqueueDispatch,
   interruptDispatch,
   latestExternalSession,
+  rebindDispatchSession,
   recordExternalSession,
   recordReport,
   startDispatch,
@@ -161,5 +162,9 @@ describe('dispatch state machine', () => {
       resumeOf: 'dispatch-prev',
       instruction: '合并到test吧',
     })
+    const started = await startDispatch(store, continued.id, 'dsh-manager-exec-prev', 255)
+    expect(started?.sessionId).toBe('dsh-manager-exec-prev')
+    const rebound = await rebindDispatchSession(store, continued.id, 'dsh-manager-exec-forked', 260)
+    expect(rebound?.sessionId).toBe('dsh-manager-exec-forked')
   })
 })

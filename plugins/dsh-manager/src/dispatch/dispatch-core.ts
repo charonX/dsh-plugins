@@ -133,14 +133,27 @@ export async function enqueueDispatch(
   return record
 }
 
-/**
- * Move one queued dispatch to `running` under its Executor Session. Anything
+/** Move one queued dispatch to `running` under its Executor Session. Anything
  * but `queued` (including a second start) leaves the record untouched.
  */
 export async function startDispatch(store: DispatchStorePort, id: string, sessionId: string, now: number): Promise<DispatchRecord | undefined> {
   const record = store.getDispatch(id)
   if (record === undefined || record.state !== 'queued') return undefined
   const updated: DispatchRecord = { ...record, state: 'running', sessionId, updatedAt: now }
+  await store.putDispatch(updated)
+  return updated
+}
+
+/** Rebind a running dispatch to a fallback session id when the prior session writer is externally held. */
+export async function rebindDispatchSession(
+  store: DispatchStorePort,
+  id: string,
+  sessionId: string,
+  now: number,
+): Promise<DispatchRecord | undefined> {
+  const record = store.getDispatch(id)
+  if (record === undefined || record.state === 'ended') return undefined
+  const updated: DispatchRecord = { ...record, sessionId, updatedAt: Math.max(record.updatedAt, now) }
   await store.putDispatch(updated)
   return updated
 }
