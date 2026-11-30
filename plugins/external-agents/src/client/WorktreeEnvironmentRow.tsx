@@ -13,7 +13,7 @@ import {
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {} from '@deepseek-ai/dsh-working-directory/types'
+import type {} from '@deepseek-ai/dsh-working-directory'
 import type { WorkspaceGitStatus } from '../types.ts'
 import type { ExternalAgentsLocaleKey } from './locales.ts'
 

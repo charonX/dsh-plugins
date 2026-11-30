@@ -46,7 +46,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 function externalPermissionGlyph(modeId: string, surface: 'trigger' | 'menu'): ReactNode {
-  if (modeId === 'read-only' || modeId === 'plan' || modeId === 'dontAsk') {
+  if (modeId === 'read-only' || modeId === 'plan' || modeId === 'ask' || modeId === 'dontAsk') {
     return surface === 'trigger' ? <PermissionIconReadOnlyMedium /> : <PermissionIconReadOnlyRegular />
   }
   if (modeId === 'bypass' || modeId === 'bypassPermissions' || modeId === 'danger-full-access') {
