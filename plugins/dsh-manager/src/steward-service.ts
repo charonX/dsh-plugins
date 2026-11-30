@@ -37,7 +37,10 @@ import {
   truncateUtf8Bytes,
 } from './prompt/prompt-builder.ts'
 import { decisionsDomain, type DecisionRecord } from './decisions/decisions-domain.ts'
-import { askAttention, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
+import { askAttention, classifyConfirmationAnswer, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
+import { activeNode, appendContext, completeNode, failNode, planComplete, skipNode, startNode, updateNode } from './job/job-plan.ts'
+import { planForTicket } from './job/planner.ts'
+import type { JobRecord } from './job/job-domain.ts'
 import type { PolicyProposalChange } from './policy/policy-core.ts'
 import { inheritMandate } from './mandate/mandate-core.ts'
 import { MAX_AUTO_REWORKS, autoReworkCount, recordReview, reviewPath, type ReviewVerdict } from './review/review-core.ts'
@@ -811,7 +814,7 @@ export class DshManagerSteward extends TypertRemoteService {
         return
       }
       this.note('eval-decision', `route → single-step fallback · ${ticketId}`, routePromptId)
-      await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId })
+      await this.planAndStart(ticketId)
       return
     }
     const flow = flows.find(entry => entry.id === pick.flowId)
@@ -854,8 +857,259 @@ export class DshManagerSteward extends TypertRemoteService {
       this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${flow.name} · ${ticketId}`, routePromptId)
       return
     }
-    this.note('eval-decision', `route → ${flow.name} 1/${flow.steps.length} · ${ticketId}`, routePromptId)
-    await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId })
+    this.note('eval-decision', `route → ${flow.name} · ${flow.steps.length} steps · ${ticketId}`, routePromptId)
+    await this.planAndStart(ticketId, flow)
+  }
+
+  /**
+   * Plan the ticket onto a template and start the first runnable node. The
+   * plan is the steward's durable state; the flow is never walked on its own
+   * after this point.
+   */
+  private async planAndStart(ticketId: string, flow?: FlowDef): Promise<void> {
+    const store = this.ctx.dshManagerBoard.jobStore()
+    if (store.getJob(ticketId) !== undefined) return
+    const plan = planForTicket({ ticketId, ...(flow === undefined ? {} : { flow }), now: Date.now() })
+    await store.putJob(plan.job)
+    this.note('eval-decision', `plan ${plan.job.plan.length} node(s)${flow === undefined ? '' : ` · ${flow.name}`} · ${ticketId}`)
+    await this.dispatchJobNode(ticketId)
+  }
+
+  /**
+   * Dispatch the next planned node, ask before an optional node, or ask the
+   * human to close a finished job. Running nodes are never duplicated.
+   */
+  private async dispatchJobNode(ticketId: string): Promise<void> {
+    const store = this.ctx.dshManagerBoard.jobStore()
+    let job = store.getJob(ticketId)
+    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    if (job === undefined || ticket === undefined || ticket.state === 'ended') return
+    if (job.plan.some(node => node.status === 'running')) return
+    const node = activeNode(job)
+    if (node === undefined) {
+      await this.requestJobClose(ticketId, job)
+      return
+    }
+    if (node.optional) {
+      const ref = `job-optional:${node.id}`
+      if (this.hasPendingRef(ticketId, ref)) return
+      const attention = await askAttention(this.attentionStore(), {
+        ticketId,
+        dispatchId: 'steward',
+        kind: 'review',
+        question: `run optional step "${node.title}" for ticket ${ticketId}?`,
+        details: 'Confirm to run it; reject (or reply with a reason) to skip it and continue the plan.',
+        ref,
+      }, Date.now())
+      await this.publish(attention)
+      this.note('eval-decision', `optional node ${node.id} awaiting human · ${ticketId}`)
+      return
+    }
+    let dispatch
+    try {
+      dispatch = await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      job = failNode(job, node.id, message, Date.now())
+      await store.putJob(job)
+      await this.askJobFailed(ticketId, node.id, message)
+      return
+    }
+    job = startNode(job, node.id, dispatch.id, Date.now())
+    job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" dispatched (${dispatch.id})`, Date.now())
+    await store.putJob(job)
+    this.note('eval-start', `node ${node.id} "${node.title}" · ${ticketId}`)
+  }
+
+  /**
+   * Called by the executor whenever one dispatch settles. The steward only
+   * reads the process outcome (`ready` or not); it never inspects quality.
+   */
+  async onDispatchSettled(ticketId: string, dispatchId: string): Promise<void> {
+    const store = this.ctx.dshManagerBoard.jobStore()
+    let job = store.getJob(ticketId)
+    if (job === undefined) return
+    let node = job.plan.find(entry => entry.dispatchIds.includes(dispatchId))
+    if (node === undefined) {
+      // A resumed dispatch continues the one running node without re-planning.
+      node = job.plan.find(entry => entry.status === 'running')
+      if (node === undefined) return
+      job = updateNode(job, node.id, { dispatchIds: [...node.dispatchIds, dispatchId] }, Date.now())
+    }
+    if (node.status !== 'running') return
+    const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
+    const dispatch = dispatchStore.getDispatch(dispatchId)
+    if (dispatch === undefined || dispatch.state !== 'ended') return
+    if (dispatch.outcome === 'interrupted') {
+      // A resumed dispatch continues this node; the interrupted one must not
+      // trigger the one automatic retry as well.
+      const superseding = dispatchStore.listDispatches().some(entry =>
+        entry.ticketId === ticketId
+        && entry.id !== dispatchId
+        && (entry.state === 'running' || entry.state === 'queued')
+        && entry.createdAt >= dispatch.createdAt)
+      if (superseding) return
+    }
+    const now = Date.now()
+    const summary = [...dispatch.reports].reverse().find(report =>
+      report.kind === 'ready' || report.kind === 'failed' || report.kind === 'blocked' || report.kind === 'not-needed')?.message
+    if (dispatch.outcome === 'ready' || dispatch.outcome === 'not-needed') {
+      job = completeNode(job, node.id, summary, now)
+      job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" done`, now)
+      await store.putJob(job)
+      if (node.humanVerify) {
+        await this.askJobVerify(ticketId, node)
+        return
+      }
+      await this.advanceJob(ticketId)
+      return
+    }
+    // failed / blocked / interrupted: one automatic retry, then a human.
+    if (node.attempts < 2) {
+      job = updateNode(job, node.id, { status: 'planned', summary, endedAt: undefined }, now)
+      job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" failed (${dispatch.outcome ?? 'unknown'}); retrying once`, now)
+      await store.putJob(job)
+      this.note('eval-failed', `node ${node.id} retry · ${ticketId}`)
+      await this.dispatchJobNode(ticketId)
+      return
+    }
+    job = failNode(job, node.id, summary, now)
+    job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" failed twice`, now)
+    await store.putJob(job)
+    await this.askJobFailed(ticketId, node.id, summary ?? dispatch.outcome ?? 'failed')
+  }
+
+  /** Move to the next runnable node, or ask the human to close the job. */
+  private async advanceJob(ticketId: string): Promise<void> {
+    const job = this.ctx.dshManagerBoard.jobStore().getJob(ticketId)
+    if (job === undefined) return
+    const failed = job.plan.find(node => node.status === 'failed')
+    if (failed !== undefined) {
+      if (!this.hasPendingRef(ticketId, `job-failed:${failed.id}`)) {
+        await this.askJobFailed(ticketId, failed.id, failed.summary ?? 'failed')
+      }
+      return
+    }
+    if (activeNode(job) !== undefined) {
+      await this.dispatchJobNode(ticketId)
+      return
+    }
+    if (planComplete(job)) await this.requestJobClose(ticketId, job)
+  }
+
+  /**
+   * Act on an answer to a job-level gate. Returns true when the attention
+   * belonged to the job runtime, so the caller skips legacy flow handling.
+   */
+  async handleJobAttention(attention: AttentionRecord): Promise<boolean> {
+    const ref = attention.ref
+    if (ref === undefined || !ref.startsWith('job-')) return false
+    const store = this.ctx.dshManagerBoard.jobStore()
+    let job = store.getJob(attention.ticketId)
+    if (job === undefined) return false
+    const [kind, nodeId] = ref.split(':')
+    const now = Date.now()
+    const answer = attention.answer ?? ''
+    const confirmed = classifyConfirmationAnswer(answer) === 'confirm'
+    const opinion = answer.replace(/^(?:rejected|approved):\s*/i, '').trim()
+    if (kind === 'job-optional' && nodeId !== undefined) {
+      if (confirmed) {
+        this.note('eval-decision', `optional node ${nodeId} accepted · ${attention.ticketId}`)
+        job = updateNode(job, nodeId, { optional: false }, now)
+        await store.putJob(job)
+        await this.dispatchJobNode(attention.ticketId)
+      } else {
+        job = appendContext(job, 'human', `optional node ${nodeId} skipped${opinion === '' ? '' : `: ${opinion}`}`, now)
+        job = skipNode(job, nodeId, opinion === '' ? 'human-declined' : `human-declined: ${opinion}`, now)
+        await store.putJob(job)
+        await this.advanceJob(attention.ticketId)
+      }
+      return true
+    }
+    if (kind === 'job-verify' && nodeId !== undefined) {
+      if (confirmed) {
+        this.note('eval-decision', `node ${nodeId} accepted by human · ${attention.ticketId}`)
+        await this.advanceJob(attention.ticketId)
+      } else {
+        job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? 'human rejected the result' : opinion }, now)
+        job = appendContext(job, 'human', `node ${nodeId} rejected${opinion === '' ? '' : `: ${opinion}`}`, now)
+        await store.putJob(job)
+        await this.dispatchJobNode(attention.ticketId)
+      }
+      return true
+    }
+    if (kind === 'job-failed' && nodeId !== undefined) {
+      if (confirmed || opinion !== '') {
+        job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? undefined : opinion }, now)
+        job = appendContext(job, 'human', `node ${nodeId} re-run by human${opinion === '' ? '' : `: ${opinion}`}`, now)
+        await store.putJob(job)
+        await this.dispatchJobNode(attention.ticketId)
+      } else {
+        job = appendContext(job, 'human', `node ${nodeId} left failed`, now)
+        await store.putJob(job)
+      }
+      return true
+    }
+    if (kind === 'job-close') {
+      if (confirmed) {
+        await this.ctx.dshManagerBoard.finishTicket(attention.ticketId, now, { reason: 'job complete; closed by human' })
+        this.note('eval-decision', `job closed by human · ${attention.ticketId}`)
+      } else {
+        job = appendContext(job, 'human', opinion === '' ? 'close declined' : `close declined: ${opinion}`, now)
+        await store.putJob(job)
+      }
+      return true
+    }
+    return false
+  }
+
+  /** Ask a human to accept one node's result (human-verify gate). */
+  private async askJobVerify(ticketId: string, node: { readonly id: string; readonly title: string; readonly summary?: string | undefined }): Promise<void> {
+    const ref = `job-verify:${node.id}`
+    if (this.hasPendingRef(ticketId, ref)) return
+    const attention = await askAttention(this.attentionStore(), {
+      ticketId,
+      dispatchId: 'steward',
+      kind: 'review',
+      question: `accept the result of node "${node.title}" for ticket ${ticketId}?`,
+      ...(node.summary === undefined ? {} : { details: node.summary }),
+      ref,
+    }, Date.now())
+    await this.publish(attention)
+  }
+
+  /** Ask a human what to do after one node failed twice. */
+  private async askJobFailed(ticketId: string, nodeId: string, detail: string): Promise<void> {
+    const attention = await askAttention(this.attentionStore(), {
+      ticketId,
+      dispatchId: 'steward',
+      question: `node ${nodeId} of ticket ${ticketId} failed twice; confirm to run it again, or reply with a reason to adjust it`,
+      details: detail,
+      ref: `job-failed:${nodeId}`,
+    }, Date.now())
+    await this.publish(attention)
+  }
+
+  /** Ask the human whether a finished job should be closed; never auto-close. */
+  private async requestJobClose(ticketId: string, job: JobRecord): Promise<void> {
+    if (this.hasPendingRef(ticketId, 'job-close')) return
+    const done = job.plan.map(node => `${node.status === 'skipped' ? 'skipped' : 'done'}: ${node.title}`)
+    const attention = await askAttention(this.attentionStore(), {
+      ticketId,
+      dispatchId: 'steward',
+      kind: 'review',
+      question: `ticket ${ticketId} finished every planned node; close it?`,
+      details: done.join('\n'),
+      ref: 'job-close',
+    }, Date.now())
+    await this.publish(attention)
+    this.note('eval-decision', `job complete; awaiting human close · ${ticketId}`)
+  }
+
+  /** Whether this ticket already has a pending attention with `ref`. */
+  private hasPendingRef(ticketId: string, ref: string): boolean {
+    return this.attentionStore().listAttentions()
+      .some(record => record.ticketId === ticketId && record.status === 'pending' && record.ref === ref)
   }
 
   /** Build compact same-project portfolio lines for Steward Eval / Route prompts. */
@@ -1470,7 +1724,28 @@ export class DshManagerSteward extends TypertRemoteService {
    * when the ticket/flow close policy is `auto`; otherwise it mints an
    * acceptance Attention. The scheduler and the tests share this path.
    */
+  /**
+   * Reconcile job dispatches that settled while the steward was not listening
+   * (host restart, crash between report and hook). Idempotent: a node is only
+   * advanced while it is still running.
+   */
+  private async settleEndedJobDispatches(): Promise<void> {
+    const store = this.ctx.dshManagerBoard.jobStore()
+    for (const job of store.listJobs()) {
+      if (!job.plan.some(node => node.status === 'running')) continue
+      const ended = this.ctx.dshManagerBoard.dispatchStore().listDispatches()
+        .filter(record => record.ticketId === job.ticketId && record.state === 'ended')
+        .sort((left, right) => right.createdAt - left.createdAt)
+      for (const record of ended) {
+        const current = store.getJob(job.ticketId)
+        if (current === undefined || !current.plan.some(node => node.status === 'running')) break
+        await this.onDispatchSettled(job.ticketId, record.id)
+      }
+    }
+  }
+
   async reviewPending(): Promise<void> {
+    await this.settleEndedJobDispatches()
     if (this.reviewing || !this.circuit.canRun(Date.now())) return
     this.reviewing = true
     try {
@@ -1489,8 +1764,13 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** The ended `ready` dispatches no review covers and no pending acceptance holds. */
+  /**
+   * The job runtime has replaced quality review: a node is done when its
+   * process ends, so no dispatch re-enters the legacy review/acceptance path.
+   */
   private reviewBacklog(): readonly { readonly ticketId: string; readonly dispatchId: string }[] {
+    return []
+    // eslint-disable-next-line no-unreachable
     const reviewed = new Set(this.ctx.dshManagerBoard.reviewStore().listReviews().map(review => review.dispatchId))
     const pendingAcceptances = new Set(this.attentionStore().listAttentions()
       .filter(record => record.status === 'pending' && record.kind === 'review')
@@ -1499,6 +1779,7 @@ export class DshManagerSteward extends TypertRemoteService {
       .filter(record => record.state === 'ended' && record.outcome === 'ready')
       .filter(record => !reviewed.has(record.id))
       .filter(record => !pendingAcceptances.has(record.ticketId))
+      .filter(record => this.ctx.dshManagerBoard.jobStore().getJob(record.ticketId) === undefined)
       .filter(record => {
         const ticket = this.ctx.dshManagerBoard.ticketRecord(record.ticketId)
         return ticket !== undefined && ticket.state !== 'ended'

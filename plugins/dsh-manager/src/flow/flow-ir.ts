@@ -54,6 +54,12 @@ export const flowStepDefSchema = z.object({
   agent: flowAgentBindingSchema.optional(),
   onFail: z.string().trim().min(1).max(64).optional(),
   humanConfirm: z.boolean().optional(),
+  /** A real node the plan may skip after asking the human once (e.g. prototype). */
+  optional: z.boolean().optional(),
+  /** A preflight marker only: never an executable node (e.g. align). */
+  preflight: z.boolean().optional(),
+  /** After the node reports done, a human must accept before the plan moves on. */
+  humanVerify: z.boolean().optional(),
 })
 
 export type FlowStepDef = z.infer<typeof flowStepDefSchema>
@@ -66,9 +72,8 @@ export const flowDefSchema = z.object({
   when: z.string().trim().min(1).max(2000),
   workspaceMode: z.enum(WORKSPACE_MODES).default('in-place'),
   /**
-   * How the flow's own tickets end once their last step passes review.
-   * `human` (absent) keeps the acceptance Attention; `auto` ends the ticket and
-   * leaves the review record as evidence. A ticket-level `closePolicy` wins.
+   * Legacy close policy. The job runtime always asks the human to close a
+   * finished plan; `auto` remains only for old flows (ADR 0015).
    */
   closePolicy: z.enum(CLOSE_POLICIES).optional(),
   source: flowSourceRefSchema.optional(),
@@ -145,6 +150,9 @@ export const flowStepInputSchema = z.object({
   agent: flowAgentBindingSchema.nullable().optional(),
   onFail: z.string().trim().min(1).max(64).nullable().optional(),
   humanConfirm: z.boolean().optional(),
+  optional: z.boolean().optional(),
+  preflight: z.boolean().optional(),
+  humanVerify: z.boolean().optional(),
 })
 export type FlowStepInput = z.infer<typeof flowStepInputSchema>
 
@@ -258,6 +266,9 @@ export function normalizeStepInputs(rawSteps: readonly FlowStepInput[]): readonl
       ...(step.agent !== undefined && step.agent !== null ? { agent: step.agent } : {}),
       ...(step.onFail !== undefined && step.onFail !== null && step.onFail !== '' ? { onFail: step.onFail } : {}),
       ...(step.humanConfirm === true ? { humanConfirm: true } : {}),
+      ...(step.optional === true ? { optional: true } : {}),
+      ...(step.preflight === true ? { preflight: true } : {}),
+      ...(step.humanVerify === true ? { humanVerify: true } : {}),
     })
   })
 }

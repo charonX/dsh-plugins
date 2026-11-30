@@ -41,6 +41,8 @@ export const attentionRecord = z.object({
   details: z.string().optional(),
   /** The structured external action, present on approvals. */
   action: attentionAction.optional(),
+  /** Job-runtime marker (e.g. `node-verify:n2`); absent on ordinary asks. */
+  ref: z.string().optional(),
   status: z.enum(ATTENTION_STATUSES).default('pending'),
   /** The user's answer, set exactly when the status is `answered`. */
   answer: z.string().optional(),
@@ -66,6 +68,8 @@ export interface AttentionAskInput {
   readonly details?: string
   /** The structured external action, present on approvals. */
   readonly action?: AttentionAction
+  /** Job-runtime marker; absent on ordinary asks. */
+  readonly ref?: string
 }
 
 /**
@@ -83,6 +87,7 @@ export async function askAttention(store: AttentionStorePort, input: AttentionAs
     question: input.question,
     ...(input.details === undefined ? {} : { details: input.details }),
     ...(input.action === undefined ? {} : { action: input.action }),
+    ...(input.ref === undefined ? {} : { ref: input.ref }),
     status: 'pending',
     createdAt: now,
     updatedAt: now,

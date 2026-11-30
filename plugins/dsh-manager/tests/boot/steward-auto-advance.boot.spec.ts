@@ -189,26 +189,26 @@ test('compiles Playbook once (hash cache hit), runs non-git in-place knowledge f
 
     const root = ctx.dshManagerBoard.ticketRecord(created.ticketId)
     expect(root?.worktree).toEqual({ mode: 'in-place' })
-    expect(root?.flow?.stageIndex).toBe(0)
 
-    // Without calling `reviewPending()` manually, Steward automatically advances Step 0 -> Step 1 -> Step 2!
-    const stage3 = await waitFor(async () =>
-      (await ctx.dshManagerBoard.ticketList()).tickets.find(t => t.flow?.stageIndex === 2), 'auto-advanced stage 3 ticket')
-    expect(stage3.flow?.stageIndex).toBe(2)
-
-    const acceptance = await waitFor(async () =>
-      (await ctx.dshManagerExecutor.attentionList({ ticketId: stage3.id })).attentions
-        .find(a => a.status === 'pending' && a.kind === 'review'), 'auto-minted final acceptance')
-    expect(acceptance.question).toContain('acceptance requested')
+    // One job ticket walks all three nodes; no stage child tickets are minted.
+    const close = await waitFor(async () =>
+      (await ctx.dshManagerExecutor.attentionList({ ticketId: created.ticketId })).attentions
+        .find(a => a.status === 'pending' && a.kind === 'review'), 'final close attention')
+    expect(close.question).toContain('finished every planned node')
+    const job = ctx.dshManagerBoard.jobStore().getJob(created.ticketId)
+    expect(job?.plan).toHaveLength(3)
+    expect(job?.plan.every(node => node.status === 'done')).toBe(true)
     expect(executorPrompts).toHaveLength(3)
     expect(executorPrompts[0]).toContain('how')
     expect(executorPrompts[2]).toContain('verify')
+    const tickets = (await ctx.dshManagerBoard.ticketList()).tickets
+    expect(tickets.filter(ticket => ticket.flow !== undefined)).toHaveLength(1)
   } finally {
     await ctx.fiber.dispose()
   }
 }, 300_000)
 
-test('review stage rework returns to the prior implementation stage, preserves projectId/scratchDir, and reuses the review ticket', async () => {
+test('a failed node retries once on the same ticket, then the plan continues', async () => {
   const reviewHome = await mkdtemp(join(tmpdir(), 'dsh-review-return-'))
   try {
     const overlayPath = await writeOverlay(reviewHome, 3103)
@@ -230,7 +230,12 @@ test('review stage rework returns to the prior implementation stage, preserves p
         if (tail.includes('Bug Fixer')) {
           implAttempt += 1
           implPrompts.push(tail)
-          return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: `impl attempt ${implAttempt} done` } }])
+          return toolCallsResponse([{
+            name: 'submit_report',
+            args: implAttempt === 1
+              ? { kind: 'failed', message: 'boom: tests/foo.spec.ts assertion failed' }
+              : { kind: 'ready', message: `impl attempt ${implAttempt} done` },
+          }])
         }
         if (tail.includes('Read-Only Reviewer')) {
           reviewAttempt += 1
@@ -298,27 +303,24 @@ test('review stage rework returns to the prior implementation stage, preserves p
       }, {} as never) as { ticketId: string; routed: boolean }
       expect(created.routed).toBe(true)
 
-      const acceptance = await waitFor(async () => {
-        const all = (await ctx.dshManagerBoard.ticketList()).tickets
-        const revTicket = all.find(t => t.flow?.stageIndex === 1)
-        if (revTicket === undefined) return undefined
-        return (await ctx.dshManagerExecutor.attentionList({ ticketId: revTicket.id })).attentions
-          .find(a => a.status === 'pending' && a.kind === 'review')
-      }, 'acceptance after review return round-trip')
+      const close = await waitFor(async () =>
+        (await ctx.dshManagerExecutor.attentionList({ ticketId: created.ticketId })).attentions
+          .find(a => a.status === 'pending' && a.kind === 'review'), 'final close attention')
 
-      expect(acceptance.question).toContain('acceptance requested')
+      expect(close.question).toContain('finished every planned node')
+      // The failed node ran twice with the failure summary carried into the retry.
       expect(implPrompts).toHaveLength(2)
-      expect(implPrompts[1]).toContain('F-01 missing regression assertion')
-      expect(implPrompts[1]).toContain('expected 200 got 500')
-      expect(reviewPrompts).toHaveLength(2)
+      expect(implPrompts[1]).toContain('boom: tests/foo.spec.ts assertion failed')
+      expect(reviewPrompts).toHaveLength(1)
+      const job = ctx.dshManagerBoard.jobStore().getJob(created.ticketId)
+      expect(job?.plan[0]?.attempts).toBe(2)
+      expect(job?.plan[0]?.status).toBe('done')
+      expect(job?.plan[1]?.status).toBe('done')
 
-      // Exactly 2 stage tickets exist (no duplicate review stage ticket minted on re-advance),
-      // and the follow-up ticket inherited acceptanceCriteria and scratchDir.
+      // Still one job ticket: the plan never mints stage child tickets.
       const tickets = (await ctx.dshManagerBoard.ticketList()).tickets
-      expect(tickets.filter(t => t.flow !== undefined)).toHaveLength(2)
-      const revRecord = ctx.dshManagerBoard.ticketRecord(tickets.find(t => t.flow?.stageIndex === 1)!.id)
-      expect(revRecord?.acceptanceCriteria).toBe('Login returns 200 in E2E')
-      expect(revRecord?.scratchDir).toBe(join(reviewHome, 'scratch', 'tasks', 'login-crash'))
+      expect(tickets.filter(t => t.flow !== undefined)).toHaveLength(1)
+      expect(ctx.dshManagerBoard.ticketRecord(created.ticketId)?.scratchDir).toBe(join(reviewHome, 'scratch', 'tasks', 'login-crash'))
     } finally {
       await ctx.fiber.dispose()
     }
@@ -327,7 +329,7 @@ test('review stage rework returns to the prior implementation stage, preserves p
   }
 }, 300_000)
 
-test('a flow with closePolicy auto still asks for acceptance when no merge decision exists', async () => {
+test('a flow with closePolicy auto still asks the human to close the finished job', async () => {
   const autoCloseHome = await mkdtemp(join(tmpdir(), 'dsh-auto-close-'))
   try {
     const overlayPath = await writeOverlay(autoCloseHome, 3104)
@@ -382,14 +384,13 @@ test('a flow with closePolicy auto still asks for acceptance when no merge decis
       }, {} as never) as { ticketId: string; routed: boolean }
       expect(created.routed).toBe(true)
 
-      // No `local_merge_branch` approval was ever answered, so `auto` must not
-      // treat silence as consent: the ticket falls back to human acceptance.
-      const acceptance = await waitFor(async () => {
+      // A finished job is never auto-closed, whatever the template's closePolicy says.
+      const close = await waitFor(async () => {
         const attentions = (await ctx.dshManagerExecutor.attentionList({})).attentions
         return attentions.find(a => a.status === 'pending' && a.kind === 'review')
-      }, 'acceptance attention despite closePolicy auto')
-      expect(acceptance.question).toContain('acceptance requested')
-      expect(ctx.dshManagerBoard.ticketRecord(acceptance.ticketId)?.state).not.toBe('ended')
+      }, 'close attention despite closePolicy auto')
+      expect(close.question).toContain('finished every planned node')
+      expect(ctx.dshManagerBoard.ticketRecord(close.ticketId)?.state).not.toBe('ended')
     } finally {
       await ctx.fiber.dispose()
     }

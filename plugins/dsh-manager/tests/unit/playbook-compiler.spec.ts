@@ -113,7 +113,7 @@ describe('playbook-compiler', () => {
       expect(res.flow.steps[3]?.onFail).toBe('implement')
     })
 
-  test('preserves user agent and humanConfirm bindings across source hash updates', async () => {
+  test('preserves the user agent binding across source hash updates', async () => {
     const v1 = '### Demo\n1. Gather context (`how`)\n2. Write draft\n'
     const first = await compilePlaybookToFlow({
       kind: 'skill',
@@ -141,7 +141,7 @@ describe('playbook-compiler', () => {
     expect(updated.cacheHit).toBe(false)
     expect(updated.flow.source?.hash).not.toBe(first.flow.source?.hash)
     expect(updated.flow.steps[1]?.agent).toEqual({ kind: 'claude-code', model: 'sonnet' })
-    expect(updated.flow.steps[1]?.humanConfirm).toBe(true)
+    expect(updated.flow.steps[1]?.humanConfirm).toBeUndefined()
   })
 
   test('carries a frontmatter closePolicy and falls back to the existing flow default', async () => {
