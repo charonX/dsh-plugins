@@ -973,6 +973,7 @@ describe('external agent stream parsers and probes', () => {
 
     // 1. Agy ACP probeCommands forwards cwd to both subprocess.spawn and ACP session/new
     const agySpawnCwds: string[] = []
+    const agySpawnArgvs: string[][] = []
     let agySessionNewCwd: unknown
     const agyClientToAgent = new PassThrough()
     const agyAgentToClient = new PassThrough()
@@ -1020,8 +1021,9 @@ describe('external agent stream parsers and probes', () => {
     })
     const agySubprocess = {
       resolveExecutable: async () => '/usr/local/bin/agy',
-      spawn: (opts: { cwd?: string }) => {
+      spawn: (opts: { cwd?: string; argv?: readonly string[] }) => {
         if (opts.cwd !== undefined) agySpawnCwds.push(opts.cwd)
+        agySpawnArgvs.push([...(opts.argv ?? [])])
         return {
           stdin: agyClientToAgent,
           stdout: agyAgentToClient,
@@ -1036,6 +1038,8 @@ describe('external agent stream parsers and probes', () => {
 
     const agyCmds = await new AgyAdapter().probeCommands(agySubprocess, projectDir)
     expect(agySpawnCwds).toEqual([projectDir])
+    expect(agySpawnArgvs[0]).toEqual(['/usr/local/bin/agy', 'acp', '--stdio'])
+    for (const argv of agySpawnArgvs) expect(argv).not.toContain('--agent')
     expect(agySessionNewCwd).toBe(projectDir)
     expect(agyCmds).toEqual([{ name: 'align', description: 'Project alignment skill', source: 'acp' }])
 

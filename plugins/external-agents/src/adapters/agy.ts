@@ -80,6 +80,9 @@ export class AgyAdapter extends AcpSessionBase {
   }
 
   protected override buildAcpSpawnArgs(_request: ExternalTurnRequest, mode: string): string[] {
+    // Never pass --agent: Antigravity bills custom-agent requests (including
+    // --agent, .agents/agents/* and plugin agents) at a much higher quota
+    // multiplier. The default agent is the only cost-neutral choice.
     const args = ['acp', '--stdio']
     if (mode === 'bypass') {
       args.push('--dangerously-skip-permissions')
