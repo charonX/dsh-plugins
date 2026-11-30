@@ -67,7 +67,7 @@ describe('ticket-revision', () => {
 })
 
 describe('closePolicy revision', () => {
-  test('sets auto, keeps it unchanged when repeated, and clears back to the human default', () => {
+  test('sets auto, keeps it unchanged when repeated, clears back to inheriting the flow, and can pin human explicitly', () => {
     const base: TicketRecord = { ...todoTicket }
     const auto = applyTicketRevision(base, { closePolicy: 'auto' }, 5_000)
     expect(auto.ok).toBe(true)

@@ -36,6 +36,19 @@
 4. **规则位置不变**：`canEndTicket()` 仍是“哪些事件能结束票”的唯一裁决点；本 ADR 只在它之上
    增加票级开关，`human` 路径逐字节不变。
 
+## 补充（2026-11-30）：flow 级缺省与合并审批门禁
+
+- `closePolicy` 增加 **flow 级缺省**：`effectiveClosePolicy(ticket, flow)` 先看票级，再看 flow，
+  最后回落 `human`。代码类 playbook 在 frontmatter 声明 `closePolicy: auto`，编译进 Flow IR，
+  不必每张票手动指定。
+- `auto` 的语义从「Steward pass 就收」收紧为「合并审批已给出人工决定才收」：代码 flow 的
+  最后一步是可写的「合并到 test」，`local_merge_branch` 触发 `merge-mr` Approval，提问文案
+  明确写出目标分支。人拒绝合并时，`mergeApproval()` 会让 Steward 开一条提问并保留工单与
+  分支，绝不把拒绝当成通过；没有合并决定时回落到人工验收，不静默收单。
+- 非 flow 的独立工单显式声明 `closePolicy: auto` 时仍在 review pass 后直接收口：这是本 ADR
+  最初的只读冒烟/文档杂务场景，出单人已在创建时作出选择，且没有分支需要落地。
+- 非代码 flow（如 knowledge-creation）仍保持 `human` 缺省。
+
 ## 备选与否决
 
 - **按标题前缀 `[verify]` 推导**：隐式、不可审计，改标题就改行为。

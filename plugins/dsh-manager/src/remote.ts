@@ -136,6 +136,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     answerAttention: (input: AttentionAnswerInput) => Promise<RemoteResult<AttentionView>>
     notificationList: () => Promise<RemoteResult<{ readonly notifications: readonly NotificationView[] }>>
     stewardStatus: () => Promise<RemoteResult<StewardStatusView>>
+    stewardResume: () => Promise<RemoteResult<StewardStatusView>>
     stewardPrompt: (input: StewardPromptInput) => Promise<RemoteResult<{ readonly prompt?: StewardPromptView }>>
     uiSettings: () => Promise<RemoteResult<{ readonly settings: UiSettingsView }>>
     uiSettingsUpdate: (input: UiSettingsUpdateInput) => Promise<RemoteResult<{ readonly settings: UiSettingsView }>>
@@ -1031,6 +1032,17 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/stewardStatus': {
+        service: 'dshManagerSteward',
+        invocation: { kind: 'direct' },
+        parameters: [],
+        result: {
+          mode: 'strict',
+          typeSymbol: 'StewardStatus',
+          create: () => z.any(),
+          decode: value => value as StewardStatusView,
+        },
+      },
+      'dshManager/stewardResume': {
         service: 'dshManagerSteward',
         invocation: { kind: 'direct' },
         parameters: [],

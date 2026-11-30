@@ -144,6 +144,46 @@ describe('playbook-compiler', () => {
     expect(updated.flow.steps[1]?.humanConfirm).toBe(true)
   })
 
+  test('carries a frontmatter closePolicy and falls back to the existing flow default', async () => {
+    const content = [
+      '---',
+      'name: 代码开发',
+      'when: 功能开发',
+      'workspaceMode: worktree',
+      'closePolicy: auto',
+      '---',
+      '### 实现',
+      '1. Write the code (`tdd`)',
+    ].join('\n')
+    const first = await compilePlaybookToFlow({ kind: 'file', ref: 'code-dev.md', content, availableSkillNames: ['tdd'] })
+    expect(first.flow.closePolicy).toBe('auto')
+
+    const withoutPolicy = content.replace('closePolicy: auto\n', '')
+    const recompiled = await compilePlaybookToFlow({
+      kind: 'file',
+      ref: 'code-dev.md',
+      content: withoutPolicy,
+      availableSkillNames: ['tdd'],
+      existingFlow: first.flow,
+    })
+    expect(recompiled.flow.closePolicy).toBe('auto')
+  })
+
+  test('attaches the e2e skill to a gate step that names it', async () => {
+    const content = [
+      '### 代码开发',
+      '1. **实跑验证与 E2E 取证** {#verify} (`verify`, `e2e`, 失败回退: implement): 在真实表面跑通并留证。',
+    ].join('\n')
+    const compiled = await compilePlaybookToFlow({
+      kind: 'file',
+      ref: 'code-dev.md',
+      content,
+      availableSkillNames: ['verify', 'e2e'],
+    })
+    expect(compiled.flow.steps[0]?.skills).toEqual(['verify', 'e2e'])
+    expect(compiled.flow.steps[0]?.readOnly).toBe(true)
+  })
+
   test('uses one-shot LLM extraction only for unstructured prose playbooks', async () => {
     const prose = 'Read the user notes carefully, synthesize insights, and produce a clean summary.'
     const llmSpy = vi.fn().mockResolvedValue(JSON.stringify({

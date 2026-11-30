@@ -4,6 +4,7 @@
  */
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
+import { CLOSE_POLICIES } from '../review/close-policy.ts'
 import {
   AGENT_KINDS,
   WORKSPACE_MODES,
@@ -51,6 +52,7 @@ const yamlFlowSchema = z.object({
   enabled: z.boolean().optional(),
   when: z.string().trim().min(1).max(2000),
   workspaceMode: z.enum(WORKSPACE_MODES).optional(),
+  closePolicy: z.enum(CLOSE_POLICIES).optional(),
   source: z.object({
     kind: z.enum(['skill', 'file']),
     ref: z.string().trim().min(1).max(512),
@@ -299,6 +301,7 @@ export function parseTeamConfigYaml(yamlText: string, now = Date.now()): TeamCon
         enabled: flow.enabled ?? true,
         when: flow.when,
         workspaceMode: flow.workspaceMode ?? 'in-place',
+        ...(flow.closePolicy === undefined ? {} : { closePolicy: flow.closePolicy }),
         ...(flow.source === undefined ? {} : { source: flow.source }),
         steps,
         createdAt,
@@ -328,6 +331,7 @@ export function serializeTeamConfigYaml(doc: TeamConfigDocument): string {
       enabled: flow.enabled,
       when: flow.when,
       workspaceMode: flow.workspaceMode,
+      ...(flow.closePolicy === undefined ? {} : { closePolicy: flow.closePolicy }),
       ...(flow.source === undefined ? {} : { source: flow.source }),
       steps: flow.steps.map(step => ({
         id: step.id,
@@ -345,7 +349,8 @@ export function serializeTeamConfigYaml(doc: TeamConfigDocument): string {
   }
   const header = [
     '# Dsh Manager 通用流程配置（Flow IR v3，支持热更新：修改保存后自动校验生效）',
-    '# 字段说明：flows[].when（触发条件）、workspaceMode（in-place | worktree | auto）、steps[].{skills, goal, readOnly, agent, onFail, humanConfirm}',
+    '# 字段说明：flows[].when（触发条件）、workspaceMode（in-place | worktree | auto）、closePolicy（human | auto，缺省 human：末步通过后等人工验收；auto：flow 内需合并审批批准后收单，非 flow 独立票直接收单）',
+    '# steps[].{skills, goal, readOnly, agent, onFail, humanConfirm}',
     '',
   ].join('\n')
   const body = stringifyYaml(plain, { lineWidth: 100 })

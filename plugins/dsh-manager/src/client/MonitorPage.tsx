@@ -17,13 +17,18 @@ export type MonitorPageProps = PropsRuntime<'main'>
 
 /** Render the Steward status strip and switch between Eval records and Steward activity. */
 export function MonitorPage(props: MonitorPageProps) {
-  const { useSteward, onStewardRetry, onStewardPrompt, t } = props
+  const { useSteward, onStewardRetry, onStewardPrompt, onStewardResume, t } = props
   const stewardSnapshot = useSteward(snapshot => snapshot)
   const [subView, setSubView] = useState<MonitorSubView>('evals')
 
   return (
     <div className={css.page}>
-      <StewardStatusStrip snapshot={stewardSnapshot} onRetry={onStewardRetry} t={t} />
+      <StewardStatusStrip
+        snapshot={stewardSnapshot}
+        onRetry={onStewardRetry}
+        {...(onStewardResume === undefined ? {} : { onResume: onStewardResume })}
+        t={t}
+      />
       <div className={css.subNav}>
         <SegmentedControl<MonitorSubView>
           id="dsh-monitor-view"
@@ -51,9 +56,10 @@ export function MonitorPage(props: MonitorPageProps) {
 }
 
 /** Compact always-visible Steward status bar; errors degrade inline without blocking Eval records below. */
-function StewardStatusStrip({ snapshot, onRetry, t }: {
+function StewardStatusStrip({ snapshot, onRetry, onResume, t }: {
   snapshot: StewardSnapshot
   onRetry: () => void
+  onResume?: (() => void) | undefined
   t: TranslateNS<'dshManager'>
 }) {
   if (snapshot.status === 'error') {
@@ -81,6 +87,16 @@ function StewardStatusStrip({ snapshot, onRetry, t }: {
       <span className={css.statusMeta}>
         <span>{t('steward.mode')}: {t(`steward.mode.${steward.mode}`)}</span>
         <span>{t('steward.backlog')}: {steward.backlog}</span>
+        {steward.circuit !== undefined && steward.circuit.state !== 'closed'
+          ? (
+            <span className={css.statusCircuit}>
+              {t(`steward.circuit.${steward.circuit.state}`)}
+              {(steward.circuit.state === 'halted' || steward.circuit.state === 'open') && onResume !== undefined
+                ? <Button variant="outline" size="sm" onClick={onResume}>{t('steward.circuit.resume')}</Button>
+                : null}
+            </span>
+          )
+          : null}
       </span>
     </div>
   )

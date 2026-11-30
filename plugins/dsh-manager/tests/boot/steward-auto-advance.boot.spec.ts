@@ -326,3 +326,74 @@ test('review stage rework returns to the prior implementation stage, preserves p
     await rm(reviewHome, { recursive: true, force: true })
   }
 }, 300_000)
+
+test('a flow with closePolicy auto still asks for acceptance when no merge decision exists', async () => {
+  const autoCloseHome = await mkdtemp(join(tmpdir(), 'dsh-auto-close-'))
+  try {
+    const overlayPath = await writeOverlay(autoCloseHome, 3104)
+    const adapter = new ScriptedAdapter((options) => {
+      const last = options.messages.at(-1)
+      if (last === undefined) return textResponse('done')
+      const tail = JSON.stringify(options.messages.slice(-2))
+      if (JSON.stringify(last).includes('Generate the session title')) return textResponse('Title')
+      if (last.role !== 'user') return textResponse('done')
+      if (tail.includes('Route ticket ')) {
+        return toolCallsResponse([{ name: 'record_route', args: { flowId: 'auto-flow', rationale: 'matched auto flow' } }])
+      }
+      if (tail.includes('工单 ticket-')) {
+        return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'step done' } }])
+      }
+      return textResponse('done')
+    })
+
+    const ctx = await bootTestProfile({ binName: 'dsh-manager-test', profile: 'web', overlayPaths: [overlayPath], home: autoCloseHome })
+    try {
+      await waitUntilService(ctx, 'dshManagerSteward')
+      ctx.llm.registerAdapter(['mock'], adapter)
+      const yamlPath = ctx.dshManagerTeamConfig.status().filePath
+
+      await writeFile(yamlPath, [
+        'version: 3',
+        'flows:',
+        '  - id: auto-flow',
+        '    name: Auto Close Flow',
+        '    when: code work whose merge is the human gate',
+        '    workspaceMode: in-place',
+        '    closePolicy: auto',
+        '    enabled: true',
+        '    steps:',
+        '      - id: implement',
+        '        name: Implement',
+        '        skills: []',
+        '        goal: implement the change',
+        '      - id: review',
+        '        name: Review',
+        '        skills: []',
+        '        readOnly: true',
+        '',
+      ].join('\n'), 'utf8')
+      await ctx.dshManagerTeamConfig.reloadFromDisk()
+
+      const createTool = ctx.tools.get('dsh_manager_create_ticket')
+      const created = await createTool!.execute({
+        title: 'Auto-close code ticket',
+        description: 'Implement then review; merge approval is the human gate',
+        mode: 'direct',
+      }, {} as never) as { ticketId: string; routed: boolean }
+      expect(created.routed).toBe(true)
+
+      // No `local_merge_branch` approval was ever answered, so `auto` must not
+      // treat silence as consent: the ticket falls back to human acceptance.
+      const acceptance = await waitFor(async () => {
+        const attentions = (await ctx.dshManagerExecutor.attentionList({})).attentions
+        return attentions.find(a => a.status === 'pending' && a.kind === 'review')
+      }, 'acceptance attention despite closePolicy auto')
+      expect(acceptance.question).toContain('acceptance requested')
+      expect(ctx.dshManagerBoard.ticketRecord(acceptance.ticketId)?.state).not.toBe('ended')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  } finally {
+    await rm(autoCloseHome, { recursive: true, force: true })
+  }
+}, 300_000)

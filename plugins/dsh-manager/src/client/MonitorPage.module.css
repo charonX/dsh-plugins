@@ -44,6 +44,13 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.statusCircuit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 .subNav {
   display: flex;
   align-items: center;

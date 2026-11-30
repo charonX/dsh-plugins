@@ -75,7 +75,9 @@ export function applyTicketRevision(
   }
 
   if (patch.closePolicy !== undefined) {
-    const policy = patch.closePolicy === 'auto' ? 'auto' : undefined
+    // `human` is explicit so a ticket can opt out of its flow's `auto`; only
+    // the empty string clears the field back to "inherit the flow default".
+    const policy = patch.closePolicy === '' ? undefined : patch.closePolicy
     if (policy !== record.closePolicy) {
       if (policy === undefined) {
         const cleared: TicketRecord = { ...next }

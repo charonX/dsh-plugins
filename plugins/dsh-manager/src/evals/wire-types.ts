@@ -90,7 +90,7 @@ export interface CandidateView {
 }
 
 /** The kinds of steward activity the status feed reports. */
-export const STEWARD_ACTIVITY_KINDS = ['eval-start', 'eval-decision', 'eval-incomplete', 'eval-failed', 'review'] as const
+export const STEWARD_ACTIVITY_KINDS = ['eval-start', 'eval-decision', 'eval-incomplete', 'eval-failed', 'review', 'circuit'] as const
 export type StewardActivityKind = (typeof STEWARD_ACTIVITY_KINDS)[number]
 
 /** One steward activity entry: what happened, rendered as a detail line. */
@@ -136,4 +136,16 @@ export interface StewardStatusView {
   readonly mode: 'auto' | 'confirm'
   /** Recent activity, newest first; the process keeps the last 50 entries. */
   readonly activity: readonly StewardActivityView[]
+  /** The model-turn circuit breaker: retrying, cooling down, or halted. */
+  readonly circuit?: StewardCircuitStatusView
+}
+
+/** The Steward circuit's visible state. */
+export interface StewardCircuitStatusView {
+  readonly state: 'closed' | 'open' | 'half-open' | 'halted'
+  readonly consecutiveFailures: number
+  /** When the next automatic probe is allowed, for `open`. */
+  readonly retryAt?: number
+  /** The most recent model-turn failure, already capped server-side. */
+  readonly lastError?: string
 }
