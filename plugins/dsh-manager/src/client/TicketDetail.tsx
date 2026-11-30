@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, MarkdownText, Tag, type MarkdownLabels, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ChangesRef, DeliverableRef, FileDiffView, TicketChangeDiffInput, TicketDetailView, WorktreeInspectionView } from '../dispatch/wire-types.ts'
+import type { ChangesRef, DeliverableRef, FileDiffView, JobView, TicketChangeDiffInput, TicketDetailView, WorktreeInspectionView } from '../dispatch/wire-types.ts'
 import type { AttentionView } from '../attention/wire-types.ts'
 import type { ConnectionView } from '../connections/wire-types.ts'
 import type { FlowTimelineView } from '../flow/flow-core.ts'
@@ -110,6 +110,35 @@ function FlowTimeline({ timeline, t }: {
           </div>
         )
         : null}
+    </section>
+  )
+}
+
+/** Steward plan block: the nodes this job will run, in order. */
+function JobPlan({ job, t }: {
+  job: JobView
+  t: TranslateNS<'dshManager'>
+}) {
+  const tone = (status: JobView['nodes'][number]['status']): TagTone => {
+    if (status === 'done') return 'success'
+    if (status === 'running') return 'info'
+    if (status === 'failed') return 'danger'
+    return 'neutral'
+  }
+  return (
+    <section className={css.detailSection} aria-label={t('board.detail.job.title')}>
+      <h3>{t('board.detail.job.title', { pipeline: job.pipelineName ?? '—' })}</h3>
+      <ul className={css.detailList}>
+        {job.nodes.map(node => (
+          <li key={node.id} className={css.detailSidebarItem} data-job-node={node.status}>
+            <span className={css.detailDispatchState}>{node.title}</span>
+            <Tag tone={tone(node.status)}>{t(`board.detail.job.status.${node.status}`)}</Tag>
+            {node.optional ? <span className={css.detailDispatchReport}>{t('board.detail.job.optional')}</span> : null}
+            {node.attempts > 1 ? <span className={css.detailDispatchReport}>{t('board.detail.job.attempts', { count: node.attempts })}</span> : null}
+            {node.skipReason !== undefined ? <span className={css.detailDispatchReport}>{node.skipReason}</span> : null}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -517,7 +546,9 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                       </div>
                     </section>
 
-                    {timeline !== undefined ? <FlowTimeline timeline={timeline} t={t} /> : null}
+                    {detail?.job !== undefined
+                      ? <JobPlan job={detail.job} t={t} />
+                      : timeline !== undefined ? <FlowTimeline timeline={timeline} t={t} /> : null}
 
                     {(detail.ticket.dependsOn !== undefined && detail.ticket.dependsOn.length > 0)
                       || (detail.ticket.waitingOn !== undefined && detail.ticket.waitingOn.length > 0)

@@ -295,6 +295,10 @@ function extractMarkdownSteps(
       || isReadOnlyStepText(entry.metaBlock)
       || (!isWriteLikeStepText(entry.title) && isReadOnlyStepText(combined))
     const humanConfirm = isHumanConfirmText(entry.metaBlock) || isHumanConfirmText(entry.title)
+    const markers = `${entry.title} ${entry.metaBlock}`
+    const preflight = /预检|不派工|preflight/i.test(markers)
+    const optional = /可选节点|optional/i.test(markers)
+    const humanVerify = /人工验收|humanVerify/i.test(markers)
     const explicitOnFail = entry.metaBlock !== '' ? extractExplicitOnFailTarget(entry.metaBlock) : undefined
     return {
       step: {
@@ -304,6 +308,9 @@ function extractMarkdownSteps(
         ...(entry.detail !== '' ? { goal: entry.detail.slice(0, 500) } : {}),
         ...(readOnly ? { readOnly: true } : {}),
         ...(humanConfirm ? { humanConfirm: true } : {}),
+        ...(preflight ? { preflight: true } : {}),
+        ...(optional ? { optional: true } : {}),
+        ...(humanVerify ? { humanVerify: true } : {}),
       } satisfies FlowStepInput,
       explicitOnFail,
     }
@@ -375,7 +382,6 @@ function preserveUserBindings(
     return {
       ...step,
       ...(match.agent === undefined ? {} : { agent: match.agent }),
-      ...(match.humanConfirm === undefined ? {} : { humanConfirm: match.humanConfirm }),
     }
   })
 }

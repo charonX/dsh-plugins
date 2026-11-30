@@ -44,6 +44,9 @@ const yamlStepSchema = z.object({
   }).optional(),
   onFail: z.string().trim().min(1).max(64).optional(),
   humanConfirm: z.boolean().optional(),
+  optional: z.boolean().optional(),
+  preflight: z.boolean().optional(),
+  humanVerify: z.boolean().optional(),
 })
 
 const yamlFlowSchema = z.object({
@@ -294,6 +297,9 @@ export function parseTeamConfigYaml(yamlText: string, now = Date.now()): TeamCon
         }),
         ...(step.onFail === undefined ? {} : { onFail: step.onFail }),
         ...(step.humanConfirm === true ? { humanConfirm: true } : {}),
+        ...(step.optional === true ? { optional: true } : {}),
+        ...(step.preflight === true ? { preflight: true } : {}),
+        ...(step.humanVerify === true ? { humanVerify: true } : {}),
       }))
       return flowDefSchema.parse({
         id: flow.id,
@@ -342,6 +348,9 @@ export function serializeTeamConfigYaml(doc: TeamConfigDocument): string {
         ...(step.agent === undefined ? {} : { agent: step.agent }),
         ...(step.onFail === undefined ? {} : { onFail: step.onFail }),
         ...(step.humanConfirm === true ? { humanConfirm: true } : {}),
+        ...(step.optional === true ? { optional: true } : {}),
+        ...(step.preflight === true ? { preflight: true } : {}),
+        ...(step.humanVerify === true ? { humanVerify: true } : {}),
       })),
       createdAt: flow.createdAt,
       updatedAt: flow.updatedAt,
@@ -349,8 +358,8 @@ export function serializeTeamConfigYaml(doc: TeamConfigDocument): string {
   }
   const header = [
     '# Dsh Manager 通用流程配置（Flow IR v3，支持热更新：修改保存后自动校验生效）',
-    '# 字段说明：flows[].when（触发条件）、workspaceMode（in-place | worktree | auto）、closePolicy（human | auto，缺省 human：末步通过后等人工验收；auto：flow 内需合并审批批准后收单，非 flow 独立票直接收单）',
-    '# steps[].{skills, goal, readOnly, agent, onFail, humanConfirm}',
+    '# 字段说明：flows[].when（触发条件）、workspaceMode（in-place | worktree | auto）、closePolicy（human | auto，缺省 human；auto 仅为历史兼容，当前流程统一 human，计划走完后由人关单）',
+    '# steps[].{skills, goal, readOnly, agent, onFail, humanConfirm, optional, preflight, humanVerify}',
     '',
   ].join('\n')
   const body = stringifyYaml(plain, { lineWidth: 100 })

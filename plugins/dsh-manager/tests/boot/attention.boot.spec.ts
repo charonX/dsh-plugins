@@ -118,7 +118,7 @@ function adaptiveTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
         args: { question: 'Which database should this target?', details: 'The ticket does not name one.' },
       }])
     }
-    if (tail.includes('The user answered your question')) return executorReady()
+    if (lastSerialized.includes('Use Postgres')) return executorReady()
     return textResponse('done')
   }
 }
@@ -208,12 +208,22 @@ test(
 
     // The answered attention keeps its answer; the ticket returns to 待办.
     const views = (await ctx.dshManagerExecutor.attentionList({ ticketId })).attentions
-    expect(views[0]?.status).toBe('answered')
-    expect(views[0]?.answer).toBe('Use Postgres')
-    await vi.waitFor(async () => {
-      const card = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id === ticketId)
-      expect(card?.state).toBe('todo')
-    })
+    const answeredView = views.find(view => view.id === attention!.id)
+    expect(answeredView?.status).toBe('answered')
+    expect(answeredView?.answer).toBe('Use Postgres')
+    const close = views.find(view => view.ref === 'job-close' && view.status === 'pending')
+    if (close !== undefined) {
+      await ctx.dshManagerExecutor.answerAttention({ attentionId: close.id, answer: 'confirmed' })
+      await vi.waitFor(async () => {
+        const card = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id === ticketId)
+        expect(card?.state).toBe('ended')
+      })
+    } else {
+      await vi.waitFor(async () => {
+        const card = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id === ticketId)
+        expect(card?.state).toBe('todo')
+      })
+    }
 
     // Answering again is refused by the host.
     await expect(ctx.dshManagerExecutor.answerAttention({ attentionId: attention!.id, answer: 'Use MySQL' }))

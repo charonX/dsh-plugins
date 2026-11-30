@@ -439,6 +439,10 @@ test(
       resumeSessionId: dispatchAView!.sessionId as SessionId,
     })
     try {
+      for (const pending of (await restarted.dshManagerExecutor.attentionList({ ticketId: jiraTickets[0]!.id })).attentions
+        .filter(attention => attention.status === 'pending')) {
+        await restarted.dshManagerExecutor.answerAttention({ attentionId: pending.id, answer: 'confirmed' })
+      }
       const forked = await restarted.dshManagerExecutor.continueTicket({
         ticketId: jiraTickets[0]!.id,
         text: '基于前面结论继续合并',

@@ -63,6 +63,7 @@ import { flowChain, flowTimelineOf, type FlowTimelineView } from './flow/flow-co
 import { appendTimelineEvent, artifactsOf, type TimelineActivity } from './timeline/timeline-core.ts'
 import { backfillTimeline, type TimelineEvent } from './timeline/timeline-core.ts'
 import { unresolvedDependencies } from './board/dependency-core.ts'
+import { activeNode } from './job/job-plan.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -483,6 +484,11 @@ export class DshManagerExecutor extends TypertRemoteService {
       at: now,
       origin,
     })
+    // A job-level gate (optional node, human verify, failure, close) is the
+    // steward's state machine: hand the answer over before legacy handling.
+    const steward = this.ctx.get('dshManagerSteward') as
+      { handleJobAttention?: (attention: AttentionRecord) => Promise<boolean> } | undefined
+    if (await steward?.handleJobAttention?.(answered) === true) return this.attentionViewOf(answered)
     // An approval's answer resolves the parked tool call in place: approved
     // lets the body run, a rejection denies with the opinion as the reason.
     const parked = this.parkedApprovals.get(answered.id)
@@ -746,11 +752,10 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (agent !== undefined && dispatch !== undefined) {
       const sessionId = (dispatch.sessionId ?? `dsh-manager-exec-${dispatch.id}`) as SessionId
       this.ensureSessionEventListener(dispatch, sessionId)
+      // Send exactly what the human typed: the question is already in this
+      // session, and any wrapper would make the answer read as new work.
       agent.followup(createUserMessage({
-        content: [{
-          type: 'text',
-          text: `The user answered your question "${attention.question}": ${attention.answer ?? ''}`,
-        }],
+        content: [{ type: 'text', text: attention.answer ?? '' }],
         source: { kind: 'user' },
       }))
       const existing = this.activeSettlers.get(dispatch.id)
@@ -765,8 +770,32 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
       return
     }
-    // Session ended, headless CLI stopped, or host restarted before user replied:
-    // wake the ticket with a follow-up dispatch carrying the answered context.
+    // Session ended, headless CLI stopped, or host restarted before the user
+    // replied. Resume the same Executor Session with just the answer; never
+    // replay the full dispatch prompt.
+    const answer = attention.answer ?? ''
+    const store = this.ctx.dshManagerBoard.dispatchStore()
+    const dispatches = store.listDispatches()
+      .filter(record => record.ticketId === attention.ticketId)
+      .sort((left, right) => right.createdAt - left.createdAt)
+    const last = dispatches.find(record => record.sessionId !== undefined && record.sessionId !== '')
+    if (dispatch?.state === 'running' && last !== undefined) {
+      // The old dispatch lost its live agent (host restart): park it so the
+      // resumed dispatch is the only runnable turn for this node.
+      await interruptDispatch(store, dispatch.id, Date.now())
+    }
+    if (last?.sessionId !== undefined) {
+      const now = Date.now()
+      const record = await enqueueDispatch(store, attention.ticketId, now, {
+        sessionId: last.sessionId,
+        resumeOf: last.id,
+        instruction: answer,
+      })
+      await this.appendEvent(attention.ticketId, 'instruction', 'user', 'resumed', answer, now, record.id)
+      await this.ctx.dshManagerEffects.enqueue(DISPATCH_EFFECT_KIND, { dispatchId: record.id })
+      void this.pump()
+      return
+    }
     await this.dispatchIfIdleAndUnblocked(attention.ticketId)
   }
 
@@ -857,7 +886,35 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
       return this.viewOf(record, session)
     })
-    return { ticket, dispatches, deliverables, changes, events, ...this.followUpLinks(input.ticketId) }
+    const job = this.ctx.dshManagerBoard.jobStore().getJob(input.ticketId)
+    return {
+      ticket,
+      dispatches,
+      deliverables,
+      changes,
+      events,
+      ...this.followUpLinks(input.ticketId),
+      ...(job === undefined ? {} : {
+        job: {
+          ticketId: job.ticketId,
+          ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
+          cursor: job.cursor,
+          nodes: job.plan.map(node => ({
+            id: node.id,
+            title: node.title,
+            stepId: node.stepId,
+            optional: node.optional,
+            humanVerify: node.humanVerify,
+            status: node.status,
+            attempts: node.attempts,
+            dispatchCount: node.dispatchIds.length,
+            skipReason: node.skipReason,
+            summary: node.summary,
+          })),
+          context: job.context.map(entry => ({ at: entry.at, kind: entry.kind, text: entry.text })),
+        },
+      }),
+    }
   }
 
   /**
@@ -1655,6 +1712,21 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (ticket.flow === undefined) return {}
     try {
       const flow = this.ctx.dshManagerFlow.require(ticket.flow.pipelineId)
+      const job = this.ctx.dshManagerBoard.jobStore().getJob(ticket.id)
+      if (job !== undefined) {
+        const node = job.plan.find(entry => entry.status === 'running') ?? activeNode(job)
+        const step = node === undefined || node.stepId === ''
+          ? undefined
+          : flow.steps.find(entry => entry.id === node.stepId)
+        if (step !== undefined && node?.summary !== undefined && node.attempts > 0) {
+          // Carry the previous failure into the retry's step brief.
+          return {
+            flow,
+            step: { ...step, goal: `${step.goal ?? ''}\n\nPrevious attempt failed: ${node.summary}`.trim() },
+          }
+        }
+        return { flow, ...(step === undefined ? {} : { step }) }
+      }
       const step = flow.steps[ticket.flow.stageIndex]
       return { flow, ...(step === undefined ? {} : { step }) }
     } catch {
@@ -2728,8 +2800,10 @@ export class DshManagerExecutor extends TypertRemoteService {
         const store = self.ctx.dshManagerBoard.dispatchStore()
         const updated = await recordReport(store, record.id, args.kind, args.message, Date.now())
         if (updated === undefined) throw new Error('the dispatch already ended')
-        if (args.kind === 'ready') {
-          self.ctx.get('dshManagerSteward')?.scheduleReviewSoon()
+        if (args.kind === 'ready' || args.kind === 'failed' || args.kind === 'not-needed') {
+          const steward = self.ctx.get('dshManagerSteward') as
+            { onDispatchSettled?: (ticketId: string, dispatchId: string) => Promise<void> } | undefined
+          await steward?.onDispatchSettled?.(record.ticketId, record.id)
         }
         return { recorded: true }
       },

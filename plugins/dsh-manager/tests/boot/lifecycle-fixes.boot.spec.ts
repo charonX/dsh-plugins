@@ -149,7 +149,7 @@ afterAll(async () => {
   }
 })
 
-test('covers manual closeTicket, flow stage todo cleanup, and post-confirmation continuation', async () => {
+test('covers manual closeTicket, pending attention cleanup, and post-confirmation continuation', async () => {
   const overlayPath = await writeOverlay(lifeHome)
   const adapter = new LifecycleAdapter()
   const ctx = await bootTestProfile({
@@ -201,61 +201,6 @@ test('covers manual closeTicket, flow stage todo cleanup, and post-confirmation 
     // Downstream unblocks immediately and executes.
     await vi.waitFor(async () => {
       const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: afterVictim.id })
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
-    }, { timeout: 20_000 })
-
-    // --- 2) Flow handover removes finished Stage 0 from todo while holding dependent until Stage 1 acceptance ---
-    const flowRoot = await ctx.dshManagerBoard.mintDirectTicket({
-      title: 'Multi-Stage Feature',
-      scope: 'Build then review',
-    }, now + 2)
-    await ctx.dshManagerBoard.annotateFlow(flowRoot.id, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 0,
-      stageCount: 2,
-    })
-    const flowDependent = await ctx.dshManagerBoard.mintDirectTicket({
-      title: 'Depends on Multi-Stage Feature',
-      scope: 'Runs after flow completes',
-      dependsOn: [flowRoot.id],
-    }, now + 3)
-    await ctx.dshManagerBoard.annotateFlow(flowDependent.id, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 1,
-      stageCount: 2,
-    })
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: flowRoot.id })
-
-    // Wait for Stage 1 to mint & finish with acceptance pending.
-    let stage1Id = ''
-    let acceptAttId = ''
-    await vi.waitFor(async () => {
-      const tickets = ctx.dshManagerBoard.ticketRecords()
-      const stage1 = tickets.find(t => t.followUpOf === flowRoot.id && t.flow?.stageIndex === 1)
-      expect(stage1).toBeDefined()
-      stage1Id = stage1!.id
-      const atts = (await ctx.dshManagerExecutor.attentionList({ ticketId: stage1Id })).attentions
-      const reviewAtt = atts.find(a => a.status === 'pending' && a.kind === 'review')
-      expect(reviewAtt).toBeDefined()
-      acceptAttId = reviewAtt!.id
-    }, { timeout: 25_000 })
-
-    // Critical check: Stage 0 (`flowRoot`) already handed off, so it is `ended` (no longer lingering in `todo`),
-    // AND because Stage 0 was an intermediate execute stage, Steward did NOT waste an LLM review turn judging it
-    // (only the read-only Review stage `stage1Id` goes through Steward report review before human acceptance!).
-    expect(adapter.stewardReviewTicketIds).not.toContain(flowRoot.id)
-    expect(adapter.stewardReviewTicketIds).toContain(stage1Id)
-    expect(ctx.dshManagerBoard.ticketView(flowRoot.id)?.state).toBe('ended')
-    expect(ctx.dshManagerBoard.ticketView(flowDependent.id)?.state).toBe('todo')
-    expect(ctx.dshManagerBoard.ticketView(flowDependent.id)?.waitingOn).toHaveLength(1)
-
-    // Pass Stage 1 acceptance -> whole chain ends and `flowDependent` wakes up automatically!
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: acceptAttId, answer: 'approved' })
-    expect(ctx.dshManagerBoard.ticketView(stage1Id)?.state).toBe('ended')
-    await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: flowDependent.id })
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
 

@@ -39,6 +39,8 @@ import { DshManagerSources } from './sources-service.ts'
 import { DshManagerSteward, StewardConfig as StewardConfigSchema, type StewardConfig } from './steward-service.ts'
 import { DshManagerWatchdog, WatchdogConfig as WatchdogConfigSchema, type WatchdogConfig } from './watchdog-service.ts'
 import { createDomainDispatchStore } from './dispatch/storage-store.ts'
+import { jobDomain } from './job/job-domain.ts'
+import { createDomainJobStore, type JobStorePort } from './job/job-store.ts'
 import type { DispatchStorePort } from './dispatch/dispatch-core.ts'
 import type { TicketLinkView } from './dispatch/wire-types.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from './flow/flow-core.ts'
@@ -95,6 +97,8 @@ export class DshManagerBoard extends TypertRemoteService {
 
   private domain?: Domain<typeof boardDomain>
 
+  private jobDomain?: Domain<typeof jobDomain>
+
   private flowsCwd: string
 
   constructor(ctx: Context, config: BoardConfig) {
@@ -104,8 +108,11 @@ export class DshManagerBoard extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(boardDomain)
+    const jobs = await this.ctx.storageDomain.open(jobDomain)
     this.domain = domain
+    this.jobDomain = jobs
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close board domain')
+    this.ctx.effect(() => async () => { await jobs.close() }, 'dsh-manager: close job domain')
     // One pass over ledgers written before capture-side dedupe existed; it
     // marks each record so the next boot skips it.
     void this.compactTicketTimelines(domain)
@@ -133,6 +140,11 @@ export class DshManagerBoard extends TypertRemoteService {
   /** The eval store the Steward drives; the board owns the domain. */
   evalStore(): DomainEvalStore {
     return createDomainEvalStore(this.domain!)
+  }
+
+  /** The job-plan store the Steward and Executor drive; the board owns the domain. */
+  jobStore(): JobStorePort {
+    return createDomainJobStore(this.jobDomain!)
   }
 
   /** The dispatch store the executor drives; the board owns the domain. */
