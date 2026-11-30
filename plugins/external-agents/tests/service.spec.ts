@@ -532,7 +532,7 @@ describe('ExternalAgentsService', () => {
               resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
             },
           } as unknown as SubprocessHandle
-        } else if (bin.endsWith('/claude') && opts.argv.includes('-p') && !opts.argv.includes('--input-format')) {
+        } else if (bin.endsWith('/claude') && opts.argv.includes('-p')) {
           queueMicrotask(() => {
             stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-headless-1' })}\n`)
             stdout.write(`${JSON.stringify({

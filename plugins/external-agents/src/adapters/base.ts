@@ -382,6 +382,39 @@ export function buildExternalSubprocessEnv(
   return envPatch
 }
 
+/** A single NDJSON stdout line exceeded the configured byte cap. */
+export class NdjsonLineOverflowError extends Error {
+  readonly code = 'NDJSON_LINE_TOO_LONG'
+  constructor(maxBytes: number) {
+    super(`token too long: NDJSON line exceeded ${maxBytes} bytes`)
+    this.name = 'NdjsonLineOverflowError'
+  }
+}
+
+/** Historic alias used by the codex/claude/pi adapters. */
+export const ResumeRejectedError = ExternalResumeRejectedError
+
+/** Build a sanitized child environment (alias of the shared builder). */
+export function buildSanitizedChildEnv(
+  extra?: Readonly<Record<string, string | undefined>>,
+  ambientEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return buildExternalSubprocessEnv(extra, ambientEnv)
+}
+
+/** Wrap spawn failures with actionable diagnostics (e.g. ENOEXEC on non-executable stubs). */
+export function diagnoseSpawnError(error: unknown, executablePath: string): Error {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'ENOEXEC' || /\bENOEXEC\b/u.test(err.message)) {
+    return new Error(
+      `Executable "${executablePath}" failed with ENOEXEC (exec format error): verify it has a valid #! shebang or native binary format.`,
+      { cause: err },
+    )
+  }
+  return err
+}
+
 const explainedExecErrors = new WeakSet<object>()
 const BLOCKED_POSTINSTALL_CAUSES = 'npm 12 allowScripts, pnpm 10 approve-builds, --ignore-scripts, --omit=optional'
 
@@ -564,9 +597,11 @@ export async function probeAgentVersion(
 export async function readNdjsonLines(
   handle: SubprocessHandle,
   onLine: (line: string) => void | Promise<void>,
+  options?: { readonly maxLineBytes?: number },
 ): Promise<void> {
   const stdout = handle.stdout
   if (stdout === undefined) return
+  const maxLineBytes = options?.maxLineBytes
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   for await (const chunk of stdout) {
@@ -575,11 +610,20 @@ export async function readNdjsonLines(
     while (nl !== -1) {
       const line = buffer.slice(0, nl)
       buffer = buffer.slice(nl + 1)
+      if (maxLineBytes !== undefined && Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+        throw new NdjsonLineOverflowError(maxLineBytes)
+      }
       if (line.trim() !== '') await onLine(line)
       nl = buffer.indexOf('\n')
     }
+    if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+      throw new NdjsonLineOverflowError(maxLineBytes)
+    }
   }
   buffer += decoder.end()
+  if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+    throw new NdjsonLineOverflowError(maxLineBytes)
+  }
   if (buffer.trim() !== '') await onLine(buffer)
 }
 
