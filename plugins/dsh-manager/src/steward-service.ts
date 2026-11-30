@@ -223,6 +223,8 @@ export class DshManagerSteward extends TypertRemoteService {
   private recentPrompts = new Map<string, StewardPromptView>()
   /** Consecutive model-turn failures and the cooldown/halt policy over them. */
   private circuit: StewardCircuit
+  /** Dispatch ids already folded into a job node; report and tick can race. */
+  private settledDispatches = new Set<string>()
 
   constructor(ctx: Context, config: StewardConfig) {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
@@ -926,6 +928,7 @@ export class DshManagerSteward extends TypertRemoteService {
    * reads the process outcome (`ready` or not); it never inspects quality.
    */
   async onDispatchSettled(ticketId: string, dispatchId: string): Promise<void> {
+    if (this.settledDispatches.has(dispatchId)) return
     const store = this.ctx.dshManagerBoard.jobStore()
     let job = store.getJob(ticketId)
     if (job === undefined) return
@@ -940,6 +943,9 @@ export class DshManagerSteward extends TypertRemoteService {
     const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
     const dispatch = dispatchStore.getDispatch(dispatchId)
     if (dispatch === undefined || dispatch.state !== 'ended') return
+    // Claim the dispatch before any await so a concurrent report/tick cannot
+    // advance the plan twice.
+    this.settledDispatches.add(dispatchId)
     if (dispatch.outcome === 'interrupted') {
       // A resumed dispatch continues this node; the interrupted one must not
       // trigger the one automatic retry as well.
