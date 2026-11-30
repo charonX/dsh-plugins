@@ -191,6 +191,10 @@ describe('external agent stream parsers and probes', () => {
       '--model', 'magpie/deepseek/deepseek-flash',
       '--thinking', 'xhigh',
     ])
+    expect(buildPiRunArgs({ model: 'default', permissionMode: 'read-only' })).toEqual([
+      '--mode', 'json', '--print',
+      '--tools', 'read,grep,find,ls',
+    ])
     expect(buildCodexRunArgs()).toEqual(['app-server', '--listen', 'stdio://'])
   })
 
