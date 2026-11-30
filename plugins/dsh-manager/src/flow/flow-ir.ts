@@ -7,6 +7,7 @@
  *   optional `onFail` rework target, and optional `humanConfirm` gate.
  */
 import { z } from 'zod'
+import { CLOSE_POLICIES } from '../review/close-policy.ts'
 
 /** One discovered skill manifest across workspace roots and host providers. */
 export interface DiscoveredSkill {
@@ -64,6 +65,12 @@ export const flowDefSchema = z.object({
   enabled: z.boolean().default(true),
   when: z.string().trim().min(1).max(2000),
   workspaceMode: z.enum(WORKSPACE_MODES).default('in-place'),
+  /**
+   * How the flow's own tickets end once their last step passes review.
+   * `human` (absent) keeps the acceptance Attention; `auto` ends the ticket and
+   * leaves the review record as evidence. A ticket-level `closePolicy` wins.
+   */
+  closePolicy: z.enum(CLOSE_POLICIES).optional(),
   source: flowSourceRefSchema.optional(),
   steps: z.array(flowStepDefSchema).min(1),
   createdAt: z.number().default(0),
@@ -146,6 +153,7 @@ export const flowInputSchema = z.object({
   enabled: z.boolean().optional(),
   when: z.string().trim().min(1).max(2000),
   workspaceMode: z.enum(WORKSPACE_MODES).optional(),
+  closePolicy: z.enum(CLOSE_POLICIES).optional(),
   steps: z.array(flowStepInputSchema).min(1),
 })
 export type FlowInput = z.infer<typeof flowInputSchema>
@@ -156,6 +164,7 @@ export const flowUpdateInputSchema = z.object({
   enabled: z.boolean().optional(),
   when: z.string().trim().min(1).max(2000).optional(),
   workspaceMode: z.enum(WORKSPACE_MODES).optional(),
+  closePolicy: z.enum(CLOSE_POLICIES).nullable().optional(),
   steps: z.array(flowStepInputSchema).min(1).optional(),
 })
 export type FlowUpdateInput = z.infer<typeof flowUpdateInputSchema>

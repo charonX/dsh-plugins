@@ -17,7 +17,7 @@ import z from '@deepseek-ai/schemastery'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { resolveAgentModelOptions } from './agent-model-options.ts'
 import type { EvalRecord, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
-import { closePolicyOf } from './review/close-policy.ts'
+import { effectiveClosePolicy, mergeApproval } from './review/close-policy.ts'
 import { POLICY_VERSION, abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
 import {
   acceptCandidateInputSchema,
@@ -45,6 +45,7 @@ import { externalObjectEnded } from './triggers/trigger-core.ts'
 import type { TriggerRecord } from './triggers/triggers-domain.ts'
 import { flowChain } from './flow/flow-core.ts'
 import { unresolvedDependencies } from './board/dependency-core.ts'
+import { StewardCircuit, normalizeCircuitPolicy } from './steward/circuit-breaker.ts'
 import { buildPortfolioSnapshot, formatPortfolioPromptLines } from './steward/portfolio-context.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -68,6 +69,14 @@ export interface StewardConfig {
   evalTimeoutMs?: number
   /** Maximum backlog threads triaged together in one batch turn; defaults to 10. */
   evalBatchSize?: number
+  /** Consecutive failed model turns that open the Steward's circuit; defaults to 3. */
+  failureThreshold?: number
+  /** First cooldown while the circuit is open; doubles per failure; defaults to 30s. */
+  cooldownMs?: number
+  /** Cooldown ceiling; defaults to 15 minutes. */
+  maxCooldownMs?: number
+  /** Consecutive failures that stop automatic retries until a human resumes; defaults to 8. */
+  haltAfter?: number
 }
 
 export const StewardConfig: z<StewardConfig> = z.object({
@@ -77,6 +86,10 @@ export const StewardConfig: z<StewardConfig> = z.object({
   tickMs: z.natural(),
   evalTimeoutMs: z.natural(),
   evalBatchSize: z.natural(),
+  failureThreshold: z.natural(),
+  cooldownMs: z.natural(),
+  maxCooldownMs: z.natural(),
+  haltAfter: z.natural(),
 })
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -205,10 +218,18 @@ export class DshManagerSteward extends TypertRemoteService {
   private activity: StewardStatusView['activity'] = []
   /** Ring buffer of the last 20 rendered Steward turn prompts for MonitorPage inspection. */
   private recentPrompts = new Map<string, StewardPromptView>()
+  /** Consecutive model-turn failures and the cooldown/halt policy over them. */
+  private circuit: StewardCircuit
 
   constructor(ctx: Context, config: StewardConfig) {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
     this.config = config
+    this.circuit = new StewardCircuit(normalizeCircuitPolicy({
+      ...(config.failureThreshold === undefined ? {} : { failureThreshold: config.failureThreshold }),
+      ...(config.cooldownMs === undefined ? {} : { cooldownMs: config.cooldownMs }),
+      ...(config.maxCooldownMs === undefined ? {} : { maxCooldownMs: config.maxCooldownMs }),
+      ...(config.haltAfter === undefined ? {} : { haltAfter: config.haltAfter }),
+    }))
   }
 
   protected async [Service.init](): Promise<void> {
@@ -312,7 +333,20 @@ export class DshManagerSteward extends TypertRemoteService {
       backlog: this.currentBacklog().length,
       mode: this.config.mode ?? 'auto',
       activity: [...this.activity].reverse(),
+      circuit: this.circuit.snapshot(Date.now()),
     }
+  }
+
+  /**
+   * Clear the Steward's halted/open circuit after a human fixed the model
+   * route or quota. This is the only way back from `halted` short of a restart.
+   */
+  @Remote
+  async stewardResume(): Promise<StewardStatusView> {
+    if (this.circuit.resume().changed) {
+      this.note('circuit', 'resumed by the user; the next tick may retry')
+    }
+    return await this.stewardStatus()
   }
 
   /** List the acceptance candidates waiting for a human, newest first. */
@@ -433,6 +467,7 @@ export class DshManagerSteward extends TypertRemoteService {
   scheduleReviewSoon(): void {
     const tickMs = this.config.tickMs ?? DEFAULT_TICK_MS
     if (tickMs >= 60_000 || this.reviewPokeTimer !== undefined) return
+    if (!this.circuit.canRun(Date.now())) return
     this.reviewPokeTimer = setTimeout(() => {
       this.reviewPokeTimer = undefined
       void this.reviewPending().catch(error => { this.ctx.logger?.error(error) })
@@ -445,7 +480,7 @@ export class DshManagerSteward extends TypertRemoteService {
    * Steward turn whenever multiple threads await triage.
    */
   async runPending(): Promise<void> {
-    if (this.ticking) return
+    if (this.ticking || !this.circuit.canRun(Date.now())) return
     this.ticking = true
     try {
       const backlog = this.currentBacklog()
@@ -979,7 +1014,16 @@ export class DshManagerSteward extends TypertRemoteService {
     ticket: TicketRecord & { readonly flow: NonNullable<TicketRecord['flow']> },
     liveFlowName?: string,
   ): Promise<void> {
-    const flowName = liveFlowName ?? this.resolveLiveFlow(ticket.flow.pipelineId)?.name ?? ticket.flow.pipelineName
+    const liveFlow = this.resolveLiveFlow(ticket.flow.pipelineId)
+    const flowName = liveFlowName ?? liveFlow?.name ?? ticket.flow.pipelineName
+    if (effectiveClosePolicy(ticket, liveFlow) === 'auto'
+      && mergeApproval(this.attentionStore().listAttentions(), ticket.id)?.decision === 'approved') {
+      await this.ctx.dshManagerBoard.finishTicket(ticket.id, Date.now(), {
+        reason: 'flow done; auto-accepted (closePolicy=auto, merge approved)',
+      })
+      this.note('eval-decision', `flow done · ${ticket.id}`)
+      return
+    }
     const attention = await askAttention(this.attentionStore(), {
       ticketId: ticket.id,
       dispatchId: 'steward',
@@ -1097,6 +1141,40 @@ export class DshManagerSteward extends TypertRemoteService {
    * disposing its handle unconditionally when the turn settles or times out.
    */
   private async runStewardTurn(
+    kind: string,
+    setup: (agentCtx: Context) => void,
+    prompt: string,
+  ): Promise<void> {
+    const now = Date.now()
+    if (!this.circuit.beginTurn(now)) {
+      const snapshot = this.circuit.snapshot(now)
+      throw new Error(
+        `dsh-manager: steward ${kind} turn skipped (circuit ${snapshot.state}`
+        + `${snapshot.retryAt === undefined ? '' : `, next probe ${new Date(snapshot.retryAt).toISOString()}`})`,
+      )
+    }
+    try {
+      await this.runStewardTurnBody(kind, setup, prompt)
+      if (this.circuit.recordSuccess().changed) {
+        this.note('circuit', 'model turns recovered; circuit closed')
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const { changed, snapshot } = this.circuit.recordFailure(Date.now(), message)
+      if (changed) {
+        this.note(
+          'circuit',
+          snapshot.state === 'halted'
+            ? `halted after ${snapshot.consecutiveFailures} consecutive failures: ${message}`
+            : `circuit ${snapshot.state} after ${snapshot.consecutiveFailures} consecutive failures: ${message}`,
+        )
+      }
+      throw error
+    }
+  }
+
+  /** The actual isolated turn; gated by the circuit breaker above. */
+  private async runStewardTurnBody(
     kind: string,
     setup: (agentCtx: Context) => void,
     prompt: string,
@@ -1388,12 +1466,12 @@ export class DshManagerSteward extends TypertRemoteService {
    * Review every finished dispatch whose result no review covers yet,
    * serially. A rework re-dispatches with the opinion as the executor's
    * input until the automatic budget (two per ticket) runs out, then the
-   * decision goes to a human; a pass mints an acceptance Attention — only
-   * the human's answer ends the ticket. The scheduler and the tests share
-   * this path.
+   * decision goes to a human. A pass advances the flow, or ends the ticket
+   * when the ticket/flow close policy is `auto`; otherwise it mints an
+   * acceptance Attention. The scheduler and the tests share this path.
    */
   async reviewPending(): Promise<void> {
-    if (this.reviewing) return
+    if (this.reviewing || !this.circuit.canRun(Date.now())) return
     this.reviewing = true
     try {
       for (const next of this.reviewBacklog()) {
@@ -1536,12 +1614,37 @@ export class DshManagerSteward extends TypertRemoteService {
           return
         }
       }
-      // `auto` is for read-only verification and smoke tickets: the Steward's own
-      // pass ends them, since no code needs a second human read. Code tickets keep
-      // the default `human` policy and wait for an acceptance answer.
-      if (closePolicyOf(ticket ?? {}) === 'auto') {
-        await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto)' })
-        return
+      // The ticket's own policy wins, then the flow's declared default. Inside
+      // a flow, `auto` ends the ticket only after the human approved the merge;
+      // a standalone ticket's explicit `auto` is the read-only smoke case.
+      if (effectiveClosePolicy(ticket, flowCtx?.flow) === 'auto') {
+        // A ticket-level `auto` on a standalone ticket is the explicit,
+        // read-only smoke/doc chore case from ADR 0013: the creator already
+        // chose to skip acceptance, and there is no branch to land.
+        if (ticket?.flow === undefined) {
+          await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto)' })
+          return
+        }
+        // Inside a flow, only a human-approved merge lets `auto` close: "no
+        // answer yet" is not consent. A rejected merge keeps the branch
+        // reachable and says so; no decision at all falls through to
+        // acceptance, so a flow that never reached `local_merge_branch` cannot
+        // close itself silently.
+        const merge = mergeApproval(this.attentionStore().listAttentions(), entry.ticketId)
+        if (merge?.decision === 'rejected') {
+          const attention = await askAttention(this.attentionStore(), {
+            ticketId: entry.ticketId,
+            dispatchId: entry.dispatchId,
+            question: `merge into "${String((merge.attention.action?.payload as { targetBranch?: unknown } | undefined)?.targetBranch ?? 'the integration branch')}" was rejected; ticket ${entry.ticketId} stays open with its branch`,
+            ...(merge.attention.answer === undefined ? {} : { details: merge.attention.answer.replace(/^rejected:\s*/, '') }),
+          }, now)
+          await this.publish(attention)
+          return
+        }
+        if (merge?.decision === 'approved') {
+          await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto, merge approved)' })
+          return
+        }
       }
       const attention = await askAttention(this.attentionStore(), {
         ticketId: entry.ticketId,
@@ -1658,7 +1761,7 @@ export class DshManagerSteward extends TypertRemoteService {
    * tests share this path.
    */
   async runEndSuggestions(): Promise<void> {
-    if (this.suggesting) return
+    if (this.suggesting || !this.circuit.canRun(Date.now())) return
     this.suggesting = true
     try {
       for (const candidate of this.endSuggestionCandidates()) {

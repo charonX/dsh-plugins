@@ -128,6 +128,7 @@ export class DshManagerFlow extends TypertRemoteService {
       enabled: input.enabled ?? true,
       when: input.when,
       workspaceMode: input.workspaceMode ?? 'in-place',
+      ...(input.closePolicy === undefined ? {} : { closePolicy: input.closePolicy }),
       steps,
       createdAt: now,
       updatedAt: now,
@@ -155,6 +156,7 @@ export class DshManagerFlow extends TypertRemoteService {
       ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
       ...(input.when === undefined ? {} : { when: input.when }),
       ...(input.workspaceMode === undefined ? {} : { workspaceMode: input.workspaceMode }),
+      ...(input.closePolicy === null ? { closePolicy: undefined } : input.closePolicy === undefined ? {} : { closePolicy: input.closePolicy }),
       steps,
       updatedAt: Date.now(),
     })

@@ -18,6 +18,7 @@ describe('team-config-core (Flow IR v3)', () => {
       '    enabled: true',
       '    when: 读书笔记整理或文章写作',
       '    workspaceMode: in-place',
+      '    closePolicy: auto',
       '    steps:',
       '      - id: research',
       '        name: 资料梳理',
@@ -38,11 +39,13 @@ describe('team-config-core (Flow IR v3)', () => {
     expect(parsed.version).toBe(3)
     expect(parsed.flows).toHaveLength(1)
     expect(parsed.flows[0]?.workspaceMode).toBe('in-place')
+    expect(parsed.flows[0]?.closePolicy).toBe('auto')
     expect(parsed.flows[0]?.steps[2]?.onFail).toBe('draft')
     expect(parsed.flows[0]?.steps[2]?.humanConfirm).toBe(true)
 
     const reparsed = parseTeamConfigYaml(serializeTeamConfigYaml(parsed), 200)
     expect(reparsed.flows[0]?.name).toBe('知识创作')
+    expect(reparsed.flows[0]?.closePolicy).toBe('auto')
     expect(reparsed.flows[0]?.steps.map(s => s.id)).toEqual(['research', 'draft', 'check'])
   })
 

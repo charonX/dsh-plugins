@@ -142,6 +142,21 @@ function isSessionAlreadyOwnedError(error: unknown): boolean {
   return error instanceof Error && error.name === 'SessionAlreadyOwnedError'
 }
 
+/**
+ * The human-facing approval line. Merge approvals name the exact target branch
+ * so the answer is an informed "merge into test?" decision, not a generic tool
+ * prompt.
+ */
+function approvalQuestion(category: string, toolName: string, payload: unknown): string {
+  if (category === 'merge-mr' && typeof payload === 'object' && payload !== null) {
+    const target = (payload as { targetBranch?: unknown }).targetBranch
+    if (typeof target === 'string' && target.trim() !== '') {
+      return `approve merging this ticket's branch into "${target.trim()}"? (${toolName})`
+    }
+  }
+  return `the executor requested ${category} through ${toolName}`
+}
+
 function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): SessionSeq | undefined {
   const lastTurnEnd = events.findLast(event => event.type === 'turn/end')
   if (lastTurnEnd === undefined) return undefined
@@ -2377,7 +2392,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       ticketId: record.ticketId,
       dispatchId: record.id,
       kind: 'approval',
-      question: `the executor requested ${category} through ${toolName}`,
+      question: approvalQuestion(category, toolName, payload),
       action: { category, tool: toolName, payload: payload ?? {} },
     }, Date.now())
     await this.ctx.dshManagerNotifications.notify({

@@ -220,6 +220,9 @@ export function registerUi(ctx: ClientContext): void {
     readPrompt: async promptId => (typeof dsh.stewardPrompt === 'function'
       ? await dsh.stewardPrompt({ promptId })
       : { ok: false }),
+    ...(typeof dsh.stewardResume === 'function'
+      ? { resume: async () => await dsh.stewardResume() }
+      : {}),
     // The status rides a faster cadence than the feeds: the busy dot is the
     // steward's live "working or resting" signal.
     pollMs: 3000,

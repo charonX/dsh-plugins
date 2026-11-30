@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
 import { z } from 'zod'
+import { CLOSE_POLICIES } from '../review/close-policy.ts'
 import {
   WORKSPACE_MODES,
   flowDefSchema,
@@ -332,6 +333,8 @@ function extractMarkdownSteps(
   })
 }
 
+const frontmatterClosePolicySchema = z.enum(CLOSE_POLICIES)
+
 const frontmatterStepSchema = z.object({
   id: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1),
@@ -400,6 +403,11 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
   const metaWorkspaceMode = WORKSPACE_MODES.includes(meta.workspaceMode as WorkspaceMode)
     ? (meta.workspaceMode as WorkspaceMode)
     : undefined
+  const parsedClosePolicy = frontmatterClosePolicySchema.safeParse(meta.closePolicy)
+  // Frontmatter wins; otherwise keep the user's existing flow-level choice on recompile.
+  const closePolicy = parsedClosePolicy.success
+    ? parsedClosePolicy.data
+    : input.existingFlow?.closePolicy
 
   // Tier 1a: Explicit frontmatter `steps[]`.
   const parsedFrontmatterSteps = z.array(frontmatterStepSchema).safeParse(meta.steps)
@@ -412,6 +420,7 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
       enabled: input.existingFlow?.enabled ?? true,
       when: metaWhen ?? `${name} 相关任务`,
       workspaceMode: metaWorkspaceMode ?? inferWorkspaceMode(input.content),
+      ...(closePolicy === undefined ? {} : { closePolicy }),
       source: { kind: input.kind, ref: input.ref, hash, compiledAt: now },
       steps,
       createdAt: input.existingFlow?.createdAt ?? now,
@@ -440,6 +449,7 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
       enabled: input.existingFlow?.enabled ?? true,
       when: metaWhen ?? `${name} 相关任务`,
       workspaceMode: metaWorkspaceMode ?? inferWorkspaceMode(input.content),
+      ...(closePolicy === undefined ? {} : { closePolicy }),
       source: { kind: input.kind, ref: input.ref, hash, compiledAt: now },
       steps,
       createdAt: input.existingFlow?.createdAt ?? now,
@@ -474,6 +484,7 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
       enabled: input.existingFlow?.enabled ?? true,
       when: metaWhen ?? parsed.when,
       workspaceMode: metaWorkspaceMode ?? parsed.workspaceMode,
+      ...(closePolicy === undefined ? {} : { closePolicy }),
       source: { kind: input.kind, ref: input.ref, hash, compiledAt: now },
       steps,
       createdAt: input.existingFlow?.createdAt ?? now,
@@ -496,6 +507,7 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
       enabled: input.existingFlow?.enabled ?? true,
       when: metaWhen ?? `${name} 相关任务`,
       workspaceMode: metaWorkspaceMode ?? inferWorkspaceMode(input.content),
+      ...(closePolicy === undefined ? {} : { closePolicy }),
       source: { kind: input.kind, ref: input.ref, hash, compiledAt: now },
       steps,
       createdAt: input.existingFlow?.createdAt ?? now,

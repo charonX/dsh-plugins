@@ -13,6 +13,8 @@ export interface StewardSnapshot {
 export interface StewardDependencies {
   readonly status: () => Promise<{ ok: boolean; value?: StewardStatusView; error?: unknown }>
   readonly readPrompt?: (promptId: string) => Promise<{ ok: boolean; value?: { readonly prompt?: StewardPromptView } | undefined }>
+  /** Clear a halted/open circuit and re-read the status. */
+  readonly resume?: () => Promise<{ ok: boolean; value?: StewardStatusView }>
   /** Poll cadence in millis; 0 disables. */
   readonly pollMs?: number
 }
@@ -24,6 +26,8 @@ export interface StewardInjected {
   readonly onStewardRetry: () => void
   /** Load the rendered turn prompt for a recent activity entry. */
   readonly onStewardPrompt?: (promptId: string) => Promise<StewardPromptView | undefined>
+  /** Resume a circuit the Steward halted after repeated model failures. */
+  readonly onStewardResume?: () => void
 }
 
 /**
@@ -80,6 +84,16 @@ export function createStewardSource(deps: StewardDependencies): StewardInjected 
       },
     },
     onStewardRetry: () => { void read() },
+    ...(deps.resume === undefined ? {} : {
+      onStewardResume: (): void => {
+        void deps.resume!()
+          .then((result) => {
+            if (result.ok && result.value !== undefined) publish({ status: 'ready', steward: result.value })
+            else void read()
+          })
+          .catch(() => { void read() })
+      },
+    }),
     ...(deps.readPrompt === undefined ? {} : {
       onStewardPrompt: async (promptId: string): Promise<StewardPromptView | undefined> => {
         const result = await deps.readPrompt!(promptId)
