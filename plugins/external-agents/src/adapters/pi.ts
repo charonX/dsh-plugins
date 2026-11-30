@@ -565,11 +565,15 @@ export function parsePiLine(rawLine: string, state: PiParseState): readonly Exte
 
 /** Build the `pi --mode json` argv for one turn; `--thinking` carries the reasoning level. */
 export function buildPiRunArgs(
-  request: Pick<ExternalTurnRequest, 'model' | 'reasoningEffort' | 'externalSessionId'>,
+  request: Pick<ExternalTurnRequest, 'model' | 'reasoningEffort' | 'externalSessionId' | 'permissionMode'>,
   rpcMode = false,
   extensionPaths: readonly string[] = [],
 ): string[] {
   const args: string[] = rpcMode ? ['--mode', 'rpc'] : ['--mode', 'json', '--print']
+  if (request.permissionMode === 'read-only') {
+    // Pi has no permission-mode switch; restrict its tool surface instead.
+    args.push('--tools', 'read,grep,find,ls')
+  }
   if (request.model !== undefined && request.model !== '' && request.model !== 'default') {
     args.push('--model', request.model)
   }

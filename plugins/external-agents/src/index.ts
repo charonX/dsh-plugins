@@ -104,6 +104,9 @@ function resolveHeadlessPermissionMode(
   if (!writable) {
     if (agentId === 'codex') return 'read-only'
     if (agentId === 'claude-code' || agentId === 'agy' || agentId === 'cursor') return 'plan'
+    // Pi exposes no permission modes; the adapter maps this sentinel to its
+    // read-only tool allowlist so read-only dsh-manager steps stay read-only.
+    if (agentId === 'pi') return 'read-only'
     return undefined
   }
   return effectivePolicy === 'allow' ? adapter.defaultPermissionMode : undefined
