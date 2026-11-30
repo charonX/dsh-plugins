@@ -10,6 +10,7 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { defaultUiSettings, type UiSettingsRecord } from './settings/settings-core.ts'
 import { settingsDomain } from './settings/settings-domain.ts'
 import { uiSettingsUpdateInputSchema, type UiSettingsUpdateInput, type UiSettingsView } from './settings/wire-types.ts'
+import { DEFAULT_SESSION_GUARD_POLICY, type SessionGuardPolicy } from './session/governor.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -62,10 +63,12 @@ export class DshManagerSettings extends TypertRemoteService {
       ? prev.title
       : (input.title === '' ? undefined : input.title)
     const evalBatchSize = input.evalBatchSize ?? prev.evalBatchSize
+    const sessionGuard = input.sessionGuard ?? prev.sessionGuard
     const next: UiSettingsRecord = {
       id: 'ui',
       ...(title === undefined ? {} : { title }),
       ...(evalBatchSize === undefined ? {} : { evalBatchSize }),
+      ...(sessionGuard === undefined ? {} : { sessionGuard }),
       updatedAt: Date.now(),
     }
     await this.putRecord(next)
@@ -75,6 +78,17 @@ export class DshManagerSettings extends TypertRemoteService {
   /** Configured Steward triage batch size, if overridden from the UI. */
   configuredEvalBatchSize(): number | undefined {
     return this.record().evalBatchSize
+  }
+
+  /** The session-governor gates, merged over the built-in defaults. */
+  sessionGuardPolicy(): SessionGuardPolicy {
+    const stored = this.record().sessionGuard
+    return {
+      maxAttempts: stored?.maxAttempts ?? DEFAULT_SESSION_GUARD_POLICY.maxAttempts,
+      perKindPerHour: stored?.perKindPerHour ?? DEFAULT_SESSION_GUARD_POLICY.perKindPerHour,
+      globalPerHour: stored?.globalPerHour ?? DEFAULT_SESSION_GUARD_POLICY.globalPerHour,
+      onRateBreach: stored?.onRateBreach ?? DEFAULT_SESSION_GUARD_POLICY.onRateBreach,
+    }
   }
 
   /** The stored record, or the default shape before any save. */
@@ -93,6 +107,7 @@ export class DshManagerSettings extends TypertRemoteService {
     return {
       ...(record.title === undefined ? {} : { title: record.title }),
       ...(record.evalBatchSize === undefined ? {} : { evalBatchSize: record.evalBatchSize }),
+      ...(record.sessionGuard === undefined ? {} : { sessionGuard: record.sessionGuard }),
     }
   }
 }

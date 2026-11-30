@@ -138,6 +138,8 @@ export interface StewardStatusView {
   readonly activity: readonly StewardActivityView[]
   /** The model-turn circuit breaker: retrying, cooling down, or halted. */
   readonly circuit?: StewardCircuitStatusView
+  /** Set while automatic turns are stopped by the session governor. */
+  readonly paused?: { readonly reason: string; readonly at: number }
 }
 
 /** The Steward circuit's visible state. */

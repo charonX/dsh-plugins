@@ -9,6 +9,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { askAttention, settleMatchingPendingAttentions, type AttentionRecord } from './attention/attention-core.ts'
 import { hasPendingFinding, watchdogFindings, type WatchdogFinding } from './watchdog/watchdog-core.ts'
+import { sessionStormFindings } from './session/session-audit.ts'
 
 /** Watchdog facet configuration; every knob is optional with a sane default. */
 export interface WatchdogConfig {
@@ -114,8 +115,9 @@ export class DshManagerWatchdog extends Service {
       failureThreshold,
     })
     const connectionFindings = await this.connectionFindings()
+    const sessionFindings = this.sessionFindings(now)
     const minted: AttentionRecord[] = []
-    for (const finding of [...dispatchFindings, ...connectionFindings]) {
+    for (const finding of [...dispatchFindings, ...connectionFindings, ...sessionFindings]) {
       if (hasPendingFinding(pending, finding)) continue
       minted.push(await askAttention(store, {
         ticketId: finding.ticketId,
@@ -126,6 +128,37 @@ export class DshManagerWatchdog extends Service {
       }, now))
     }
     return minted
+  }
+
+  /**
+   * Audit the session ledger for a storm of automatic sessions. A storm pauses
+   * the steward immediately and asks a human, even when the governor's own
+   * in-process window was reset by a restart.
+   */
+  private sessionFindings(now: number): readonly WatchdogFinding[] {
+    let ledger
+    try {
+      ledger = this.ctx.dshManagerBoard.sessionStore().listLedger()
+    } catch {
+      return []
+    }
+    const storms = sessionStormFindings({
+      ledger,
+      now,
+      windowMs: 60 * 60_000,
+      perEntityThreshold: 12,
+      perKindThreshold: 120,
+    })
+    const steward = this.ctx.get('dshManagerSteward')
+    for (const storm of storms) {
+      steward?.pause(storm.question)
+    }
+    return storms.map(storm => ({
+      key: storm.key,
+      ticketId: '',
+      question: storm.question,
+      details: storm.key,
+    }))
   }
 
   /**

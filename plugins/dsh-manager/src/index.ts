@@ -40,6 +40,9 @@ import { DshManagerSteward, StewardConfig as StewardConfigSchema, type StewardCo
 import { DshManagerWatchdog, WatchdogConfig as WatchdogConfigSchema, type WatchdogConfig } from './watchdog-service.ts'
 import { createDomainDispatchStore } from './dispatch/storage-store.ts'
 import { jobDomain } from './job/job-domain.ts'
+import { sessionDomain } from './session/session-domain.ts'
+import { createDomainSessionStore } from './session/session-store.ts'
+import type { SessionAttemptStore } from './session/governor.ts'
 import { createDomainJobStore, type JobStorePort } from './job/job-store.ts'
 import type { DispatchStorePort } from './dispatch/dispatch-core.ts'
 import type { TicketLinkView } from './dispatch/wire-types.ts'
@@ -99,6 +102,8 @@ export class DshManagerBoard extends TypertRemoteService {
 
   private jobDomain?: Domain<typeof jobDomain>
 
+  private sessionDomain?: Domain<typeof sessionDomain>
+
   private flowsCwd: string
 
   constructor(ctx: Context, config: BoardConfig) {
@@ -109,10 +114,13 @@ export class DshManagerBoard extends TypertRemoteService {
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(boardDomain)
     const jobs = await this.ctx.storageDomain.open(jobDomain)
+    const sessions = await this.ctx.storageDomain.open(sessionDomain)
     this.domain = domain
     this.jobDomain = jobs
+    this.sessionDomain = sessions
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close board domain')
     this.ctx.effect(() => async () => { await jobs.close() }, 'dsh-manager: close job domain')
+    this.ctx.effect(() => async () => { await sessions.close() }, 'dsh-manager: close session domain')
     // One pass over ledgers written before capture-side dedupe existed; it
     // marks each record so the next boot skips it.
     void this.compactTicketTimelines(domain)
@@ -145,6 +153,11 @@ export class DshManagerBoard extends TypertRemoteService {
   /** The job-plan store the Steward and Executor drive; the board owns the domain. */
   jobStore(): JobStorePort {
     return createDomainJobStore(this.jobDomain!)
+  }
+
+  /** The attempt/ledger store behind the session governor; the board owns the domain. */
+  sessionStore(): SessionAttemptStore {
+    return createDomainSessionStore(this.sessionDomain!)
   }
 
   /** The dispatch store the executor drives; the board owns the domain. */

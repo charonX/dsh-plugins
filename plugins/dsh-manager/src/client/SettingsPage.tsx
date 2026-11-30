@@ -46,7 +46,7 @@ export function SettingsPage(props: SettingsPageProps) {
 }
 
 /** The general section: the panel's custom display name, Steward batch limit, and save paths. */
-function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSave, t }: SettingsPageProps) {
+function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSave, onSessionGuardSave, t }: SettingsPageProps) {
   const settings = useUiSettings(snapshot => snapshot)
   const [title, setTitle] = useState('')
   const [saved, setSaved] = useState(false)
@@ -57,12 +57,27 @@ function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSav
   const [batchSaved, setBatchSaved] = useState(false)
   const [batchFailed, setBatchFailed] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
+  const guard = settings.settings?.sessionGuard
+  const [maxAttempts, setMaxAttempts] = useState(String(guard?.maxAttempts ?? 3))
+  const [perKindPerHour, setPerKindPerHour] = useState(String(guard?.perKindPerHour ?? 60))
+  const [globalPerHour, setGlobalPerHour] = useState(String(guard?.globalPerHour ?? 300))
+  const [rateBreach, setRateBreach] = useState<'pause' | 'refuse'>(guard?.onRateBreach ?? 'pause')
+  const [guardFeedback, setGuardFeedback] = useState<'saved' | 'failed' | undefined>()
+  const [guardBusy, setGuardBusy] = useState(false)
   const stored = settings.settings?.title ?? ''
 
   useEffect(() => {
     if (settings.status !== 'ready' || batchDirty) return
     setBatchSize(String(settings.settings?.evalBatchSize ?? 10))
   }, [settings.status, settings.settings?.evalBatchSize, batchDirty])
+
+  useEffect(() => {
+    if (settings.status !== 'ready') return
+    setMaxAttempts(String(settings.settings?.sessionGuard?.maxAttempts ?? 3))
+    setPerKindPerHour(String(settings.settings?.sessionGuard?.perKindPerHour ?? 60))
+    setGlobalPerHour(String(settings.settings?.sessionGuard?.globalPerHour ?? 300))
+    setRateBreach(settings.settings?.sessionGuard?.onRateBreach ?? 'pause')
+  }, [settings.status, settings.settings?.sessionGuard])
 
   const submit = (): void => {
     if (busy) return
@@ -101,6 +116,24 @@ function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSav
         }
       })
       .finally(() => { setBatchBusy(false) })
+  }
+
+  const submitGuard = (): void => {
+    if (guardBusy) return
+    const attempts = Number.parseInt(maxAttempts, 10)
+    const perKind = Number.parseInt(perKindPerHour, 10)
+    const global = Number.parseInt(globalPerHour, 10)
+    setGuardFeedback(undefined)
+    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10
+      || !Number.isInteger(perKind) || perKind < 5 || perKind > 600
+      || !Number.isInteger(global) || global < 20 || global > 3000) {
+      setGuardFeedback('failed')
+      return
+    }
+    setGuardBusy(true)
+    void onSessionGuardSave({ maxAttempts: attempts, perKindPerHour: perKind, globalPerHour: global, onRateBreach: rateBreach })
+      .then(ok => { setGuardFeedback(ok ? 'saved' : 'failed') })
+      .finally(() => { setGuardBusy(false) })
   }
 
   return (
@@ -144,6 +177,58 @@ function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSav
         </Button>
         {batchSaved ? <span className={css.generalSaved}>{t('settings.general.batchSizeSaved')}</span> : null}
         {batchFailed ? <span className={css.generalFailed}>{t('settings.general.failed')}</span> : null}
+      </div>
+      <div className={css.general}>
+        <label className={css.generalField}>
+          <span>{t('settings.general.guardAttempts')}</span>
+          <input
+            type="number"
+            min={1}
+            max={10}
+            className={css.generalInput}
+            value={maxAttempts}
+            onChange={event => { setMaxAttempts(event.target.value); setGuardFeedback(undefined) }}
+          />
+        </label>
+        <label className={css.generalField}>
+          <span>{t('settings.general.guardPerKind')}</span>
+          <input
+            type="number"
+            min={5}
+            max={600}
+            className={css.generalInput}
+            value={perKindPerHour}
+            onChange={event => { setPerKindPerHour(event.target.value); setGuardFeedback(undefined) }}
+          />
+        </label>
+        <label className={css.generalField}>
+          <span>{t('settings.general.guardGlobal')}</span>
+          <input
+            type="number"
+            min={20}
+            max={3000}
+            className={css.generalInput}
+            value={globalPerHour}
+            onChange={event => { setGlobalPerHour(event.target.value); setGuardFeedback(undefined) }}
+          />
+        </label>
+        <label className={css.generalField}>
+          <span>{t('settings.general.guardBreach')}</span>
+          <DshSelect
+            value={rateBreach}
+            options={[
+              { value: 'pause', label: t('settings.general.guardBreachPause') },
+              { value: 'refuse', label: t('settings.general.guardBreachRefuse') },
+            ]}
+            onChange={value => { setRateBreach(value === 'refuse' ? 'refuse' : 'pause'); setGuardFeedback(undefined) }}
+            ariaLabel={t('settings.general.guardBreach')}
+          />
+        </label>
+        <Button variant="outline" size="sm" disabled={guardBusy} onClick={submitGuard}>
+          {t('settings.general.guardSave')}
+        </Button>
+        {guardFeedback === 'saved' ? <span className={css.generalSaved}>{t('settings.general.guardSaved')}</span> : null}
+        {guardFeedback === 'failed' ? <span className={css.generalFailed}>{t('settings.general.failed')}</span> : null}
       </div>
     </>
   )

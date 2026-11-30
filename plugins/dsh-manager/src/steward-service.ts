@@ -32,7 +32,6 @@ import {
   buildStewardBatchEvalPrompt,
   buildStewardEndSuggestionPrompt,
   buildStewardEvalPrompt,
-  buildStewardGatePrompt,
   buildStewardRoutePrompt,
   truncateUtf8Bytes,
 } from './prompt/prompt-builder.ts'
@@ -43,7 +42,7 @@ import { planForTicket } from './job/planner.ts'
 import type { JobRecord } from './job/job-domain.ts'
 import type { PolicyProposalChange } from './policy/policy-core.ts'
 import { inheritMandate } from './mandate/mandate-core.ts'
-import { MAX_AUTO_REWORKS, autoReworkCount, recordReview, reviewPath, type ReviewVerdict } from './review/review-core.ts'
+import { SessionGovernor, SessionInconclusiveError } from './session/governor.ts'
 import { externalObjectEnded } from './triggers/trigger-core.ts'
 import type { TriggerRecord } from './triggers/triggers-domain.ts'
 import { flowChain } from './flow/flow-core.ts'
@@ -203,7 +202,7 @@ function describePayload(payload: unknown): string | undefined {
 
 export class DshManagerSteward extends TypertRemoteService {
   /** Host services the Steward reads; notifications publish attentions, the executor dispatches & handles rework, and Flow IR supplies active workflows. */
-  static inject = ['storageDomain', 'agents', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow']
+  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow']
 
   static Config: z<StewardConfig> = StewardConfig
 
@@ -211,11 +210,15 @@ export class DshManagerSteward extends TypertRemoteService {
   private domain?: Domain<typeof decisionsDomain>
   private ticking = false
   private ticker?: ReturnType<typeof setInterval> | undefined
-  private reviewPokeTimer?: ReturnType<typeof setTimeout> | undefined
   private disposed = false
   /** End-state triggers already put to a review turn, per ticket — never re-asked this process. */
   private handledEndTriggers = new Set<string>()
-  private reviewing = false
+  /** Set when automatic turns must stop until a human resumes (rate breach or quota exhaustion). */
+  private paused: { readonly reason: string; readonly at: number } | undefined
+  /** Whether the one-off legacy-ticket-to-job migration already ran. */
+  private migrated = false
+  /** Process start; the legacy migration only backfills tickets older than this. */
+  private readonly startedAt = Date.now()
   private suggesting = false
   /** The recent-activity ring the status RPC serves; capped, newest appended. */
   private activity: StewardStatusView['activity'] = []
@@ -223,6 +226,8 @@ export class DshManagerSteward extends TypertRemoteService {
   private recentPrompts = new Map<string, StewardPromptView>()
   /** Consecutive model-turn failures and the cooldown/halt policy over them. */
   private circuit: StewardCircuit
+  /** The single gate every automatic session passes through (attempts, rate, artifact contract). */
+  private governor!: SessionGovernor
   /** Dispatch ids already folded into a job node; report and tick can race. */
   private settledDispatches = new Set<string>()
 
@@ -257,11 +262,20 @@ export class DshManagerSteward extends TypertRemoteService {
     this.ctx.effect(() => () => {
       this.disposed = true
       clearInterval(this.ticker)
-      if (this.reviewPokeTimer !== undefined) {
-        clearTimeout(this.reviewPokeTimer)
-        this.reviewPokeTimer = undefined
-      }
     }, 'dsh-manager: stop steward tick')
+    this.governor = new SessionGovernor({
+      store: this.ctx.dshManagerBoard.sessionStore(),
+      policy: () => this.ctx.dshManagerSettings.sessionGuardPolicy(),
+      onRefused: refusal => {
+        this.note('circuit', `session refused (${refusal.reason}) · ${refusal.kind} · ${refusal.entityId}`)
+        this.ctx.logger?.warn('dsh-manager: %s', refusal.message)
+      },
+      onBreach: breach => {
+        // A rate breach and an exhausted provider allowance both mean the next
+        // session only burns the remaining budget; stop until a human resumes.
+        this.pause(breach.message)
+      },
+    })
     // A flow advance (an answered skip decision, or an accepted stage) rides
     // the durable queue back into the steward: it owns the pipeline walk.
     this.ctx.dshManagerEffects.register(FLOW_ADVANCE_EFFECT_KIND, async delivery => {
@@ -273,6 +287,45 @@ export class DshManagerSteward extends TypertRemoteService {
         })
       }
     })
+  }
+
+  /**
+   * One-off bridge from the legacy per-stage dispatches to jobs. Every ticket
+   * without a job gets one; an ended ticket's nodes are recorded as done, and a
+   * live ticket's first node starts through the normal job path.
+   */
+  private async migrateLegacyTicketsToJobs(): Promise<void> {
+    const store = this.ctx.dshManagerBoard.jobStore()
+    const now = Date.now()
+    for (const ticket of this.ctx.dshManagerBoard.ticketRecords()) {
+      if (store.getJob(ticket.id) !== undefined) continue
+      // Backfill only work that predates this process. A ticket minted while we
+      // run gets its job from the normal routing path; backfilling it here would
+      // race a second node dispatch onto a ticket the Executor already started.
+      if (ticket.createdAt >= this.startedAt) continue
+      const pipelineId = ticket.flow?.pipelineId
+      let flow
+      if (pipelineId !== undefined) {
+        try {
+          flow = this.ctx.dshManagerFlow.require(pipelineId)
+        } catch (error) {
+          this.ctx.logger?.warn('dsh-manager: legacy migration skipped %s: %s', ticket.id, String(error))
+          continue
+        }
+      }
+      try {
+        const plan = planForTicket({ ticketId: ticket.id, ...(flow === undefined ? {} : { flow }), now })
+        let job: JobRecord = plan.job
+        if (ticket.state === 'ended') {
+          for (const node of job.plan) job = updateNode(job, node.id, { status: 'done' }, now)
+        }
+        await store.putJob(job)
+        this.note('eval-decision', `migrated legacy ticket to a ${job.plan.length}-node job · ${ticket.id}`)
+        if (ticket.state !== 'ended') await this.dispatchJobNode(ticket.id)
+      } catch (error) {
+        this.ctx.logger?.warn('dsh-manager: legacy migration failed for %s: %s', ticket.id, String(error))
+      }
+    }
   }
 
   /** List the decisions recorded so far, newest first. */
@@ -332,13 +385,14 @@ export class DshManagerSteward extends TypertRemoteService {
   /** The steward's live status: what it is doing, what waits, what it just did. */
   @Remote
   async stewardStatus(): Promise<StewardStatusView> {
-    const busy = this.ticking || this.reviewing || this.suggesting
+    const busy = this.ticking || this.suggesting
     return {
       busy,
       backlog: this.currentBacklog().length,
       mode: this.config.mode ?? 'auto',
       activity: [...this.activity].reverse(),
       circuit: this.circuit.snapshot(Date.now()),
+      ...(this.paused === undefined ? {} : { paused: this.paused }),
     }
   }
 
@@ -351,6 +405,7 @@ export class DshManagerSteward extends TypertRemoteService {
     if (this.circuit.resume().changed) {
       this.note('circuit', 'resumed by the user; the next tick may retry')
     }
+    this.resume('the user resumed the steward')
     return await this.stewardStatus()
   }
 
@@ -457,26 +512,29 @@ export class DshManagerSteward extends TypertRemoteService {
 
   /** Scheduled tick: evaluate trigger backlogs, review completed dispatches, and check end suggestions. */
   async runTick(): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || this.paused !== undefined) return
+    if (!this.migrated) {
+      this.migrated = true
+      await this.migrateLegacyTicketsToJobs()
+      if (this.disposed || this.paused !== undefined) return
+    }
     await this.runPending()
-    if (this.disposed) return
-    await this.reviewPending()
-    if (this.disposed) return
+    if (this.disposed || this.paused !== undefined) return
     await this.runEndSuggestions()
   }
 
-  /**
-   * Nudge review scheduling promptly after an executor finishes with `ready`.
-   * Skipped when the Steward tick is parked at >= 60s (e.g. deterministic boot tests).
-   */
-  scheduleReviewSoon(): void {
-    const tickMs = this.config.tickMs ?? DEFAULT_TICK_MS
-    if (tickMs >= 60_000 || this.reviewPokeTimer !== undefined) return
-    if (!this.circuit.canRun(Date.now())) return
-    this.reviewPokeTimer = setTimeout(() => {
-      this.reviewPokeTimer = undefined
-      void this.reviewPending().catch(error => { this.ctx.logger?.error(error) })
-    }, 100)
+  /** Stop every automatic turn until a human resumes (rate breach or quota exhaustion). */
+  pause(reason: string): void {
+    if (this.paused !== undefined) return
+    this.paused = { reason, at: Date.now() }
+    this.note('circuit', `paused: ${reason}`)
+  }
+
+  /** Clear the pause, so the next tick may run again. */
+  resume(reason: string): void {
+    if (this.paused === undefined) return
+    this.paused = undefined
+    this.note('circuit', `resumed: ${reason}`)
   }
 
   /**
@@ -666,11 +724,13 @@ export class DshManagerSteward extends TypertRemoteService {
       this.note('eval-start', `batch (${prepared.length} threads)`, promptId)
       await this.runStewardTurn(
         'steward.batch-eval',
+        prepared.map(item => item.evalId).sort().join('+'),
         agentCtx => {
           agentCtx.tools.register(this.triageBatchTool(prepared, recorded))
           agentCtx.tools.register(this.batchFallbackDecisionTool(prepared, recorded))
         },
         promptText,
+        () => recorded.size > 0,
       )
     } catch (error) {
       for (const item of prepared) {
@@ -1192,10 +1252,12 @@ export class DshManagerSteward extends TypertRemoteService {
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.route', promptBody)
     await this.runStewardTurn(
       'steward.route',
+      ticket.id,
       agentCtx => {
         agentCtx.tools.register(this.routeTool(pick => { recordedPick = pick }))
       },
       promptText,
+      () => recordedPick !== undefined,
     )
     return { pick: recordedPick, promptId }
   }
@@ -1370,12 +1432,14 @@ export class DshManagerSteward extends TypertRemoteService {
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.eval', promptBody)
     await this.runStewardTurn(
       'steward.eval',
+      threadId,
       agentCtx => {
         agentCtx.tools.register(this.decisionTool(evalId, threadId, decision => {
           recordedDecision = decision
         }))
       },
       promptText,
+      () => recordedDecision !== undefined,
     )
     return { decision: recordedDecision, promptId }
   }
@@ -1399,12 +1463,22 @@ export class DshManagerSteward extends TypertRemoteService {
    * Run one Steward turn in an isolated ephemeral session without `meta.cwd`
    * (so background automation does not clutter the workspace session tree),
    * disposing its handle unconditionally when the turn settles or times out.
+   *
+   * Every turn passes the session governor first: it refuses to create a
+   * session when the entity has burnt its attempt budget or the hourly rate is
+   * exhausted, and it makes a turn that resolved without its artifact count as
+   * a failure instead of a silent success.
    */
   private async runStewardTurn(
     kind: string,
+    entityId: string,
     setup: (agentCtx: Context) => void,
     prompt: string,
+    produced?: () => boolean,
   ): Promise<void> {
+    if (this.paused !== undefined) {
+      throw new Error(`dsh-manager: steward paused (${this.paused.reason})`)
+    }
     const now = Date.now()
     if (!this.circuit.beginTurn(now)) {
       const snapshot = this.circuit.snapshot(now)
@@ -1413,12 +1487,28 @@ export class DshManagerSteward extends TypertRemoteService {
         + `${snapshot.retryAt === undefined ? '' : `, next probe ${new Date(snapshot.retryAt).toISOString()}`})`,
       )
     }
+    const sessionId = `dsh-manager-steward-${kind}-${crypto.randomUUID().slice(0, 8)}` as SessionId
     try {
-      await this.runStewardTurnBody(kind, setup, prompt)
+      await this.governor.run({
+        kind,
+        entityId,
+        sessionId,
+        ...(produced === undefined ? {} : { produced }),
+        body: async () => { await this.runStewardTurnBody(kind, setup, prompt, sessionId) },
+      })
+      // Only a turn that produced its artifact counts as a successful probe; a
+      // quota banner that "completes" without an artifact goes the failure way.
       if (this.circuit.recordSuccess().changed) {
         this.note('circuit', 'model turns recovered; circuit closed')
       }
     } catch (error) {
+      if (error instanceof SessionInconclusiveError) {
+        // The turn ran but recorded nothing. The governor already spent one
+        // attempt; the caller's own fallback decides what the missing artifact
+        // means, so this is not a model failure the circuit should punish.
+        this.note('circuit', `${kind} turn produced no artifact (attempt ${error.attempts}) · ${entityId}`)
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       const { changed, snapshot } = this.circuit.recordFailure(Date.now(), message)
       if (changed) {
@@ -1433,17 +1523,17 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** The actual isolated turn; gated by the circuit breaker above. */
+  /** The actual isolated turn; gated by the circuit breaker and the governor above. */
   private async runStewardTurnBody(
     kind: string,
     setup: (agentCtx: Context) => void,
     prompt: string,
+    sessionId: SessionId,
   ): Promise<void> {
     const agentOptions = resolveAgentModelOptions(this.ctx, {
       ...(this.config.provider === undefined ? {} : { provider: this.config.provider }),
       ...(this.config.model === undefined ? {} : { model: this.config.model }),
     })
-    const sessionId = `dsh-manager-steward-${kind}-${crypto.randomUUID().slice(0, 8)}` as SessionId
     const handle = await this.ctx.agents.create({
       sessionId,
       agentOptions,
@@ -1750,233 +1840,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  async reviewPending(): Promise<void> {
-    await this.settleEndedJobDispatches()
-    if (this.reviewing || !this.circuit.canRun(Date.now())) return
-    this.reviewing = true
-    try {
-      for (const next of this.reviewBacklog()) {
-        try {
-          await this.reviewDispatch(next)
-        } catch (error) {
-          // A failed review turn (model unavailable, crashed turn) stays on
-          // the backlog; the next pass retries it.
-          this.ctx.logger?.error(error)
-          break
-        }
-      }
-    } finally {
-      this.reviewing = false
-    }
-  }
-
-  /**
-   * The job runtime has replaced quality review: a node is done when its
-   * process ends, so no dispatch re-enters the legacy review/acceptance path.
-   */
-  private reviewBacklog(): readonly { readonly ticketId: string; readonly dispatchId: string }[] {
-    return []
-    // eslint-disable-next-line no-unreachable
-    const reviewed = new Set(this.ctx.dshManagerBoard.reviewStore().listReviews().map(review => review.dispatchId))
-    const pendingAcceptances = new Set(this.attentionStore().listAttentions()
-      .filter(record => record.status === 'pending' && record.kind === 'review')
-      .map(record => record.ticketId))
-    return this.ctx.dshManagerBoard.dispatchStore().listDispatches()
-      .filter(record => record.state === 'ended' && record.outcome === 'ready')
-      .filter(record => !reviewed.has(record.id))
-      .filter(record => !pendingAcceptances.has(record.ticketId))
-      .filter(record => this.ctx.dshManagerBoard.jobStore().getJob(record.ticketId) === undefined)
-      .filter(record => {
-        const ticket = this.ctx.dshManagerBoard.ticketRecord(record.ticketId)
-        return ticket !== undefined && ticket.state !== 'ended'
-      })
-      .sort((left, right) => left.createdAt - right.createdAt)
-      .map(record => ({ ticketId: record.ticketId, dispatchId: record.id }))
-  }
-
-  /** Resolve the FlowStepDef behind `ticket`'s current flow position, if any. */
-  private currentFlowStep(ticket: TicketRecord | undefined): { readonly flow: FlowDef; readonly step: FlowStepDef } | undefined {
-    if (ticket?.flow === undefined) return undefined
-    const flow = this.resolveLiveFlow(ticket.flow.pipelineId)
-    const step = flow?.steps[ticket.flow.stageIndex]
-    return flow !== undefined && step !== undefined ? { flow, step } : undefined
-  }
-
-  /** Resolve the ticket matching `step.onFail` inside `ticket`'s flow walk, if any. */
-  private onFailTargetTicket(ticket: TicketRecord | undefined, step: FlowStepDef | undefined): TicketRecord | undefined {
-    if (ticket?.flow === undefined || step?.onFail === undefined || step.onFail === 'self') return undefined
-    const flow = this.resolveLiveFlow(ticket.flow.pipelineId)
-    if (flow === undefined) return undefined
-    const targetIndex = flow.steps.findIndex(entry => entry.id === step.onFail)
-    if (targetIndex === -1) return undefined
-    const chain = flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)
-    return chain?.stages.find(candidate => candidate.flow.stageIndex === targetIndex)
-  }
-
-  /**
-   * Drive one review/gate turn for a finished dispatch (when the ticket has no flow
-   * or the current step declares `onFail`), or deterministically advance steps without `onFail`.
-   */
-  private async reviewDispatch(entry: { readonly ticketId: string; readonly dispatchId: string }): Promise<void> {
-    const dispatch = this.ctx.dshManagerBoard.dispatchStore().getDispatch(entry.dispatchId)
-    if (dispatch === undefined) return
-    const ticket = this.ctx.dshManagerBoard.ticketRecord(entry.ticketId)
-    const flowCtx = this.currentFlowStep(ticket)
-    const reviews = this.ctx.dshManagerBoard.reviewStore().listReviews()
-    const priorReworks = autoReworkCount(reviews, entry.ticketId)
-    const readyReport = [...dispatch.reports].reverse().find(report => report.kind === 'ready')
-
-    // Steps without `onFail` advance deterministically without spending a Steward LLM turn.
-    if (ticket?.flow !== undefined && flowCtx?.step.onFail === undefined) {
-      await this.applyReview(entry, {
-        verdict: 'pass',
-        feedback: readyReport?.message ?? 'step completed',
-      }, priorReworks)
-      return
-    }
-
-    const lastRework = [...reviews]
-      .filter(review => review.ticketId === entry.ticketId && review.verdict === 'rework')
-      .sort((left, right) => right.decidedAt - left.decidedAt)[0]
-    const reportLines = [
-      readyReport === undefined ? undefined : `The executor's summary report:\n${readyReport.message}`,
-      lastRework === undefined ? undefined : `The earlier rework opinion: ${lastRework.feedback}`,
-    ].filter((line): line is string => line !== undefined)
-    const promptBody = buildStewardGatePrompt({
-      ...(ticket === undefined ? { ticket: { id: entry.ticketId, title: entry.ticketId, threadId: '', state: 'todo', createdAt: 0, updatedAt: 0 } } : { ticket }),
-      dispatchId: entry.dispatchId,
-      ...(flowCtx === undefined ? {} : { step: flowCtx.step }),
-      reportLines,
-    })
-    const { text: promptText, promptId } = this.recordStewardPrompt('steward.review', promptBody)
-    let verdict: { readonly verdict: ReviewVerdict; readonly feedback: string } | undefined
-    let followup: { readonly parentTicketId: string; readonly title: string; readonly scope: string; readonly rationale: string } | undefined
-    await this.runStewardTurn(
-      'steward.review',
-      agentCtx => {
-        agentCtx.tools.register(this.reviewTool(recorded => { verdict = recorded }))
-        agentCtx.tools.register(this.followUpTool(recorded => { followup = recorded }))
-      },
-      promptText,
-    )
-    if (verdict !== undefined) await this.applyReview(entry, verdict, priorReworks, promptId)
-    if (followup !== undefined) await this.applyFollowup(followup, entry.dispatchId)
-  }
-
-  /** Record the verdict and take its path: confirm gate, advance step, targeted rework, or escalation. */
-  private async applyReview(
-    entry: { readonly ticketId: string; readonly dispatchId: string },
-    verdict: { readonly verdict: ReviewVerdict; readonly feedback: string },
-    priorReworks: number,
-    reviewPromptId?: string,
-  ): Promise<void> {
-    const now = Date.now()
-    await recordReview(this.ctx.dshManagerBoard.reviewStore(), {
-      ticketId: entry.ticketId,
-      dispatchId: entry.dispatchId,
-      verdict: verdict.verdict,
-      feedback: verdict.feedback,
-    }, now)
-    this.note('review', `${verdict.verdict} · ${entry.ticketId}`, reviewPromptId)
-    const path = reviewPath(verdict.verdict, priorReworks)
-    if (path === 'acceptance') {
-      const ticket = this.ctx.dshManagerBoard.ticketRecord(entry.ticketId)
-      const flowCtx = this.currentFlowStep(ticket)
-      if (ticket?.flow !== undefined) {
-        const liveStepCount = flowCtx?.flow.steps.length ?? ticket.flow.stageCount
-        const hasMoreSteps = ticket.flow.stageIndex < liveStepCount - 1
-        if (flowCtx?.step.humanConfirm === true && hasMoreSteps) {
-          const attention = await askAttention(this.attentionStore(), {
-            ticketId: entry.ticketId,
-            dispatchId: entry.dispatchId,
-            kind: 'review',
-            question: `confirm step ${ticket.flow.stageIndex + 1}/${liveStepCount} ("${flowCtx.step.name}") of "${flowCtx.flow.name}" to proceed`,
-            ...(verdict.feedback === '' ? {} : { details: verdict.feedback }),
-          }, now)
-          await this.publish(attention)
-          return
-        }
-        if (hasMoreSteps) {
-          await this.enqueueFlowAdvance({ ticketId: entry.ticketId })
-          return
-        }
-      }
-      // The ticket's own policy wins, then the flow's declared default. Inside
-      // a flow, `auto` ends the ticket only after the human approved the merge;
-      // a standalone ticket's explicit `auto` is the read-only smoke case.
-      if (effectiveClosePolicy(ticket, flowCtx?.flow) === 'auto') {
-        // A ticket-level `auto` on a standalone ticket is the explicit,
-        // read-only smoke/doc chore case from ADR 0013: the creator already
-        // chose to skip acceptance, and there is no branch to land.
-        if (ticket?.flow === undefined) {
-          await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto)' })
-          return
-        }
-        // Inside a flow, only a human-approved merge lets `auto` close: "no
-        // answer yet" is not consent. A rejected merge keeps the branch
-        // reachable and says so; no decision at all falls through to
-        // acceptance, so a flow that never reached `local_merge_branch` cannot
-        // close itself silently.
-        const merge = mergeApproval(this.attentionStore().listAttentions(), entry.ticketId)
-        if (merge?.decision === 'rejected') {
-          const attention = await askAttention(this.attentionStore(), {
-            ticketId: entry.ticketId,
-            dispatchId: entry.dispatchId,
-            question: `merge into "${String((merge.attention.action?.payload as { targetBranch?: unknown } | undefined)?.targetBranch ?? 'the integration branch')}" was rejected; ticket ${entry.ticketId} stays open with its branch`,
-            ...(merge.attention.answer === undefined ? {} : { details: merge.attention.answer.replace(/^rejected:\s*/, '') }),
-          }, now)
-          await this.publish(attention)
-          return
-        }
-        if (merge?.decision === 'approved') {
-          await this.ctx.dshManagerBoard.finishTicket(entry.ticketId, now, { reason: 'review passed; auto-accepted (closePolicy=auto, merge approved)' })
-          return
-        }
-      }
-      const attention = await askAttention(this.attentionStore(), {
-        ticketId: entry.ticketId,
-        dispatchId: entry.dispatchId,
-        kind: 'review',
-        question: `acceptance requested for ticket ${entry.ticketId}: the Steward passed the result`,
-        ...(verdict.feedback === '' ? {} : { details: verdict.feedback }),
-      }, now)
-      await this.publish(attention)
-      return
-    }
-    if (path === 'auto-rework') {
-      const reviewedTicket = this.ctx.dshManagerBoard.ticketRecord(entry.ticketId)
-      const flowCtx = this.currentFlowStep(reviewedTicket)
-      const targetStage = this.onFailTargetTicket(reviewedTicket, flowCtx?.step)
-      if (targetStage !== undefined) {
-        const lastTargetDispatch = [...this.ctx.dshManagerBoard.dispatchStore().listDispatches()]
-          .filter(record => record.ticketId === targetStage.id)
-          .sort((left, right) => right.createdAt - left.createdAt)[0]
-        await recordReview(this.ctx.dshManagerBoard.reviewStore(), {
-          ticketId: targetStage.id,
-          dispatchId: lastTargetDispatch?.id ?? entry.dispatchId,
-          verdict: 'rework',
-          feedback: verdict.feedback,
-        }, now)
-        this.note('review', `return → ${targetStage.id}`)
-        await this.ctx.dshManagerBoard.reopenStageTicket(targetStage.id, { reason: verdict.feedback, author: 'steward' })
-        await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId: targetStage.id })
-        return
-      }
-      await this.ctx.dshManagerBoard.reopenStageTicket(entry.ticketId, { reason: verdict.feedback, author: 'steward' })
-      await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId: entry.ticketId })
-      return
-    }
-    await settlePendingEscalationAttentions(this.attentionStore(), entry.ticketId, 'superseded by latest escalation', now)
-    const attention = await askAttention(this.attentionStore(), {
-      ticketId: entry.ticketId,
-      dispatchId: entry.dispatchId,
-      question: `the Steward reworked ticket ${entry.ticketId} ${MAX_AUTO_REWORKS} times and it still falls short; decide whether to accept it or rework it yourself`,
-      ...(verdict.feedback === '' ? {} : { details: verdict.feedback }),
-    }, now)
-    await this.publish(attention)
-  }
-
-  /** Push one attention out through every notification outlet. */
   private async publish(attention: AttentionRecord): Promise<void> {
     await this.ctx.dshManagerNotifications.notify({
       id: attention.id,
@@ -2091,19 +1954,23 @@ export class DshManagerSteward extends TypertRemoteService {
     })
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.end-suggestion', promptBody)
     this.note('eval-decision', `suggest-end · ${candidate.ticketId}`, promptId)
+    let recorded = false
+    const markRecorded = (): void => { recorded = true }
     await this.runStewardTurn(
       'steward.end-suggestion',
+      candidate.ticketId,
       agentCtx => {
-        agentCtx.tools.register(this.suggestEndTool(candidate.ticketId))
-        agentCtx.tools.register(this.keepOpenTool())
+        agentCtx.tools.register(this.suggestEndTool(candidate.ticketId, markRecorded))
+        agentCtx.tools.register(this.keepOpenTool(markRecorded))
       },
       promptText,
+      () => recorded,
     )
     this.handledEndTriggers.add(`${candidate.ticketId}:${candidate.trigger.id}`)
   }
 
   /** The tool an end-suggestion turn mounts for suggesting a ticket's close. */
-  private suggestEndTool(authoritativeTicketId: string) {
+  private suggestEndTool(authoritativeTicketId: string, onRecorded: () => void = () => {}) {
     const self = this
     return defineTool({
       name: 'suggest_end',
@@ -2126,13 +1993,14 @@ export class DshManagerSteward extends TypertRemoteService {
           details: args.reason,
         }, Date.now())
         await self.publish(attention)
+        onRecorded()
         return { suggested: true, attentionId: attention.id }
       },
     })
   }
 
   /** The tool an end-suggestion turn mounts for keeping a suggested ticket open. */
-  private keepOpenTool() {
+  private keepOpenTool(onRecorded: () => void = () => {}) {
     return defineTool({
       name: 'keep_open',
       description: 'Keep a ticket open despite the external object behind it having ended; the user\'s attention is not needed.',
@@ -2145,6 +2013,7 @@ export class DshManagerSteward extends TypertRemoteService {
         render: (_args, value) => [{ type: 'text', text: `kept open: ${String(value.kept)}` }],
       },
       async execute(_args, _exec) {
+        onRecorded()
         return { kept: true }
       },
     })
@@ -2213,26 +2082,4 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool a review turn mounts for recording verdicts on finished dispatches. */
-  private reviewTool(
-    onRecorded: (verdict: { readonly verdict: ReviewVerdict; readonly feedback: string }) => void,
-  ) {
-    return defineTool({
-      name: 'record_review',
-      description: 'Record the Steward review verdict for one finished dispatch.',
-      parameters: {
-        verdict: { type: 'string', required: true, enum: ['pass', 'rework'], description: 'The review verdict.' },
-        feedback: { type: 'string', required: true, description: 'The rework opinion when reworking; a short acceptance summary when passing.' },
-        dispatchId: { type: 'string', required: true, description: 'The dispatch id the turn was asked to review.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { recorded: { type: 'boolean' } } },
-        render: (_args, value) => [{ type: 'text', text: `recorded: ${String(value.recorded)}` }],
-      },
-      async execute(args, _exec) {
-        onRecorded({ verdict: args.verdict as ReviewVerdict, feedback: args.feedback })
-        return { recorded: true }
-      },
-    })
-  }
 }

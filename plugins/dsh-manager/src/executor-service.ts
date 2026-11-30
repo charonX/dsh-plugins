@@ -47,6 +47,7 @@ import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
 import { discoverWorkspaceSkills, type DiscoveredSkill, type HostSkillsPort } from './dispatch/workspace-skills.ts'
 import { checkBranchRebaseStatus, createMrOrPr, localMergeBranch, pushBranch } from './dispatch/landing-ops.ts'
 import { recordReview, type ReviewStorePort } from './review/review-core.ts'
+import { SessionGovernor } from './session/governor.ts'
 import {
   continueTicketInputSchema,
   dispatchCancelInputSchema,
@@ -176,9 +177,12 @@ const DEFAULT_MAX_CONCURRENT = 3
 
 export class DshManagerExecutor extends TypertRemoteService {
   /** Host services the executor reads. */
-  static inject = ['agents', 'agentPresets', 'sessions', 'subprocess', 'workspaceRegistry', 'sandboxPolicy', 'workspaceChanges', 'dshManagerBoard', 'dshManagerMappings', 'dshManagerEffects', 'dshManagerNotifications', 'dshManagerChannel', 'dshManagerPolicy', 'dshManagerFlow']
+  static inject = ['agents', 'agentPresets', 'sessions', 'subprocess', 'workspaceRegistry', 'sandboxPolicy', 'workspaceChanges', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerMappings', 'dshManagerEffects', 'dshManagerNotifications', 'dshManagerChannel', 'dshManagerPolicy', 'dshManagerFlow']
 
   static Config: z<ExecutorConfig> = ExecutorConfig
+
+  /** The gate every dispatch session passes before it is created or resumed. */
+  private governor!: SessionGovernor
 
   private config: ExecutorConfig
   private pumping = false
@@ -214,6 +218,17 @@ export class DshManagerExecutor extends TypertRemoteService {
   }
 
   protected async [Service.init](): Promise<void> {
+    this.governor = new SessionGovernor({
+      store: this.ctx.dshManagerBoard.sessionStore(),
+      policy: () => this.ctx.dshManagerSettings.sessionGuardPolicy(),
+      onRefused: refusal => {
+        this.ctx.logger?.warn('dsh-manager: %s', refusal.message)
+      },
+      onBreach: breach => {
+        this.ctx.logger?.warn('dsh-manager: session breach: %s', breach.message)
+        this.ctx.get('dshManagerSteward')?.pause(breach.message)
+      },
+    })
     // A crash mid-run left `running` dispatches behind; this process owns
     // none of them, so every leftover is marked interrupted — queryable on
     // the ticket detail, never silently gone.
@@ -1682,9 +1697,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         finishedAt,
         ticket.id,
       )
-      if (outcome.ok) {
-        this.ctx.get('dshManagerSteward')?.scheduleReviewSoon()
-      }
     } catch (error) {
       if (store.getDispatch(record.id)?.state !== 'ended') {
         const failedAt = Date.now()
@@ -2295,6 +2307,9 @@ export class DshManagerExecutor extends TypertRemoteService {
       ? workspace.path
       : cwd
     const priorDispatchId = record.resumeOf
+    // Refuses before anything is created when the dispatch session would burn
+    // past the attempt/rate budget; the caller records the dispatch as failed.
+    this.governor.admit('dispatch.exec', record.id)
     // Ensure any handle `dsh-manager` previously owned for `sessionId` is fully
     // released before attempting `resume` (or `create`), even across intermediate failures.
     await this.releaseSessionHandle(sessionId)
