@@ -42,12 +42,24 @@
 
 ## 4. Drive（功能驱动入口）
 
-按 [features/README.md](features/README.md) 索引逐一驱动并验证用户视角行为。驱动真实界面可使用已配置的浏览器工具或 Playwright，HTTP 接口需注意脱敏且不记录认证 query token。
+按 [features/README.md](features/README.md) 索引逐一驱动并验证用户视角行为。界面驱动一律走脚本，不手点、不靠人读：
+
+```sh
+./docs/verify/scripts/run.sh web-boot              # 证据默认落 home-repos/scratch/tasks/<日期>-manual-verify/verify
+./docs/verify/scripts/run.sh web-boot /abs/out     # 或显式指定本次任务的证据目录
+```
+
+- 脚本组成：`scripts/lib.js`（助手，被 `run.sh` 拼接到前面）+ `scripts/<feature>.js`（一个 feature 一个），由 `ego-browser nodejs` 执行；脚本自己打印 `PASS`/`FAIL` 并设退出码（0/1），因此第二次跑不需要人判断。
+- 输出的**首行固定为 `commit=<sha>`**（工作区有未提交改动时带 `-dirty`），对应当前证据属于哪一轮代码；`evidence` 契约把「首行标识与本轮不符」直接判为旧证据。
+- `ego-browser nodejs` 只接受 `-e` 或 stdin，且进程 cwd 是 `/`、不继承 shell 环境变量，所以脚本里**不能写相对路径**——`run.sh` 会把 `__VERIFY_ROOT__` / `__VERIFY_OUT__` / `__VERIFY_URL__` 替换成绝对路径再执行。
+- 新增或修改 feature 的驱动：先在 `features/<name>.md` 写清三段式（用户动作 → 精确命令 → 字面量判定），再补 `scripts/<name>.js`。**同一 feature 第二次被验证前必须已脚本化**，散文驱动只允许用一次。
+- 本机没有 Playwright / tmux；Electron 与 Web 走 `ego-browser`，纯接口走 `curl`/`node` 真命令，需要 PTY 时才用 `script -q`。
 
 ## 5. Evidence（脱敏证据落盘）
 
 - 证据保存至：`../../scratch/tasks/<yyyy-mm-dd>-<slug>/verify/`（即 `home-repos/scratch/tasks/.../verify/`，脱离 Worktree 生命周期）。
-- 建议保存文件：`doctor.txt`、`compat-check.txt`、接口脱敏响应摘要 `api-checks.json`、页面截图 `*.png` 与控制台错误摘录。
+- 建议保存文件：`doctor.txt`、`compat-check.txt`、脚本 stdout 原文 `<feature>.log`、脚本自动截图 `*.png`、接口脱敏响应摘要 `api-checks.json`。
+- 每条 AC 的「证据」列必须能指向上面的文件（或脚本输出的具体 `PASS` 行），不接受「已人工确认」。
 
 ## 6. Cleanup（清理规则）
 
