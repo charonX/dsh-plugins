@@ -58,6 +58,7 @@ export interface ExecutorPromptInput {
   readonly turnId: 'executor' | 'external-cli'
   readonly ticket: TicketRecord
   readonly flow?: FlowDef
+  readonly pipelineName?: string
   readonly step?: FlowStepDef
   readonly stepIndex?: number
   readonly stepCount?: number
@@ -168,7 +169,7 @@ function appendScopeAndContracts(
   const scopeText = !mapped
     ? '未映射项目：只分析，不修改文件。'
     : input.readOnly
-      ? `在 ${input.cwd} 内只读作业，不修改任何被跟踪文件。`
+      ? `在 ${input.cwd} 内作业；本步要求只读分析，请勿修改任何被跟踪代码文件（过程产物可写入产出目录），外部动作需用户批准。`
       : `在 ${input.cwd} 内作业；本地编辑与自测已授权，外部动作需用户批准。`
   appendSection(sections, 'scope', [scopeText], true)
 
@@ -231,11 +232,12 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
 
   add('handoff', input.handoffLines ?? [])
 
-  if (input.flow !== undefined && input.step !== undefined) {
+  if (input.step !== undefined) {
     const idx = (input.stepIndex ?? 0) + 1
-    const total = input.stepCount ?? input.flow.steps.length
+    const total = input.stepCount ?? input.flow?.steps.length ?? 1
+    const flowLabel = input.flow?.name ?? input.pipelineName ?? '自定义计划'
     add('step', [
-      `流程「${input.flow.name}」第 ${idx}/${total} 步：「${input.step.name}」`,
+      `流程「${flowLabel}」第 ${idx}/${total} 步：「${input.step.name}」`,
       input.step.goal !== undefined && input.step.goal !== '' ? `本步目标：${input.step.goal}` : undefined,
       input.step.skills.length > 0 ? `挂载技能：${input.step.skills.join('、')}` : undefined,
     ])
@@ -263,9 +265,6 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
   if (input.scratchDir !== undefined) {
     add('artifacts', [
       `产出目录：${input.scratchDir}（只放过程产物，不要写进仓库）。`,
-      input.readOnly
-        ? `只读模式：把结论写进 ${input.scratchDir}/review-report.md 与 ${input.scratchDir}/test-report.log。`
-        : `若目录里已有 review-report.md 或 test-report.log，ready 前逐条处理未关闭项。`,
     ])
   }
 
@@ -341,19 +340,35 @@ export function buildStewardRoutePrompt(input: {
   readonly ticket: TicketRecord
   readonly portfolio: readonly string[]
   readonly repoContext: readonly string[]
+  readonly scratchContext?: readonly string[]
   readonly flows: readonly string[]
 }): string {
   return [
     `Route ticket ${input.ticket.id}: "${input.ticket.title}".`,
     input.ticket.mandate === undefined ? undefined : `Mandate scope: ${input.ticket.mandate.scope}.`,
+    ...(input.scratchContext ?? []),
     ...input.portfolio,
     ...input.repoContext,
     'Sequencing rule: Pass dependsOn=["<ticketId>"] ONLY if this ticket conflicts with or depends on an active ticket above; otherwise leave dependsOn empty.',
     'Workspace rule: If the matched flow uses workspaceMode="in-place", set worktree.mode="in-place". For code/git edits under "worktree" or "auto", plan repoRoot, baseBranch, feat-* branch, and mergeTarget per target AGENTS.md.',
+    'Planning rule: Available flows are reference templates. Inspect scratch files (via list_scratch_files / read_scratch_file) if present — if prior artifacts like align-card.md already exist, omit redundant upfront research/align steps and tailor the executable nodes via set_job_plan (or pass skipStepIds / custom nodes on record_route).',
     'Available flows:',
     ...input.flows,
-    'Pick the best matching flow via record_route (pass flowId), or pass none: true when no flow fits (unmatched tasks execute directly via the generic single-step fallback).',
+    'Submit the initial plan via set_job_plan or record_route (pass flowId or none: true for single-step fallback).',
   ].filter((l): l is string => l !== undefined && l !== '').join('\n\n')
+}
+
+export function buildStewardPlanAdvancePrompt(input: {
+  readonly ticket: TicketRecord
+  readonly eventSummary: string
+  readonly planMarkdown: string
+}): string {
+  return [
+    `Advance job plan for ticket ${input.ticket.id}: "${input.ticket.title}".`,
+    `Latest event:\n${input.eventSummary}`,
+    `Current plan document (state machine):\n\`\`\`markdown\n${input.planMarkdown}\n\`\`\``,
+    'Decide the next state transition using the job tools: use update_job_node to mark/adjust/insert/skip nodes if needed, then call dispatch_node to start the next runnable node, ask_human when human input/verification/close-confirmation is needed (use ref="job-close" when all nodes are done), or finish_ticket when the human explicitly confirmed closing.',
+  ].join('\n\n')
 }
 
 export function buildStewardGatePrompt(input: {

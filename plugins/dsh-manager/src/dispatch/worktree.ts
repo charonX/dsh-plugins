@@ -47,6 +47,7 @@ export interface WorktreeTargetOptions {
   readonly branch?: string | undefined
   readonly baseBranch?: string | undefined
   readonly path?: string | undefined
+  readonly onWarn?: ((message: string) => void) | undefined
 }
 
 /** Normalize a git branch name into a safe single directory segment under `.dsh-worktrees/`. */
@@ -115,8 +116,34 @@ export async function ensureTicketWorktree(
   const baseCandidate = options?.baseBranch?.trim()
   let startPoint: string | undefined
   if (baseCandidate !== undefined && baseCandidate !== '') {
-    const checkBase = await runGit(subprocess, git, ['rev-parse', '--verify', '--quiet', baseCandidate], repoRoot)
-    if (checkBase.exitCode === 0) startPoint = baseCandidate
+    const isExplicitLocalOrRef = baseCandidate.startsWith('refs/') || /^[0-9a-f]{40}$/i.test(baseCandidate)
+    const remoteBranch = baseCandidate.startsWith('origin/') ? baseCandidate.slice('origin/'.length) : baseCandidate
+    const remoteRef = `origin/${remoteBranch}`
+    if (!isExplicitLocalOrRef && remoteBranch !== '') {
+      try {
+        const hasOrigin = await runGit(subprocess, git, ['remote', 'get-url', 'origin'], repoRoot)
+        if (hasOrigin.exitCode === 0) {
+          const fetched = await runGit(subprocess, git, ['fetch', 'origin', remoteBranch], repoRoot)
+          if (fetched.exitCode === 0) {
+            const checkRemote = await runGit(subprocess, git, ['rev-parse', '--verify', '--quiet', remoteRef], repoRoot)
+            if (checkRemote.exitCode === 0) startPoint = remoteRef
+          } else {
+            options?.onWarn?.(`git fetch origin ${remoteBranch} failed (${fetched.stderr.trim()}); falling back to local ${baseCandidate}`)
+          }
+        }
+      } catch (error) {
+        options?.onWarn?.(`git fetch origin ${remoteBranch} errored (${error instanceof Error ? error.message : String(error)}); falling back to local ${baseCandidate}`)
+      }
+    }
+    if (startPoint === undefined) {
+      const checkBase = await runGit(subprocess, git, ['rev-parse', '--verify', '--quiet', baseCandidate], repoRoot)
+      if (checkBase.exitCode === 0) {
+        startPoint = baseCandidate
+      } else {
+        const checkRemote = await runGit(subprocess, git, ['rev-parse', '--verify', '--quiet', remoteRef], repoRoot)
+        if (checkRemote.exitCode === 0) startPoint = remoteRef
+      }
+    }
   }
   const addArgs = startPoint === undefined
     ? ['worktree', 'add', worktreePath, '-b', branch]
