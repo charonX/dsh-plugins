@@ -151,6 +151,22 @@ test('an optional node waits for approval and a rejected verification re-runs wi
     if (tail.includes('Route ticket ')) {
       return toolCallsResponse([{ name: 'record_route', args: { flowId, rationale: 'matched gate flow' } }])
     }
+    if (tail.includes('Advance job plan for ticket ')) {
+      if (tail.includes('Human answered') && tail.includes('rejected')) {
+        return toolCallsResponse([{ name: 'dispatch_node', args: { nodeId: 'n2' } }])
+      }
+      if (tail.includes('| `planned` |')) {
+        return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+      }
+      return toolCallsResponse([{
+        name: 'ask_human',
+        args: {
+          kind: 'review',
+          ref: 'job-close',
+          question: 'ticket finished every planned node; close it?',
+        },
+      }])
+    }
     if (tail.includes('工单 ticket-')) {
       if (tail.includes('Prototype')) protoPrompts.push(tail)
       return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'node done' } }])
@@ -208,6 +224,35 @@ test('a node that fails twice stops at a human question instead of looping', asy
     if (last.role !== 'user') return textResponse('done')
     if (tail.includes('Route ticket ')) {
       return toolCallsResponse([{ name: 'record_route', args: { flowId, rationale: 'matched fail flow' } }])
+    }
+    if (tail.includes('Advance job plan for ticket ')) {
+      if (tail.includes('Latest event:') && tail.includes('(attempts=2)') && tail.includes('outcome=failed')) {
+        return toolCallsResponse([{
+          name: 'ask_human',
+          args: {
+            kind: 'question',
+            ref: 'job-failed:n1',
+            question: 'node n1 failed twice; confirm to run it again',
+          },
+        }])
+      }
+      if (tail.includes('Latest event:') && tail.includes('(attempts=1)') && tail.includes('outcome=failed')) {
+        return toolCallsResponse([
+          { name: 'update_job_node', args: { action: 'requeue', nodeId: 'n1' } },
+          { name: 'dispatch_node', args: { nodeId: 'n1' } },
+        ])
+      }
+      if (tail.includes('| `planned` |')) {
+        return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+      }
+      return toolCallsResponse([{
+        name: 'ask_human',
+        args: {
+          kind: 'review',
+          ref: 'job-close',
+          question: 'ticket finished every planned node; close it?',
+        },
+      }])
     }
     if (tail.includes('工单 ticket-')) {
       attempts += 1

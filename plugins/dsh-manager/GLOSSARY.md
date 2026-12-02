@@ -139,8 +139,8 @@ _Avoid_: 监控、健康检查
 _Avoid_: 四件套配置、流水线+路由规则分离模型
 
 **Step（步骤）**:
-Flow 中的单个节点（`FlowStepDef`）：指定挂载技能（`skills[]`）、可选一句话补充目标（`goal`）、只读边界（`readOnly`）、失败打回目标（`onFail`）、可选人工确认门禁（`humanConfirm`）及可选执行体覆盖（`agent`）。不声明 `onFail` 的步骤完成后由 Steward 确定性推进，不消耗门禁评审轮次。
-_Avoid_: 重角色卡绑定、skippable 预检环节
+Flow 中的单个节点模板（`FlowStepDef`）：指定挂载技能（`skills[]`）、可选一句话补充目标（`goal`）、软性只读约束（`readOnly`：仅作 Prompt 提示，不强制锁死底层沙箱）、失败打回目标（`onFail`）、可选人工确认门禁（`humanConfirm` / `optional` / `humanVerify`）及可选执行体覆盖（`agent`）。
+_Avoid_: 重角色卡绑定、以 OS 只读沙箱拦截 scratch 写入
 
 **Playbook Cache（Playbook 一次编译与 Hash 缓存）**:
 通过 `playbook-compiler` 将 `SKILL.md` 或 Markdown Playbook 一次性抽取为结构化 Flow IR 并记录 `source.hash`（SHA-256）；只要源文件哈希未变，永久直接复用缓存结果，不再重复解析或消耗模型调用。
@@ -150,9 +150,9 @@ _Avoid_: 每次派工临时重读重解析 Playbook
 当尚未启用任何 Flow 或 Steward 路由返回 `none: true` 时，直接按默认执行器配合工作区可用技能清单执行当前工单，不弹出阻塞性的「请补充路由规则」Attention。
 _Avoid_: 路由未命中即挂起阻断
 
-**流程记录（Flow Run）**:
-一条 Flow 的执行进度：同一 Flow 的步骤工单按序推进，进度就是链条上各工单的状态，不设独立的流程运行期状态机存储。
-_Avoid_: 进度条、执行日志、状态机、快照
+**管家计划状态机（Steward Job Plan & `plan.md`）**:
+每张工单由管家小 Agent 依据上下文（如检查 `scratchDir` 是否已有 `align-card.md`）与参考 Flow 模板自主生成的节点计划（`jobStore` + 同步写出的 `scratchDir/plan.md` 或 `.dsh-manager/jobs/<ticketId>.md`）；每次节点结算或人工回复后唤醒管家对照 `plan.md` 调用工具推进（`update_job_node` / `dispatch_node` / `ask_human` / `finish_ticket`），`Flow` 本身仅作模板参考。
+_Avoid_: 硬编码 `for` 循环推进、每节点由管家重读 git diff 做质量审阅
 
 ## 并行调度与自适应落地
 

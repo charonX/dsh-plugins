@@ -35,6 +35,7 @@ export function createJob(input: {
   readonly ticketId: string
   readonly pipelineId?: string
   readonly pipelineName?: string
+  readonly planPath?: string
   readonly nodes: readonly Omit<JobNodeRecord, 'status' | 'dispatchIds' | 'attempts'>[]
   readonly now: number
 }, context: readonly JobContextRecord[] = []): JobRecord {
@@ -42,6 +43,7 @@ export function createJob(input: {
     ticketId: input.ticketId,
     ...(input.pipelineId === undefined ? {} : { pipelineId: input.pipelineId }),
     ...(input.pipelineName === undefined ? {} : { pipelineName: input.pipelineName }),
+    ...(input.planPath === undefined ? {} : { planPath: input.planPath }),
     plan: input.nodes.map(node => ({
       ...node,
       status: 'planned',
@@ -53,6 +55,26 @@ export function createJob(input: {
     createdAt: input.now,
     updatedAt: input.now,
   })
+}
+
+/** Insert a new planned node after `afterNodeId` (or append when omitted). */
+export function insertPlanNode(
+  job: JobRecord,
+  node: Omit<JobNodeRecord, 'status' | 'dispatchIds' | 'attempts'>,
+  now: number,
+  afterNodeId?: string,
+): JobRecord {
+  const created: JobNodeRecord = {
+    ...node,
+    status: 'planned',
+    dispatchIds: [],
+    attempts: 0,
+  }
+  const idx = afterNodeId === undefined ? -1 : job.plan.findIndex(entry => entry.id === afterNodeId)
+  const plan = idx === -1
+    ? [...job.plan, created]
+    : [...job.plan.slice(0, idx + 1), created, ...job.plan.slice(idx + 1)]
+  return { ...job, plan, cursor: cursorOf(plan, job.cursor), updatedAt: now }
 }
 
 /** Replace one node, keeping the rest of the plan untouched. */

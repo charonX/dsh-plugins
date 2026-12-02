@@ -5,8 +5,9 @@
  * not clutter the Web workspace session tree). Every decision is recorded
  * durably in storage-domain.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -26,20 +27,23 @@ import {
   type CandidateView, type DecisionAction, type DecisionView, type EvalListInput, type EvalRecordView, type EvalTriggerView,
   type StewardPromptInput, type StewardPromptView, type StewardStatusView,
 } from './evals/wire-types.ts'
-import type { FlowDef, FlowStepDef } from './flow/flow-ir.ts'
+import { AGENT_KINDS, type AgentKind, type FlowAgentBinding, type FlowDef, type FlowStepDef } from './flow/flow-ir.ts'
 import {
   MAX_RENDERED_PROMPT_BYTES,
   buildStewardBatchEvalPrompt,
   buildStewardEndSuggestionPrompt,
   buildStewardEvalPrompt,
+  buildStewardPlanAdvancePrompt,
   buildStewardRoutePrompt,
   truncateUtf8Bytes,
 } from './prompt/prompt-builder.ts'
 import { decisionsDomain, type DecisionRecord } from './decisions/decisions-domain.ts'
 import { askAttention, classifyConfirmationAnswer, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
-import { activeNode, appendContext, completeNode, failNode, planComplete, skipNode, startNode, updateNode } from './job/job-plan.ts'
+import { activeNode, appendContext, completeNode, createJob, failNode, insertPlanNode, planComplete, skipNode, startNode, updateNode } from './job/job-plan.ts'
 import { planForTicket } from './job/planner.ts'
-import type { JobRecord } from './job/job-domain.ts'
+import type { JobNodeRecord, JobRecord } from './job/job-domain.ts'
+import { readJobPlanMarkdown, renderJobPlanMarkdown, resolveJobPlanPath, saveJobAndSyncPlan } from './job/plan-markdown.ts'
+import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
 import type { PolicyProposalChange } from './policy/policy-core.ts'
 import { inheritMandate } from './mandate/mandate-core.ts'
 import { SessionGovernor, SessionInconclusiveError } from './session/governor.ts'
@@ -120,12 +124,91 @@ const FLOW_ADVANCE_EFFECT_KIND = 'flow-advance'
 /** The eval turn budget. */
 const DEFAULT_EVAL_TIMEOUT_MS = 120_000
 
+interface PlannedNodeInput {
+  readonly id?: string
+  readonly title: string
+  readonly stepId?: string
+  readonly skills?: readonly string[]
+  readonly goal?: string
+  readonly readOnly?: boolean
+  readonly optional?: boolean
+  readonly humanVerify?: boolean
+  readonly agent?: FlowAgentBinding
+}
+
 interface StewardRoutePick {
   readonly flowId?: string
   readonly none?: boolean
   readonly rationale?: string
   readonly dependsOn?: readonly string[]
   readonly worktree?: TicketWorktreePlan
+  readonly skipStepIds?: readonly string[]
+  readonly nodes?: readonly PlannedNodeInput[]
+}
+
+function normalizePlannedNodes(raw: unknown): PlannedNodeInput[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const nodes: PlannedNodeInput[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue
+    const obj = item as Record<string, unknown>
+    const title = typeof obj.title === 'string' ? obj.title.trim() : ''
+    if (title === '') continue
+    const id = typeof obj.id === 'string' && obj.id.trim() !== '' ? obj.id.trim() : undefined
+    const stepId = typeof obj.stepId === 'string' && obj.stepId.trim() !== '' ? obj.stepId.trim() : undefined
+    const goal = typeof obj.goal === 'string' && obj.goal.trim() !== '' ? obj.goal.trim() : undefined
+    const skills = Array.isArray(obj.skills)
+      ? obj.skills.filter((s): s is string => typeof s === 'string' && s.trim() !== '').map(s => s.trim())
+      : undefined
+    let agent: FlowAgentBinding | undefined
+    if (typeof obj.agent === 'object' && obj.agent !== null) {
+      const a = obj.agent as Record<string, unknown>
+      if (typeof a.kind === 'string' && (AGENT_KINDS as readonly string[]).includes(a.kind)) {
+        agent = {
+          kind: a.kind as AgentKind,
+          ...(typeof a.provider === 'string' && a.provider.trim() !== '' ? { provider: a.provider.trim() } : {}),
+          ...(typeof a.model === 'string' && a.model.trim() !== '' ? { model: a.model.trim() } : {}),
+        }
+      }
+    }
+    nodes.push({
+      ...(id === undefined ? {} : { id }),
+      title,
+      ...(stepId === undefined ? {} : { stepId }),
+      ...(skills === undefined ? {} : { skills }),
+      ...(goal === undefined ? {} : { goal }),
+      ...(typeof obj.readOnly === 'boolean' ? { readOnly: obj.readOnly } : {}),
+      ...(typeof obj.optional === 'boolean' ? { optional: obj.optional } : {}),
+      ...(typeof obj.humanVerify === 'boolean' ? { humanVerify: obj.humanVerify } : {}),
+      ...(agent === undefined ? {} : { agent }),
+    })
+  }
+  return nodes.length > 0 ? nodes : undefined
+}
+
+const PLANNED_NODE_SCHEMA = {
+  type: 'object' as const,
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string' as const, description: 'Optional stable node id (e.g. n1); auto-numbered if omitted.' },
+    title: { type: 'string' as const, required: true as const, description: 'Short node title.' },
+    stepId: { type: 'string' as const, description: 'Optional template stepId from reference flow.' },
+    skills: { type: 'array' as const, items: { type: 'string' as const }, description: 'Mounted skill names.' },
+    goal: { type: 'string' as const, description: 'Concise node goal / criteria.' },
+    readOnly: { type: 'boolean' as const, description: 'Prompt-level constraint asking not to edit tracked repo files.' },
+    optional: { type: 'boolean' as const, description: 'Ask human before running.' },
+    humanVerify: { type: 'boolean' as const, description: 'Ask human to accept after running.' },
+    agent: {
+      type: 'object' as const,
+      additionalProperties: false,
+      description: 'Optional executor backend override.',
+      properties: {
+        kind: { type: 'string' as const, enum: [...AGENT_KINDS], description: 'Execution backend kind.' },
+        provider: { type: 'string' as const, description: 'Optional model provider.' },
+        model: { type: 'string' as const, description: 'Optional model id.' },
+      },
+    },
+  },
 }
 
 function normalizeWorktreePlan(raw: unknown): TicketWorktreePlan | undefined {
@@ -230,6 +313,31 @@ export class DshManagerSteward extends TypertRemoteService {
   private governor!: SessionGovernor
   /** Dispatch ids already folded into a job node; report and tick can race. */
   private settledDispatches = new Set<string>()
+  /** Per-ticket FIFO mutex serializing job plan mutations and dispatches across parallel tool calls. */
+  private jobLocks = new Map<string, Promise<void>>()
+  /** Per-ticket FIFO mutex serializing Steward advance turns so concurrent events run sequentially. */
+  private advanceLocks = new Map<string, Promise<void>>()
+
+  private withKeyedLock<T>(locks: Map<string, Promise<void>>, key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = locks.get(key) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.then(() => undefined, () => undefined)
+    locks.set(key, tail)
+    void tail.finally(() => {
+      if (locks.get(key) === tail) locks.delete(key)
+    })
+    return run
+  }
+
+  /** Serialize async job plan mutations per ticket (acquires FIFO slot synchronously before any await). */
+  private withJobLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
+    return this.withKeyedLock(this.jobLocks, ticketId, fn)
+  }
+
+  /** Serialize `driveStewardAdvance` turns per ticket without blocking inner tool-level `withJobLock`. */
+  private withAdvanceLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
+    return this.withKeyedLock(this.advanceLocks, ticketId, fn)
+  }
 
   constructor(ctx: Context, config: StewardConfig) {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
@@ -518,6 +626,8 @@ export class DshManagerSteward extends TypertRemoteService {
       await this.migrateLegacyTicketsToJobs()
       if (this.disposed || this.paused !== undefined) return
     }
+    await this.settleEndedJobDispatches()
+    if (this.disposed || this.paused !== undefined) return
     await this.runPending()
     if (this.disposed || this.paused !== undefined) return
     await this.runEndSuggestions()
@@ -829,30 +939,107 @@ export class DshManagerSteward extends TypertRemoteService {
     if (confirmedTicket !== undefined) await this.routeAndDispatch(confirmedTicket)
   }
 
-  /** Route and dispatch a directly handed-off ticket, returning whether a pipeline flow was attached. */
+  /** Resolve the ticket's scratch directory (if configured or derivable). */
+  private scratchDirOf(ticket: TicketRecord): string | undefined {
+    const basePath = this.fallbackJobRootOf(ticket)
+    const hasHint = (ticket.scratchDir !== undefined && ticket.scratchDir.trim() !== '')
+      || ticket.projectId !== undefined
+    if (!hasHint && ticket.mandate?.scope === undefined && ticket.acceptanceCriteria === undefined) {
+      return undefined
+    }
+    return resolveTaskScratchDir({
+      ...(ticket.scratchDir === undefined ? {} : { scratchDir: ticket.scratchDir }),
+      ...(ticket.mandate?.scope === undefined ? {} : { scope: ticket.mandate.scope }),
+      ...(ticket.acceptanceCriteria === undefined ? {} : { acceptanceCriteria: ticket.acceptanceCriteria }),
+      rootTicketId: ticket.id,
+      basePath,
+    })
+  }
+
+  /** Resolve fallback directory root for storing `.dsh-manager/jobs/<ticketId>.md`. */
+  private fallbackJobRootOf(ticket: TicketRecord | undefined): string {
+    if (ticket?.projectId !== undefined) {
+      const registry = (this.ctx as unknown as {
+        get?: (name: string) => { get?: (id: WorkspaceId) => { readonly path?: string } | undefined } | undefined
+      }).get?.('workspaceRegistry')
+      const wsPath = registry?.get?.(ticket.projectId as WorkspaceId)?.path
+      if (wsPath !== undefined && wsPath !== '') return wsPath
+    }
+    return this.ctx.dshManagerBoard.flowsRoot()
+  }
+
+  /** Persist `job` to `jobStore` and atomically rewrite its canonical `plan.md`. */
+  private async saveJob(job: JobRecord, ticket?: TicketRecord): Promise<JobRecord> {
+    const resolvedTicket = ticket ?? this.ctx.dshManagerBoard.ticketRecord(job.ticketId)
+    return await saveJobAndSyncPlan(this.ctx.dshManagerBoard.jobStore(), job, {
+      ...(resolvedTicket === undefined ? {} : { ticket: resolvedTicket }),
+      fallbackRoot: this.fallbackJobRootOf(resolvedTicket),
+      onWarn: message => this.ctx.logger?.warn('dsh-manager: %s', message),
+    })
+  }
+
+  /** Build prompt hint lines describing the ticket's scratch directory & existing files. */
+  private scratchContextLines(ticket: TicketRecord): { readonly scratchDir?: string; readonly lines: readonly string[] } {
+    const scratchDir = this.scratchDirOf(ticket)
+    if (scratchDir === undefined) return { lines: [] }
+    if (!existsSync(scratchDir)) {
+      return { scratchDir, lines: [`Scratch directory: ${scratchDir} (does not exist yet).`] }
+    }
+    try {
+      const entries = readdirSync(scratchDir).slice(0, 30)
+      return {
+        scratchDir,
+        lines: [
+          entries.length > 0
+            ? `Scratch directory: ${scratchDir} (existing files: ${entries.join(', ')})`
+            : `Scratch directory: ${scratchDir} (empty)`,
+        ],
+      }
+    } catch {
+      return { scratchDir, lines: [`Scratch directory: ${scratchDir}`] }
+    }
+  }
+
+  /** Route and dispatch a directly handed-off ticket, returning whether a flow or job plan was attached. */
   async routeDirectTicket(ticketId: string): Promise<boolean> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return false
     this.note('eval-decision', `direct · ${ticket.title}`)
     await this.routeAndDispatch(ticketId)
-    return this.ctx.dshManagerBoard.ticketRecord(ticketId)?.flow !== undefined
+    const updated = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    return updated?.flow !== undefined || this.ctx.dshManagerBoard.jobStore().getJob(ticketId) !== undefined
   }
 
   /**
-   * Route one accepted ticket onto a matching Flow IR chain, or immediately
-   * fall back to generic single-step execution when no flow matches or none are enabled.
+   * Route one accepted ticket onto a matching Flow IR template or Steward-authored
+   * job plan, or fall back to single-step execution when no flows are enabled.
    */
   private async routeAndDispatch(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined || ticket.flow !== undefined) return
+    if (this.ctx.dshManagerBoard.jobStore().getJob(ticketId) !== undefined) return
     const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
     if (flows.length === 0) {
       this.note('eval-decision', `single-step fallback · ${ticketId}`)
       await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId })
       return
     }
-    const { pick, promptId } = await this.driveRouteTurn(ticket, flows)
-    await this.applyRoutePick(ticketId, flows, pick, promptId)
+    const outcome = await this.driveRouteTurn(ticket, flows)
+    if (outcome.plannedDirectly) {
+      const currentTicket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+      const waitingOn = currentTicket === undefined
+        ? []
+        : unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), currentTicket)
+      if (waitingOn.length > 0) {
+        this.note('eval-decision', `waiting (${waitingOn.length} dep) · custom plan · ${ticketId}`, outcome.promptId)
+        return
+      }
+      if (!outcome.acted) {
+        await this.withJobLock(ticketId, async () => await this.dispatchJobNode(ticketId))
+      }
+      return
+    }
+    await this.applyRoutePick(ticketId, flows, outcome.pick, outcome.promptId)
   }
 
   /** Apply a routing decision (inline from batch triage or dedicated route turn). */
@@ -865,8 +1052,7 @@ export class DshManagerSteward extends TypertRemoteService {
     if (pick?.worktree !== undefined) {
       await this.ctx.dshManagerBoard.updateWorktreePlan(ticketId, pick.worktree)
     }
-    if (pick === undefined || pick.none === true || pick.flowId === undefined) {
-      // Single-step generic fallback when no configured flow matches.
+    if (pick === undefined || pick.none === true || (pick.flowId === undefined && pick.nodes === undefined)) {
       const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
       const waitingOn = ticket === undefined
         ? []
@@ -879,26 +1065,31 @@ export class DshManagerSteward extends TypertRemoteService {
       await this.planAndStart(ticketId)
       return
     }
-    const flow = flows.find(entry => entry.id === pick.flowId)
-    if (flow === undefined) {
+    const flow = pick.flowId === undefined ? undefined : flows.find(entry => entry.id === pick.flowId)
+    if (pick.flowId !== undefined && flow === undefined && pick.nodes === undefined) {
       this.note('eval-failed', `flow ${pick.flowId} vanished · ${ticketId}`, routePromptId)
       return
     }
-    if (flow.steps.length === 0) {
+    if (flow !== undefined && flow.steps.length === 0 && pick.nodes === undefined) {
       this.note('eval-failed', `flow ${flow.name} is empty · ${ticketId}`, routePromptId)
       return
     }
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return
-    if (flow.workspaceMode === 'in-place') {
+    if (flow?.workspaceMode === 'in-place' && pick.worktree === undefined) {
       await this.ctx.dshManagerBoard.updateWorktreePlan(ticketId, { mode: 'in-place' })
     }
-    await this.ctx.dshManagerBoard.annotateFlow(ticketId, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 0,
-      stageCount: flow.steps.length,
-    })
+    if (flow !== undefined) {
+      const expectedCount = pick.nodes !== undefined
+        ? pick.nodes.length
+        : flow.steps.filter(s => !s.preflight && !s.skills.includes('align') && !/^(align|对齐|需求对齐)$/i.test(s.id) && !(pick.skipStepIds ?? []).includes(s.id)).length
+      await this.ctx.dshManagerBoard.annotateFlow(ticketId, {
+        pipelineId: flow.id,
+        pipelineName: flow.name,
+        stageIndex: 0,
+        stageCount: Math.max(1, expectedCount),
+      })
+    }
     if (pick.dependsOn !== undefined && pick.dependsOn.length > 0) {
       const existingIds = new Set(this.ctx.dshManagerBoard.ticketRecords().map(record => record.id))
       const validAdditions = pick.dependsOn.filter(id => id !== ticketId && existingIds.has(id))
@@ -916,45 +1107,114 @@ export class DshManagerSteward extends TypertRemoteService {
       ? []
       : unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), annotatedTicket)
     if (waitingOn.length > 0) {
-      this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${flow.name} · ${ticketId}`, routePromptId)
+      this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${flow?.name ?? 'plan'} · ${ticketId}`, routePromptId)
       return
     }
-    this.note('eval-decision', `route → ${flow.name} · ${flow.steps.length} steps · ${ticketId}`, routePromptId)
-    await this.planAndStart(ticketId, flow)
+    this.note('eval-decision', `route → ${flow?.name ?? 'custom'} · ${ticketId}`, routePromptId)
+    await this.planAndStart(ticketId, flow, {
+      ...(pick.skipStepIds === undefined ? {} : { skipStepIds: pick.skipStepIds }),
+      ...(pick.nodes === undefined ? {} : { nodes: pick.nodes }),
+      ...(pick.rationale === undefined ? {} : { note: pick.rationale }),
+    })
+  }
+
+  /** Materialize a `PlannedNodeInput[]` list into `JobNodeRecord` blueprints. */
+  private toJobNodeBlueprints(
+    nodes: readonly PlannedNodeInput[],
+    flow?: FlowDef,
+  ): Omit<JobNodeRecord, 'status' | 'dispatchIds' | 'attempts'>[] {
+    const usedIds = new Set<string>()
+    return nodes.map((node, index) => {
+      let id = node.id?.trim() || `n${index + 1}`
+      while (usedIds.has(id)) id = `${id}_${index + 1}`
+      usedIds.add(id)
+      const flowStep = node.stepId !== undefined && node.stepId !== ''
+        ? flow?.steps.find(step => step.id === node.stepId)
+        : undefined
+      const skills = node.skills !== undefined ? [...node.skills] : [...(flowStep?.skills ?? [])]
+      const goal = node.goal ?? flowStep?.goal
+      const readOnly = node.readOnly ?? flowStep?.readOnly
+      const agent = node.agent ?? flowStep?.agent
+      return {
+        id,
+        title: node.title,
+        stepId: node.stepId ?? '',
+        skills,
+        ...(goal === undefined ? {} : { goal }),
+        ...(readOnly === undefined ? {} : { readOnly }),
+        ...(agent === undefined ? {} : { agent }),
+        optional: node.optional ?? (flowStep?.optional === true),
+        humanVerify: node.humanVerify ?? (flowStep?.humanVerify === true || node.optional === true || flowStep?.optional === true),
+      }
+    })
   }
 
   /**
-   * Plan the ticket onto a template and start the first runnable node. The
-   * plan is the steward's durable state; the flow is never walked on its own
-   * after this point.
+   * Plan the ticket onto a template or custom node list, sync `plan.md`, and
+   * start the first runnable node.
    */
-  private async planAndStart(ticketId: string, flow?: FlowDef): Promise<void> {
+  private async planAndStart(
+    ticketId: string,
+    flow?: FlowDef,
+    options?: {
+      readonly skipStepIds?: readonly string[]
+      readonly nodes?: readonly PlannedNodeInput[]
+      readonly note?: string
+    },
+  ): Promise<void> {
     const store = this.ctx.dshManagerBoard.jobStore()
     if (store.getJob(ticketId) !== undefined) return
-    const plan = planForTicket({ ticketId, ...(flow === undefined ? {} : { flow }), now: Date.now() })
-    await store.putJob(plan.job)
-    this.note('eval-decision', `plan ${plan.job.plan.length} node(s)${flow === undefined ? '' : ` · ${flow.name}`} · ${ticketId}`)
+    const now = Date.now()
+    let job: JobRecord
+    if (options?.nodes !== undefined && options.nodes.length > 0) {
+      job = createJob({
+        ticketId,
+        ...(flow === undefined ? {} : { pipelineId: flow.id, pipelineName: flow.name }),
+        nodes: this.toJobNodeBlueprints(options.nodes, flow),
+        now,
+      })
+      if (options.note !== undefined && options.note.trim() !== '') {
+        job = appendContext(job, 'decision', options.note.trim(), now)
+      }
+    } else {
+      const plan = planForTicket({
+        ticketId,
+        ...(flow === undefined ? {} : { flow }),
+        ...(options?.skipStepIds === undefined ? {} : { skipStepIds: options.skipStepIds }),
+        now,
+      })
+      job = plan.job
+    }
+    job = await this.saveJob(job)
+    this.note('eval-decision', `plan ${job.plan.length} node(s)${flow === undefined ? '' : ` · ${flow.name}`} · ${ticketId}`)
     await this.dispatchJobNode(ticketId)
   }
 
   /**
-   * Dispatch the next planned node, ask before an optional node, or ask the
-   * human to close a finished job. Running nodes are never duplicated.
+   * Dispatch the next planned node (or `targetNodeId`), ask before an optional
+   * node, or ask the human to close a finished job. Running nodes are never duplicated.
    */
-  private async dispatchJobNode(ticketId: string): Promise<void> {
+  private async dispatchJobNode(ticketId: string, targetNodeId?: string): Promise<boolean> {
     const store = this.ctx.dshManagerBoard.jobStore()
     let job = store.getJob(ticketId)
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-    if (job === undefined || ticket === undefined || ticket.state === 'ended') return
-    if (job.plan.some(node => node.status === 'running')) return
-    const node = activeNode(job)
+    if (job === undefined || ticket === undefined || ticket.state === 'ended') return false
+    if (job.plan.some(node => node.status === 'running')) return false
+    if (targetNodeId !== undefined) {
+      const explicit = job.plan.find(entry => entry.id === targetNodeId && entry.status === 'planned')
+      if (explicit === undefined) return false
+    }
+    const node = targetNodeId !== undefined
+      ? job.plan.find(entry => entry.id === targetNodeId && entry.status === 'planned')
+      : activeNode(job)
     if (node === undefined) {
+      if (!planComplete(job)) return false
       await this.requestJobClose(ticketId, job)
-      return
+      return true
     }
     if (node.optional) {
       const ref = `job-optional:${node.id}`
-      if (this.hasPendingRef(ticketId, ref)) return
+      if (this.hasPendingRef(ticketId, ref)) return true
       const attention = await askAttention(this.attentionStore(), {
         ticketId,
         dispatchId: 'steward',
@@ -965,7 +1225,7 @@ export class DshManagerSteward extends TypertRemoteService {
       }, Date.now())
       await this.publish(attention)
       this.note('eval-decision', `optional node ${node.id} awaiting human · ${ticketId}`)
-      return
+      return true
     }
     let dispatch
     try {
@@ -973,94 +1233,196 @@ export class DshManagerSteward extends TypertRemoteService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       job = failNode(job, node.id, message, Date.now())
-      await store.putJob(job)
+      job = appendContext(job, 'outcome', `node ${node.id} failed to dispatch: ${message}`, Date.now())
+      await this.saveJob(job, ticket)
       await this.askJobFailed(ticketId, node.id, message)
-      return
+      return true
     }
     job = startNode(job, node.id, dispatch.id, Date.now())
     job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" dispatched (${dispatch.id})`, Date.now())
-    await store.putJob(job)
+    await this.saveJob(job, ticket)
     this.note('eval-start', `node ${node.id} "${node.title}" · ${ticketId}`)
+    return true
   }
 
   /**
-   * Called by the executor whenever one dispatch settles. The steward only
-   * reads the process outcome (`ready` or not); it never inspects quality.
+   * Called by the executor whenever one dispatch settles. Updates the active
+   * node + `plan.md`, then wakes the Steward Agent to drive the next transition.
    */
   async onDispatchSettled(ticketId: string, dispatchId: string): Promise<void> {
     if (this.settledDispatches.has(dispatchId)) return
-    const store = this.ctx.dshManagerBoard.jobStore()
-    let job = store.getJob(ticketId)
-    if (job === undefined) return
-    let node = job.plan.find(entry => entry.dispatchIds.includes(dispatchId))
-    if (node === undefined) {
-      // A resumed dispatch continues the one running node without re-planning.
-      node = job.plan.find(entry => entry.status === 'running')
-      if (node === undefined) return
-      job = updateNode(job, node.id, { dispatchIds: [...node.dispatchIds, dispatchId] }, Date.now())
-    }
-    if (node.status !== 'running') return
-    const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
-    const dispatch = dispatchStore.getDispatch(dispatchId)
-    if (dispatch === undefined || dispatch.state !== 'ended') return
-    // Claim the dispatch before any await so a concurrent report/tick cannot
-    // advance the plan twice.
-    this.settledDispatches.add(dispatchId)
-    if (dispatch.outcome === 'interrupted') {
-      // A resumed dispatch continues this node; the interrupted one must not
-      // trigger the one automatic retry as well.
-      const superseding = dispatchStore.listDispatches().some(entry =>
-        entry.ticketId === ticketId
-        && entry.id !== dispatchId
-        && (entry.state === 'running' || entry.state === 'queued')
-        && entry.createdAt >= dispatch.createdAt)
-      if (superseding) return
-    }
-    const now = Date.now()
-    const summary = [...dispatch.reports].reverse().find(report =>
-      report.kind === 'ready' || report.kind === 'failed' || report.kind === 'blocked' || report.kind === 'not-needed')?.message
-    if (dispatch.outcome === 'ready' || dispatch.outcome === 'not-needed') {
-      job = completeNode(job, node.id, summary, now)
-      job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" done`, now)
-      await store.putJob(job)
-      if (node.humanVerify) {
-        await this.askJobVerify(ticketId, node)
-        return
+    const followUp = await this.withJobLock(ticketId, async () => {
+      if (this.settledDispatches.has(dispatchId)) return undefined
+      const store = this.ctx.dshManagerBoard.jobStore()
+      let job = store.getJob(ticketId)
+      if (job === undefined) return undefined
+      let node = job.plan.find(entry => entry.dispatchIds.includes(dispatchId))
+      if (node === undefined) {
+        node = job.plan.find(entry => entry.status === 'running')
+        if (node === undefined) return undefined
+        job = updateNode(job, node.id, { dispatchIds: [...node.dispatchIds, dispatchId] }, Date.now())
       }
-      await this.advanceJob(ticketId)
+      if (node.status !== 'running') return undefined
+      const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
+      const dispatch = dispatchStore.getDispatch(dispatchId)
+      if (dispatch === undefined || dispatch.state !== 'ended') return undefined
+      this.settledDispatches.add(dispatchId)
+      if (dispatch.outcome === 'interrupted') {
+        const superseding = dispatchStore.listDispatches().some(entry =>
+          entry.ticketId === ticketId
+          && entry.id !== dispatchId
+          && (entry.state === 'running' || entry.state === 'queued')
+          && entry.createdAt >= dispatch.createdAt)
+        if (superseding) return undefined
+      }
+      const now = Date.now()
+      const summary = [...dispatch.reports].reverse().find(report =>
+        report.kind === 'ready' || report.kind === 'failed' || report.kind === 'blocked' || report.kind === 'not-needed')?.message
+      const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+      if (dispatch.outcome === 'ready' || dispatch.outcome === 'not-needed') {
+        job = completeNode(job, node.id, summary, now)
+        job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" ${dispatch.outcome}${summary === undefined ? '' : `: ${summary}`}`, now)
+        job = await this.saveJob(job, ticket)
+        if (node.humanVerify) {
+          return { kind: 'verify' as const, node }
+        }
+        return {
+          kind: 'advance' as const,
+          event: {
+            entityKey: `dispatch:${dispatchId}`,
+            summary: `Node ${node.id} ("${node.title}") completed with outcome=${dispatch.outcome}.${summary === undefined ? '' : `\nReport summary: ${summary}`}`,
+          },
+        }
+      }
+      job = failNode(job, node.id, summary, now)
+      job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" ended with ${dispatch.outcome ?? 'failed'} (attempts=${node.attempts})${summary === undefined ? '' : `: ${summary}`}`, now)
+      job = await this.saveJob(job, ticket)
+      const hasEscalationForDispatch = this.attentionStore().listAttentions()
+        .some(att => att.ticketId === ticketId && att.dispatchId === dispatchId && att.status === 'pending')
+      if (hasEscalationForDispatch) return undefined
+      return {
+        kind: 'advance' as const,
+        event: {
+          entityKey: `dispatch:${dispatchId}`,
+          summary: `Node ${node.id} ("${node.title}") ended with outcome=${dispatch.outcome ?? 'failed'} (attempts=${node.attempts}).${summary === undefined ? '' : `\nFailure/blocker summary: ${summary}`}`,
+        },
+      }
+    })
+    if (followUp === undefined) return
+    if (followUp.kind === 'verify') {
+      await this.askJobVerify(ticketId, followUp.node)
       return
     }
-    // failed / blocked / interrupted: one automatic retry, then a human.
-    if (node.attempts < 2) {
-      job = updateNode(job, node.id, { status: 'planned', summary, endedAt: undefined }, now)
-      job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" failed (${dispatch.outcome ?? 'unknown'}); retrying once`, now)
-      await store.putJob(job)
-      this.note('eval-failed', `node ${node.id} retry · ${ticketId}`)
-      await this.dispatchJobNode(ticketId)
-      return
-    }
-    job = failNode(job, node.id, summary, now)
-    job = appendContext(job, 'outcome', `node ${node.id} "${node.title}" failed twice`, now)
-    await store.putJob(job)
-    await this.askJobFailed(ticketId, node.id, summary ?? dispatch.outcome ?? 'failed')
+    await this.driveStewardAdvance(ticketId, followUp.event)
   }
 
-  /** Move to the next runnable node, or ask the human to close the job. */
-  private async advanceJob(ticketId: string): Promise<void> {
-    const job = this.ctx.dshManagerBoard.jobStore().getJob(ticketId)
-    if (job === undefined) return
-    const failed = job.plan.find(node => node.status === 'failed')
-    if (failed !== undefined) {
-      if (!this.hasPendingRef(ticketId, `job-failed:${failed.id}`)) {
-        await this.askJobFailed(ticketId, failed.id, failed.summary ?? 'failed')
+  /**
+   * Wake the Steward Agent with the ticket's `plan.md` state machine and latest
+   * event so it updates the plan and triggers the next action (`dispatch_node`,
+   * `ask_human`, or `finish_ticket`).
+   */
+  private async driveStewardAdvance(
+    ticketId: string,
+    event: { readonly entityKey: string; readonly summary: string },
+  ): Promise<void> {
+    await this.withAdvanceLock(ticketId, async () => {
+      if (this.disposed || this.paused !== undefined) return
+      const prepared = await this.withJobLock(ticketId, async () => {
+        const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+        let job = this.ctx.dshManagerBoard.jobStore().getJob(ticketId)
+        if (ticket === undefined || job === undefined || ticket.state === 'ended') return undefined
+        if (job.plan.some(node => node.status === 'running')) return undefined
+        job = await this.saveJob(job, ticket)
+        return { ticket, job }
+      })
+      if (prepared === undefined) return
+      const { ticket, job } = prepared
+      const planMarkdown = (await readJobPlanMarkdown(job.planPath)) ?? renderJobPlanMarkdown(job, ticket)
+      const promptBody = buildStewardPlanAdvancePrompt({
+        ticket,
+        eventSummary: event.summary,
+        planMarkdown,
+      })
+      const { text: promptText, promptId } = this.recordStewardPrompt('steward.plan', promptBody)
+      const scratchDir = this.scratchDirOf(ticket)
+      let acted = false
+      const markActed = (): void => { acted = true }
+
+      try {
+        await this.runStewardTurn(
+          'steward.plan',
+          `${ticketId}:${event.entityKey}`,
+          agentCtx => {
+            agentCtx.tools.register(this.listScratchFilesTool(scratchDir))
+            agentCtx.tools.register(this.readScratchFileTool(scratchDir))
+            agentCtx.tools.register(this.updateJobNodeTool(ticketId))
+            agentCtx.tools.register(this.dispatchNodeTool(ticketId, markActed))
+            agentCtx.tools.register(this.askHumanTool(ticketId, markActed))
+            agentCtx.tools.register(this.finishTicketTool(ticketId, markActed))
+          },
+          promptText,
+          () => acted,
+        )
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        this.note('eval-failed', `steward.plan failed · ${ticketId}: ${msg.slice(0, 120)}`, promptId)
+        await this.withJobLock(ticketId, async () => {
+          const latest = this.ctx.dshManagerBoard.jobStore().getJob(ticketId)
+          const currentTicket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+          if (latest !== undefined) {
+            await this.saveJob(appendContext(latest, 'note', `steward advance error: ${msg}`, Date.now()), currentTicket)
+          }
+        })
+        if (!this.hasPendingRef(ticketId, 'job-steward-stalled')) {
+          const attention = await askAttention(this.attentionStore(), {
+            ticketId,
+            dispatchId: 'steward',
+            kind: 'question',
+            question: `Steward could not advance plan for ticket ${ticketId}; please review or instruct next step`,
+            details: `${event.summary}\n\nError: ${msg}`,
+            ref: 'job-steward-stalled',
+          }, Date.now())
+          await this.publish(attention)
+        }
+        return
       }
-      return
-    }
-    if (activeNode(job) !== undefined) {
-      await this.dispatchJobNode(ticketId)
-      return
-    }
-    if (planComplete(job)) await this.requestJobClose(ticketId, job)
+
+      if (!acted) {
+        this.note('eval-failed', `steward.plan produced no action · ${ticketId}`, promptId)
+        if (!this.hasPendingRef(ticketId, 'job-steward-stalled')) {
+          const attention = await askAttention(this.attentionStore(), {
+            ticketId,
+            dispatchId: 'steward',
+            kind: 'question',
+            question: `Steward made no transition after "${event.entityKey}" on ticket ${ticketId}; please instruct next step`,
+            details: event.summary,
+            ref: 'job-steward-stalled',
+          }, Date.now())
+          await this.publish(attention)
+        }
+      }
+    })
+  }
+
+  /**
+   * Act on an answer to a Steward-owned question when a job plan exists
+   * (without requiring a `job-*` ref).
+   */
+  async handleStewardQuestionAnswer(attention: AttentionRecord): Promise<boolean> {
+    const answer = attention.answer ?? ''
+    const hasJob = await this.withJobLock(attention.ticketId, async () => {
+      const job = this.ctx.dshManagerBoard.jobStore().getJob(attention.ticketId)
+      if (job === undefined) return false
+      const updated = appendContext(job, 'human', `answered "${attention.question}": ${answer}`, Date.now())
+      await this.saveJob(updated)
+      return true
+    })
+    if (!hasJob) return false
+    await this.driveStewardAdvance(attention.ticketId, {
+      entityKey: `attention:${attention.id}`,
+      summary: `Human answered Steward question ("${attention.question}"): ${answer}`,
+    })
+    return true
   }
 
   /**
@@ -1070,63 +1432,98 @@ export class DshManagerSteward extends TypertRemoteService {
   async handleJobAttention(attention: AttentionRecord): Promise<boolean> {
     const ref = attention.ref
     if (ref === undefined || !ref.startsWith('job-')) return false
-    const store = this.ctx.dshManagerBoard.jobStore()
-    let job = store.getJob(attention.ticketId)
-    if (job === undefined) return false
-    const [kind, nodeId] = ref.split(':')
-    const now = Date.now()
-    const answer = attention.answer ?? ''
-    const confirmed = classifyConfirmationAnswer(answer) === 'confirm'
-    const opinion = answer.replace(/^(?:rejected|approved):\s*/i, '').trim()
-    if (kind === 'job-optional' && nodeId !== undefined) {
-      if (confirmed) {
-        this.note('eval-decision', `optional node ${nodeId} accepted · ${attention.ticketId}`)
-        job = updateNode(job, nodeId, { optional: false }, now)
-        await store.putJob(job)
-        await this.dispatchJobNode(attention.ticketId)
-      } else {
-        job = appendContext(job, 'human', `optional node ${nodeId} skipped${opinion === '' ? '' : `: ${opinion}`}`, now)
-        job = skipNode(job, nodeId, opinion === '' ? 'human-declined' : `human-declined: ${opinion}`, now)
-        await store.putJob(job)
-        await this.advanceJob(attention.ticketId)
-      }
-      return true
-    }
-    if (kind === 'job-verify' && nodeId !== undefined) {
-      if (confirmed) {
-        this.note('eval-decision', `node ${nodeId} accepted by human · ${attention.ticketId}`)
-        await this.advanceJob(attention.ticketId)
-      } else {
-        job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? 'human rejected the result' : opinion }, now)
-        job = appendContext(job, 'human', `node ${nodeId} rejected${opinion === '' ? '' : `: ${opinion}`}`, now)
-        await store.putJob(job)
-        await this.dispatchJobNode(attention.ticketId)
-      }
-      return true
-    }
-    if (kind === 'job-failed' && nodeId !== undefined) {
-      if (confirmed || opinion !== '') {
-        job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? undefined : opinion }, now)
-        job = appendContext(job, 'human', `node ${nodeId} re-run by human${opinion === '' ? '' : `: ${opinion}`}`, now)
-        await store.putJob(job)
-        await this.dispatchJobNode(attention.ticketId)
-      } else {
-        job = appendContext(job, 'human', `node ${nodeId} left failed`, now)
-        await store.putJob(job)
-      }
-      return true
-    }
-    if (kind === 'job-close') {
-      if (confirmed) {
-        await this.ctx.dshManagerBoard.finishTicket(attention.ticketId, now, { reason: 'job complete; closed by human' })
-        this.note('eval-decision', `job closed by human · ${attention.ticketId}`)
-      } else {
+    const outcome = await this.withJobLock(attention.ticketId, async () => {
+      const store = this.ctx.dshManagerBoard.jobStore()
+      let job = store.getJob(attention.ticketId)
+      if (job === undefined) return undefined
+      const [kind, nodeId] = ref.split(':')
+      const now = Date.now()
+      const answer = attention.answer ?? ''
+      const confirmed = classifyConfirmationAnswer(answer) === 'confirm'
+      const opinion = answer.replace(/^(?:rejected|approved):\s*/i, '').trim()
+
+      if (kind === 'job-close') {
+        if (confirmed) {
+          const ended = await this.ctx.dshManagerBoard.finishTicket(attention.ticketId, now, { reason: 'job complete; closed by human' })
+          job = appendContext(job, 'human', 'close confirmed by human', now)
+          await this.saveJob(job, ended)
+          this.note('eval-decision', `job closed by human · ${attention.ticketId}`)
+          return { advance: false as const }
+        }
         job = appendContext(job, 'human', opinion === '' ? 'close declined' : `close declined: ${opinion}`, now)
-        await store.putJob(job)
+        await this.saveJob(job)
+        return {
+          advance: true as const,
+          summary: `Human declined closing ticket ${attention.ticketId}${opinion === '' ? '' : `: ${opinion}`}`,
+        }
       }
-      return true
+
+      if (kind === 'job-optional' && nodeId !== undefined) {
+        if (confirmed) {
+          this.note('eval-decision', `optional node ${nodeId} accepted · ${attention.ticketId}`)
+          job = updateNode(job, nodeId, { optional: false }, now)
+          job = appendContext(job, 'human', `optional node ${nodeId} accepted`, now)
+        } else {
+          job = appendContext(job, 'human', `optional node ${nodeId} skipped${opinion === '' ? '' : `: ${opinion}`}`, now)
+          job = skipNode(job, nodeId, opinion === '' ? 'human-declined' : `human-declined: ${opinion}`, now)
+        }
+        await this.saveJob(job)
+        return {
+          advance: true as const,
+          summary: confirmed
+            ? `Human approved running optional node ${nodeId}.`
+            : `Human declined optional node ${nodeId} (marked skipped${opinion === '' ? '' : `: ${opinion}`}).`,
+        }
+      }
+
+      if (kind === 'job-verify' && nodeId !== undefined) {
+        if (confirmed) {
+          this.note('eval-decision', `node ${nodeId} accepted by human · ${attention.ticketId}`)
+          job = appendContext(job, 'human', `node ${nodeId} verified by human`, now)
+        } else {
+          job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? 'human rejected the result' : opinion }, now)
+          job = appendContext(job, 'human', `node ${nodeId} rejected${opinion === '' ? '' : `: ${opinion}`}`, now)
+        }
+        await this.saveJob(job)
+        return {
+          advance: true as const,
+          summary: confirmed
+            ? `Human accepted verification of node ${nodeId}.`
+            : `Human rejected verification of node ${nodeId}${opinion === '' ? '' : ` with feedback: ${opinion}`}; node reset to planned.`,
+        }
+      }
+
+      if (kind === 'job-failed' && nodeId !== undefined) {
+        if (confirmed || opinion !== '') {
+          job = updateNode(job, nodeId, { status: 'planned', endedAt: undefined, summary: opinion === '' ? undefined : opinion }, now)
+          job = appendContext(job, 'human', `node ${nodeId} re-run requested by human${opinion === '' ? '' : `: ${opinion}`}`, now)
+        } else {
+          job = appendContext(job, 'human', `node ${nodeId} left failed`, now)
+        }
+        await this.saveJob(job)
+        return {
+          advance: true as const,
+          summary: confirmed || opinion !== ''
+            ? `Human answered failed node ${nodeId}${opinion === '' ? ' (confirmed re-run)' : `: ${opinion}`}; node reset to planned.`
+            : `Human declined re-running failed node ${nodeId}.`,
+        }
+      }
+
+      job = appendContext(job, 'human', `answered (${ref}): ${answer}`, now)
+      await this.saveJob(job)
+      return {
+        advance: true as const,
+        summary: `Human answered ${ref}: ${answer}`,
+      }
+    })
+    if (outcome === undefined) return false
+    if (outcome.advance) {
+      await this.driveStewardAdvance(attention.ticketId, {
+        entityKey: `attention:${attention.id}`,
+        summary: outcome.summary,
+      })
     }
-    return false
+    return true
   }
 
   /** Ask a human to accept one node's result (human-verify gate). */
@@ -1144,12 +1541,12 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.publish(attention)
   }
 
-  /** Ask a human what to do after one node failed twice. */
+  /** Ask a human what to do after one node failed. */
   private async askJobFailed(ticketId: string, nodeId: string, detail: string): Promise<void> {
     const attention = await askAttention(this.attentionStore(), {
       ticketId,
       dispatchId: 'steward',
-      question: `node ${nodeId} of ticket ${ticketId} failed twice; confirm to run it again, or reply with a reason to adjust it`,
+      question: `node ${nodeId} of ticket ${ticketId} failed; confirm to run it again, or reply with a reason to adjust it`,
       details: detail,
       ref: `job-failed:${nodeId}`,
     }, Date.now())
@@ -1232,21 +1629,31 @@ export class DshManagerSteward extends TypertRemoteService {
     return lines.length === 1 ? [] : lines
   }
 
-  /** Send one routing turn in an isolated session and wait for the recorded pick. */
+  /** Send one initial planning/routing turn in an isolated session. */
   private async driveRouteTurn(
     ticket: TicketRecord,
     flows: readonly FlowDef[],
-  ): Promise<{ readonly pick: StewardRoutePick | undefined; readonly promptId: string }> {
+  ): Promise<{
+    readonly pick: StewardRoutePick | undefined
+    readonly plannedDirectly: boolean
+    readonly acted: boolean
+    readonly promptId: string
+  }> {
     let recordedPick: StewardRoutePick | undefined
-    const flowLines = flows.map(flow =>
-      `- flow ${flow.id} "${flow.name}" (${flow.steps.length} steps, workspace=${flow.workspaceMode}): ${flow.when}`,
-    )
+    let plannedDirectly = false
+    let acted = false
+    const flowLines = flows.map(flow => {
+      const stepIds = flow.steps.map(step => step.id).join(', ')
+      return `- flow ${flow.id} "${flow.name}" (${flow.steps.length} steps: [${stepIds}], workspace=${flow.workspaceMode}): ${flow.when}`
+    })
     const portfolioLines = this.portfolioLinesFor(ticket.projectId, [ticket.id])
     const repoContextLines = this.workspaceRepoContextLines(ticket.projectId)
+    const { scratchDir, lines: scratchLines } = this.scratchContextLines(ticket)
     const promptBody = buildStewardRoutePrompt({
       ticket,
       portfolio: portfolioLines,
       repoContext: repoContextLines,
+      scratchContext: scratchLines,
       flows: flowLines,
     })
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.route', promptBody)
@@ -1254,12 +1661,17 @@ export class DshManagerSteward extends TypertRemoteService {
       'steward.route',
       ticket.id,
       agentCtx => {
+        agentCtx.tools.register(this.listScratchFilesTool(scratchDir))
+        agentCtx.tools.register(this.readScratchFileTool(scratchDir))
         agentCtx.tools.register(this.routeTool(pick => { recordedPick = pick }))
+        agentCtx.tools.register(this.setJobPlanTool(ticket.id, flows, () => { plannedDirectly = true }))
+        agentCtx.tools.register(this.dispatchNodeTool(ticket.id, () => { acted = true }))
+        agentCtx.tools.register(this.askHumanTool(ticket.id, () => { acted = true }))
       },
       promptText,
-      () => recordedPick !== undefined,
+      () => recordedPick !== undefined || plannedDirectly,
     )
-    return { pick: recordedPick, promptId }
+    return { pick: recordedPick, plannedDirectly, acted, promptId }
   }
 
   /** Queue a flow walk for one ticket through the durable effects queue. */
@@ -1769,24 +2181,34 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool a routing turn mounts: picking the Flow IR workflow a ticket walks. */
+  /** The tool a routing turn mounts: picking a reference Flow (optionally skipping steps) or custom nodes. */
   private routeTool(
     onRecorded: (pick: StewardRoutePick) => void,
   ) {
     return defineTool({
       name: 'record_route',
-      description: 'Pick the Flow that best carries this ticket (and optionally record its worktree plan), or declare none fits.',
+      description: 'Pick the reference Flow that best carries this ticket (optionally skipping steps or supplying custom nodes and worktree plan), or declare none fits.',
       parameters: {
-        flowId: { type: 'string', description: 'The matched flow id; omit when none fits.' },
+        flowId: { type: 'string', description: 'The matched reference flow id; omit when none fits.' },
         ruleId: { type: 'string', description: 'Legacy alias for flowId.' },
         none: { type: 'boolean', description: 'True when no configured flow fits the ticket (runs single-step fallback).' },
+        skipStepIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional step ids from the reference flow to omit (e.g. skip research when align-card.md already exists).',
+        },
+        nodes: {
+          type: 'array',
+          items: PLANNED_NODE_SCHEMA,
+          description: 'Optional custom node list overriding the template steps.',
+        },
         dependsOn: {
           type: 'array',
           items: { type: 'string' },
           description: 'Optional prerequisite ticket IDs that must finish before this ticket dispatches (omit to run in parallel).',
         },
         worktree: WORKTREE_PLAN_PARAM,
-        rationale: { type: 'string', required: true, description: 'Why this flow matches, or why fallback applies.' },
+        rationale: { type: 'string', required: true, description: 'Why this flow/plan fits, or why fallback applies.' },
       },
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { recorded: { type: 'boolean' } } },
@@ -1796,6 +2218,10 @@ export class DshManagerSteward extends TypertRemoteService {
         const dependsOn = Array.isArray(args.dependsOn)
           ? args.dependsOn.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
           : undefined
+        const skipStepIds = Array.isArray(args.skipStepIds)
+          ? args.skipStepIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
+          : undefined
+        const nodes = normalizePlannedNodes(args.nodes)
         const worktree = normalizeWorktreePlan(args.worktree)
         const flowId = typeof args.flowId === 'string'
           ? args.flowId
@@ -1803,6 +2229,8 @@ export class DshManagerSteward extends TypertRemoteService {
         onRecorded({
           ...(flowId === undefined ? {} : { flowId }),
           ...(args.none === true ? { none: true } : {}),
+          ...(skipStepIds !== undefined && skipStepIds.length > 0 ? { skipStepIds } : {}),
+          ...(nodes !== undefined ? { nodes } : {}),
           ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
           ...(worktree === undefined ? {} : { worktree }),
           ...(typeof args.rationale === 'string' ? { rationale: args.rationale } : {}),
@@ -1812,14 +2240,353 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /**
-   * Review every finished dispatch whose result no review covers yet,
-   * serially. A rework re-dispatches with the opinion as the executor's
-   * input until the automatic budget (two per ticket) runs out, then the
-   * decision goes to a human. A pass advances the flow, or ends the ticket
-   * when the ticket/flow close policy is `auto`; otherwise it mints an
-   * acceptance Attention. The scheduler and the tests share this path.
-   */
+  /** Tool for Steward to list files inside the ticket's scratch directory. */
+  private listScratchFilesTool(scratchDir: string | undefined) {
+    return defineTool({
+      name: 'list_scratch_files',
+      description: 'List files inside the ticket scratch directory (e.g. to check whether align-card.md or plan.md already exists).',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            exists: { type: 'boolean' },
+            scratchDir: { type: 'string' },
+            files: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        render: (_args, value) => [{ type: 'text', text: value.exists ? `files: ${(value.files ?? []).join(', ') || '(empty)'}` : 'scratch directory does not exist' }],
+      },
+      async execute() {
+        if (scratchDir === undefined || !existsSync(scratchDir)) {
+          return { exists: false, ...(scratchDir === undefined ? {} : { scratchDir }), files: [] }
+        }
+        try {
+          const files = readdirSync(scratchDir)
+          return { exists: true, scratchDir, files }
+        } catch {
+          return { exists: false, scratchDir, files: [] }
+        }
+      },
+    })
+  }
+
+  /** Tool for Steward to read a file inside the ticket's scratch directory safely. */
+  private readScratchFileTool(scratchDir: string | undefined) {
+    return defineTool({
+      name: 'read_scratch_file',
+      description: 'Read a text file inside the ticket scratch directory (path-confined to scratchDir).',
+      parameters: {
+        relativePath: { type: 'string', required: true, description: 'Relative path inside scratchDir (e.g. align-card.md or plan.md).' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            found: { type: 'boolean' },
+            content: { type: 'string' },
+            error: { type: 'string' },
+          },
+        },
+        render: (_args, value) => [{ type: 'text', text: value.found ? (value.content ?? '') : (value.error ?? 'not found') }],
+      },
+      async execute(args) {
+        if (scratchDir === undefined) return { found: false, error: 'no scratchDir configured for this ticket' }
+        const base = resolve(scratchDir)
+        const target = resolve(base, args.relativePath)
+        if (target !== base && !target.startsWith(`${base}${sep}`)) {
+          return { found: false, error: 'path escapes scratchDir' }
+        }
+        try {
+          const realBase = realpathSync(base)
+          const realTarget = realpathSync(target)
+          if (realTarget !== realBase && !realTarget.startsWith(`${realBase}${sep}`)) {
+            return { found: false, error: 'path escapes scratchDir' }
+          }
+          const raw = await readFile(realTarget, 'utf8')
+          return { found: true, content: raw.slice(0, 12_000) }
+        } catch {
+          return { found: false, error: `file not found: ${args.relativePath}` }
+        }
+      },
+    })
+  }
+
+  /** Tool for Steward to author a custom job plan and sync `plan.md`. */
+  private setJobPlanTool(
+    ticketId: string,
+    flows: readonly FlowDef[],
+    onPlanned: () => void,
+  ) {
+    const self = this
+    return defineTool({
+      name: 'set_job_plan',
+      description: 'Create or replace the executable job plan for this ticket and persist plan.md.',
+      parameters: {
+        pipelineId: { type: 'string', description: 'Optional reference flow id.' },
+        pipelineName: { type: 'string', description: 'Optional plan display name.' },
+        nodes: { type: 'array', required: true, items: PLANNED_NODE_SCHEMA, description: 'Ordered nodes to execute.' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: 'Optional prerequisite ticket IDs.' },
+        worktree: WORKTREE_PLAN_PARAM,
+        note: { type: 'string', description: 'Planning rationale recorded in plan.md context.' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            ok: { type: 'boolean' },
+            planPath: { type: 'string' },
+            nodeCount: { type: 'number' },
+          },
+        },
+        render: (_args, value) => [{ type: 'text', text: `plan set (${value.nodeCount} nodes)` }],
+      },
+      async execute(args) {
+        return await self.withJobLock(ticketId, async () => {
+          const ticket = self.ctx.dshManagerBoard.ticketRecord(ticketId)
+          if (ticket === undefined) return { ok: false, nodeCount: 0 }
+          const nodes = normalizePlannedNodes(args.nodes)
+          if (nodes === undefined || nodes.length === 0) return { ok: false, nodeCount: 0 }
+          const worktree = normalizeWorktreePlan(args.worktree)
+          if (worktree !== undefined) {
+            await self.ctx.dshManagerBoard.updateWorktreePlan(ticketId, worktree)
+          }
+          const pipelineIdArg = typeof args.pipelineId === 'string' ? args.pipelineId.trim() : ''
+          const flow = pipelineIdArg !== ''
+            ? flows.find(entry => entry.id === pipelineIdArg)
+            : undefined
+          if (flow?.workspaceMode === 'in-place' && worktree === undefined) {
+            await self.ctx.dshManagerBoard.updateWorktreePlan(ticketId, { mode: 'in-place' })
+          }
+          const pipelineName = typeof args.pipelineName === 'string' && args.pipelineName.trim() !== ''
+            ? args.pipelineName.trim()
+            : flow?.name
+          if (flow !== undefined) {
+            await self.ctx.dshManagerBoard.annotateFlow(ticketId, {
+              pipelineId: flow.id,
+              pipelineName: pipelineName ?? flow.name,
+              stageIndex: 0,
+              stageCount: nodes.length,
+            })
+          }
+          if (Array.isArray(args.dependsOn) && args.dependsOn.length > 0) {
+            const existingIds = new Set(self.ctx.dshManagerBoard.ticketRecords().map(record => record.id))
+            const validAdditions = args.dependsOn.filter((id): id is string => typeof id === 'string' && id !== ticketId && existingIds.has(id))
+            if (validAdditions.length > 0) {
+              const mergedDeps = [...new Set([...(ticket.dependsOn ?? []), ...validAdditions])]
+              await self.ctx.dshManagerBoard.setTicketDependencies({ ticketId, dependsOn: mergedDeps }).catch(() => {})
+            }
+          }
+          const now = Date.now()
+          let job = createJob({
+            ticketId,
+            ...(flow === undefined ? {} : { pipelineId: flow.id }),
+            ...(pipelineName === undefined ? {} : { pipelineName }),
+            nodes: self.toJobNodeBlueprints(nodes, flow),
+            now,
+          })
+          if (typeof args.note === 'string' && args.note.trim() !== '') {
+            job = appendContext(job, 'decision', args.note.trim(), now)
+          }
+          job = await self.saveJob(job)
+          onPlanned()
+          return {
+            ok: true,
+            ...(job.planPath === undefined ? {} : { planPath: job.planPath }),
+            nodeCount: job.plan.length,
+          }
+        })
+      },
+    })
+  }
+
+  /** Tool for Steward to update, skip, requeue, or insert nodes in the active plan and sync `plan.md`. */
+  private updateJobNodeTool(ticketId: string) {
+    const self = this
+    return defineTool({
+      name: 'update_job_node',
+      description: 'Update, skip, requeue, or insert a node in this ticket\'s job plan and sync plan.md.',
+      parameters: {
+        action: { type: 'string', enum: ['update', 'skip', 'requeue', 'insert'], description: 'Mutation kind (default update).' },
+        nodeId: { type: 'string', description: 'Target node id (or id for newly inserted node).' },
+        afterNodeId: { type: 'string', description: 'For insert: place the new node after this node id (appends if omitted).' },
+        status: { type: 'string', enum: ['planned', 'done', 'skipped', 'failed'], description: 'Optional explicit status.' },
+        title: { type: 'string', description: 'Node title (required when inserting).' },
+        stepId: { type: 'string', description: 'Optional template stepId.' },
+        skills: { type: 'array', items: { type: 'string' }, description: 'Mounted skill names.' },
+        goal: { type: 'string', description: 'Node goal / criteria.' },
+        readOnly: { type: 'boolean', description: 'Prompt-level soft constraint asking not to edit tracked code.' },
+        optional: { type: 'boolean', description: 'Whether to ask human before running.' },
+        humanVerify: { type: 'boolean', description: 'Whether to ask human after running.' },
+        skipReason: { type: 'string', description: 'Reason when skipping.' },
+        summary: { type: 'string', description: 'Summary / retry guidance.' },
+        contextNote: { type: 'string', description: 'Decision note appended to plan.md.' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' }, nodeId: { type: 'string' } } },
+        render: (_args, value) => [{ type: 'text', text: `updated ${value.nodeId ?? 'node'}: ${String(value.ok)}` }],
+      },
+      async execute(args) {
+        return await self.withJobLock(ticketId, async () => {
+          const store = self.ctx.dshManagerBoard.jobStore()
+          let job = store.getJob(ticketId)
+          if (job === undefined) return { ok: false }
+          const now = Date.now()
+          const action = args.action ?? 'update'
+          let targetId = typeof args.nodeId === 'string' && args.nodeId.trim() !== '' ? args.nodeId.trim() : undefined
+
+          if (action === 'insert') {
+            const title = typeof args.title === 'string' ? args.title.trim() : ''
+            if (title === '') return { ok: false }
+            const used = new Set(job.plan.map(entry => entry.id))
+            let nextId = targetId ?? `n${job.plan.length + 1}`
+            let suffix = job.plan.length + 1
+            while (used.has(nextId)) {
+              suffix += 1
+              nextId = `n${suffix}`
+            }
+            targetId = nextId
+            job = insertPlanNode(job, {
+              id: nextId,
+              title,
+              stepId: typeof args.stepId === 'string' ? args.stepId.trim() : '',
+              skills: Array.isArray(args.skills) ? args.skills : [],
+              ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
+              ...(typeof args.readOnly === 'boolean' ? { readOnly: args.readOnly } : {}),
+              optional: args.optional === true,
+              humanVerify: args.humanVerify === true,
+            }, now, typeof args.afterNodeId === 'string' ? args.afterNodeId.trim() : undefined)
+          } else {
+            if (targetId === undefined || !job.plan.some(entry => entry.id === targetId)) return { ok: false }
+            if (action === 'skip') {
+              job = skipNode(job, targetId, typeof args.skipReason === 'string' && args.skipReason.trim() !== '' ? args.skipReason.trim() : 'skipped by steward', now)
+            } else if (action === 'requeue') {
+              job = updateNode(job, targetId, {
+                status: 'planned',
+                endedAt: undefined,
+                ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+                ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
+              }, now)
+            } else {
+              job = updateNode(job, targetId, {
+                ...(args.status === undefined ? {} : { status: args.status }),
+                ...(typeof args.title === 'string' && args.title.trim() !== '' ? { title: args.title.trim() } : {}),
+                ...(Array.isArray(args.skills) ? { skills: args.skills } : {}),
+                ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
+                ...(typeof args.readOnly === 'boolean' ? { readOnly: args.readOnly } : {}),
+                ...(typeof args.optional === 'boolean' ? { optional: args.optional } : {}),
+                ...(typeof args.humanVerify === 'boolean' ? { humanVerify: args.humanVerify } : {}),
+                ...(typeof args.skipReason === 'string' ? { skipReason: args.skipReason } : {}),
+                ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+              }, now)
+            }
+          }
+          if (typeof args.contextNote === 'string' && args.contextNote.trim() !== '') {
+            job = appendContext(job, 'decision', args.contextNote.trim(), now)
+          }
+          await self.saveJob(job)
+          return { ok: true, ...(targetId === undefined ? {} : { nodeId: targetId }) }
+        })
+      },
+    })
+  }
+
+  /** Tool for Steward to dispatch a planned node (`nodeId` optional; defaults to next `planned` node). */
+  private dispatchNodeTool(ticketId: string, onDispatched: () => void) {
+    const self = this
+    return defineTool({
+      name: 'dispatch_node',
+      description: 'Dispatch the next planned node (or a specific planned nodeId) to the Executor.',
+      parameters: {
+        nodeId: { type: 'string', description: 'Optional planned node id; defaults to the next planned node.' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { dispatched: { type: 'boolean' }, reason: { type: 'string' } } },
+        render: (_args, value) => [{ type: 'text', text: value.dispatched ? 'dispatched' : `not dispatched: ${value.reason ?? 'no runnable node'}` }],
+      },
+      async execute(args) {
+        return await self.withJobLock(ticketId, async () => {
+          const ticket = self.ctx.dshManagerBoard.ticketRecord(ticketId)
+          if (ticket === undefined) return { dispatched: false, reason: 'ticket not found' }
+          const waitingOn = unresolvedDependencies(self.ctx.dshManagerBoard.ticketRecords(), ticket)
+          if (waitingOn.length > 0) return { dispatched: false, reason: `waiting on dependencies: ${waitingOn.join(', ')}` }
+          const ok = await self.dispatchJobNode(ticketId, typeof args.nodeId === 'string' && args.nodeId.trim() !== '' ? args.nodeId.trim() : undefined)
+          if (ok) onDispatched()
+          return { dispatched: ok, ...(ok ? {} : { reason: 'no planned node available or already running' }) }
+        })
+      },
+    })
+  }
+
+  /** Tool for Steward to raise a human Attention (question, verification, or close confirmation). */
+  private askHumanTool(ticketId: string, onAsked: () => void) {
+    const self = this
+    return defineTool({
+      name: 'ask_human',
+      description: 'Ask the human a question, request node verification, or ask to close the ticket (use ref="job-close" when all nodes finished).',
+      parameters: {
+        question: { type: 'string', required: true, description: 'Clear question or confirmation prompt for the human.' },
+        kind: { type: 'string', enum: ['question', 'review'], description: 'Attention kind (default question; use review for verification/close).' },
+        details: { type: 'string', description: 'Optional supporting details or summary.' },
+        ref: { type: 'string', description: 'Optional ref key (e.g. job-close, job-verify:n1, job-failed:n1).' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { asked: { type: 'boolean' }, attentionId: { type: 'string' } } },
+        render: (_args, value) => [{ type: 'text', text: `asked: ${value.attentionId ?? ''}` }],
+      },
+      async execute(args) {
+        const attention = await askAttention(self.attentionStore(), {
+          ticketId,
+          dispatchId: 'steward',
+          kind: args.kind === 'review' ? 'review' : 'question',
+          question: args.question,
+          ...(typeof args.details === 'string' && args.details !== '' ? { details: args.details } : {}),
+          ...(typeof args.ref === 'string' && args.ref !== '' ? { ref: args.ref } : {}),
+        }, Date.now())
+        await self.publish(attention)
+        await self.withJobLock(ticketId, async () => {
+          const job = self.ctx.dshManagerBoard.jobStore().getJob(ticketId)
+          if (job !== undefined) {
+            await self.saveJob(appendContext(job, 'note', `asked human (${args.ref ?? args.kind ?? 'question'}): ${args.question}`, Date.now()))
+          }
+        })
+        onAsked()
+        return { asked: true, attentionId: attention.id }
+      },
+    })
+  }
+
+  /** Tool for Steward to close a completed ticket once confirmed by the human. */
+  private finishTicketTool(ticketId: string, onFinished: () => void) {
+    const self = this
+    return defineTool({
+      name: 'finish_ticket',
+      description: 'Finish/close the ticket once the plan is complete and human confirmation has been obtained.',
+      parameters: {
+        reason: { type: 'string', required: true, description: 'Closing summary/reason recorded on the ticket timeline.' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { finished: { type: 'boolean' } } },
+        render: (_args, value) => [{ type: 'text', text: `finished: ${String(value.finished)}` }],
+      },
+      async execute(args) {
+        return await self.withJobLock(ticketId, async () => {
+          const now = Date.now()
+          const ended = await self.ctx.dshManagerBoard.finishTicket(ticketId, now, { reason: args.reason })
+          const job = self.ctx.dshManagerBoard.jobStore().getJob(ticketId)
+          if (job !== undefined) {
+            await self.saveJob(appendContext(job, 'outcome', `ticket finished: ${args.reason}`, now), ended)
+          }
+          if (ended !== undefined) onFinished()
+          return { finished: ended !== undefined }
+        })
+      },
+    })
+  }
+
   /**
    * Reconcile job dispatches that settled while the steward was not listening
    * (host restart, crash between report and hook). Idempotent: a node is only

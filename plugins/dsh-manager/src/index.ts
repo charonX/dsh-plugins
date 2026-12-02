@@ -279,6 +279,11 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
+  /** The configured working directory used for board-level `.dsh-manager/` state files. */
+  flowsRoot(): string {
+    return this.flowsCwd
+  }
+
   /** Replace one ticket's flow annotation wholesale (stage walks and skip states). */
   async replaceFlow(id: string, flow: TicketFlow | undefined): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)
@@ -680,12 +685,18 @@ export class DshManagerBoard extends TypertRemoteService {
     const waitingOn = unresolvedDependencies(allRecords, record)
     const lastActivity = this.lastActivityOf(record.id)
     const live = record.flow === undefined ? undefined : this.resolveLivePipeline(record.flow.pipelineId)
+    const job = this.jobDomain === undefined ? undefined : this.jobStore().getJob(record.id)
     const flow = record.flow === undefined ? undefined : {
       ...record.flow,
-      ...(live === undefined ? {} : {
-        pipelineName: live.name,
-        stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
-      }),
+      ...(live === undefined ? {} : { pipelineName: live.name }),
+      ...(job !== undefined && job.plan.length > 0
+        ? {
+          stageIndex: Math.min(job.cursor, job.plan.length - 1),
+          stageCount: job.plan.length,
+        }
+        : live === undefined ? {} : {
+          stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
+        }),
     }
     const workspaceRegistry = (this.ctx as unknown as {
       get?: (name: string) => { get?: (id: string) => { title?: string } | undefined } | undefined

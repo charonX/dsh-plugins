@@ -140,6 +140,15 @@ function adaptiveTurn(gates: {
     if (lastSerialized.includes('Generate the session title')) return textResponse('Session title')
     if (last.role !== 'user') return textResponse('done')
     if (/eval (eval-[0-9a-f-]+)/.test(tail)) return stewardAccept(options)
+    if (tail.includes('Advance job plan for ticket ')) {
+      if (tail.includes('| `planned` |')) {
+        return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+      }
+      return toolCallsResponse([{
+        name: 'ask_human',
+        args: { kind: 'review', ref: 'job-close', question: 'ticket finished every planned node; close it?' },
+      }])
+    }
     if (tail.includes('工单 ticket-')) {
       executorCalls += 1
       if (executorCalls === 1) await gates.releaseFirst

@@ -9,7 +9,7 @@
  * references, never copied. The boot sweep marks interrupted runs so a crash
  * mid-dispatch never makes work silently disappear.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -502,8 +502,31 @@ export class DshManagerExecutor extends TypertRemoteService {
     // A job-level gate (optional node, human verify, failure, close) is the
     // steward's state machine: hand the answer over before legacy handling.
     const steward = this.ctx.get('dshManagerSteward') as
-      { handleJobAttention?: (attention: AttentionRecord) => Promise<boolean> } | undefined
+      {
+        handleJobAttention?: (attention: AttentionRecord) => Promise<boolean>
+        handleStewardQuestionAnswer?: (attention: AttentionRecord) => Promise<boolean>
+        routeDirectTicket?: (ticketId: string) => Promise<boolean>
+      } | undefined
     if (await steward?.handleJobAttention?.(answered) === true) return this.attentionViewOf(answered)
+    // A non-skip Steward ask_human (whether kind='question' or kind='review'
+    // without a `job-*` ref) belongs to the Steward plan runtime when a job
+    // exists, rather than legacy flow-acceptance auto-close/rework.
+    if ((answered.kind === 'question' || answered.kind === 'review') && answered.dispatchId === 'steward' && !answered.question.startsWith('[skip]')) {
+      const verdict = classifyConfirmationAnswer(input.answer)
+      if (answered.kind === 'question' && verdict === 'reroute') {
+        await steward?.routeDirectTicket?.(answered.ticketId)
+        return this.attentionViewOf(answered)
+      }
+      if (await steward?.handleStewardQuestionAnswer?.(answered) === true) {
+        return this.attentionViewOf(answered)
+      }
+      if (answered.kind === 'question') {
+        if (verdict === 'confirm' || verdict === 'custom') {
+          await this.dispatchIfIdleAndUnblocked(answered.ticketId)
+        }
+        return this.attentionViewOf(answered)
+      }
+    }
     // An approval's answer resolves the parked tool call in place: approved
     // lets the body run, a rejection denies with the opinion as the reason.
     const parked = this.parkedApprovals.get(answered.id)
@@ -577,17 +600,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       })
       return this.attentionViewOf(answered)
     }
-    if (answered.kind === 'question' && answered.dispatchId === 'steward') {
-      const verdict = classifyConfirmationAnswer(input.answer)
-      if (verdict === 'reroute') {
-        await this.ctx.get('dshManagerSteward')?.routeDirectTicket(answered.ticketId)
-        return this.attentionViewOf(answered)
-      }
-      if (verdict === 'confirm' || verdict === 'custom') {
-        await this.dispatchIfIdleAndUnblocked(answered.ticketId)
-      }
-      return this.attentionViewOf(answered)
-    }
     if (answered.kind === 'question' && answered.dispatchId === 'watchdog') {
       const verdict = classifyConfirmationAnswer(input.answer)
       if (answered.details?.startsWith('watchdog:stall:') === true) {
@@ -600,6 +612,9 @@ export class DshManagerExecutor extends TypertRemoteService {
           }
           this.activeControllers.get(targetDispatchId)?.abort(new Error('dsh-manager: cancelled by user'))
           this.cleanupDispatchLiveState(targetDispatchId, true)
+          if (target !== undefined && target.state !== 'ended') {
+            await this.notifyStewardDispatchSettled(answered.ticketId, targetDispatchId)
+          }
         } else if (target !== undefined && target.state !== 'ended') {
           await touchDispatch(dispatchStore, targetDispatchId, now)
         }
@@ -846,6 +861,9 @@ export class DshManagerExecutor extends TypertRemoteService {
     const controller = this.activeControllers.get(input.dispatchId)
     controller?.abort(new Error('dsh-manager: cancelled by user'))
     this.cleanupDispatchLiveState(input.dispatchId, true)
+    if (updated !== undefined) {
+      await this.notifyStewardDispatchSettled(current.ticketId, input.dispatchId)
+    }
     return { cancelled: updated !== undefined, dispatch: this.viewOf(updated ?? current) }
   }
 
@@ -1199,7 +1217,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (projectId !== undefined) {
       const workspace = this.ctx.workspaceRegistry.get(projectId as WorkspaceId)
       if (workspace === undefined) {
-        await recordReport(store, record.id, 'failed', `the mapped project ${projectId} has no workspace`, Date.now())
+        await this.failDispatchAndSettle(store, record, `the mapped project ${projectId} has no workspace`, Date.now())
         return
       }
       workspacePath = workspace.path
@@ -1217,6 +1235,7 @@ export class DshManagerExecutor extends TypertRemoteService {
             branch: worktreeSpec.branch,
             baseBranch: worktreeSpec.baseBranch,
             ...(worktreeSpec.path === undefined ? {} : { path: worktreeSpec.path }),
+            onWarn: message => this.ctx.logger?.warn('dsh-manager: %s', message),
           })
           if (ticket.worktree?.path !== cwd) {
             await this.ctx.dshManagerBoard.updateWorktreePlan(worktreeSpec.rootTicketId, {
@@ -1229,7 +1248,7 @@ export class DshManagerExecutor extends TypertRemoteService {
             })
           }
         } catch (error) {
-          await recordReport(store, record.id, 'failed', `the worktree failed to prepare: ${String(error)}`, Date.now())
+          await this.failDispatchAndSettle(store, record, `the worktree failed to prepare: ${String(error)}`, Date.now())
           return
         }
       } else {
@@ -1269,7 +1288,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       executorSessionId = created.sessionId
       hasHistory = created.hasHistory
     } catch (error) {
-      await recordReport(store, record.id, 'failed', `the executor session failed to start: ${String(error)}`, Date.now())
+      await this.failDispatchAndSettle(store, record, `the executor session failed to start: ${String(error)}`, Date.now())
       return
     }
     const activeRecord = executorSessionId === record.sessionId
@@ -1369,6 +1388,33 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
+  /** Notify the Steward that a dispatch has reached a terminal state. */
+  private async notifyStewardDispatchSettled(ticketId: string, dispatchId: string): Promise<void> {
+    const steward = this.ctx.get('dshManagerSteward') as
+      { onDispatchSettled?: (ticketId: string, dispatchId: string) => Promise<void> } | undefined
+    await steward?.onDispatchSettled?.(ticketId, dispatchId)
+  }
+
+  /** Record a terminal failure report, settle stall attentions, clean live state, and wake Steward. */
+  private async failDispatchAndSettle(
+    store: DispatchStorePort,
+    record: DispatchRecord,
+    message: string,
+    at: number,
+    meta?: Parameters<typeof recordReport>[5],
+  ): Promise<void> {
+    await recordReport(store, record.id, 'failed', message, at, meta)
+    await settleMatchingPendingAttentions(
+      this.attentionStore(),
+      att => att.details === `watchdog:stall:${record.id}`,
+      'dispatch ended',
+      at,
+      record.ticketId,
+    )
+    this.cleanupDispatchLiveState(record.id, true)
+    await this.notifyStewardDispatchSettled(record.ticketId, record.id)
+  }
+
   /** Run one live executor turn under the abort controller and turn timeout budget. */
   private async runTrackedTurn(
     record: DispatchRecord,
@@ -1428,15 +1474,7 @@ export class DshManagerExecutor extends TypertRemoteService {
           ? `executor turn aborted (${endReason.reason.kind})`
           : 'executor turn interrupted'
       const failedAt = Date.now()
-      await recordReport(store, record.id, 'failed', detail, failedAt, { category: 'error', target: 'failed' })
-      await settleMatchingPendingAttentions(
-        this.attentionStore(),
-        att => att.details === `watchdog:stall:${record.id}`,
-        'dispatch ended',
-        failedAt,
-        record.ticketId,
-      )
-      this.cleanupDispatchLiveState(record.id, true)
+      await this.failDispatchAndSettle(store, record, detail, failedAt, { category: 'error', target: 'failed' })
       return
     }
     const hasPendingAttention = this.attentionStore().listAttentions()
@@ -1629,7 +1667,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         kind: agentKind,
         cwd,
         prompt,
-        writable: projectId !== undefined && !readOnly,
+        writable: projectId !== undefined,
         ...(step?.agent?.model === undefined ? {} : { model: step.agent.model }),
         ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
         signal: controller.signal,
@@ -1697,17 +1735,11 @@ export class DshManagerExecutor extends TypertRemoteService {
         finishedAt,
         ticket.id,
       )
+      await this.notifyStewardDispatchSettled(ticket.id, record.id)
     } catch (error) {
       if (store.getDispatch(record.id)?.state !== 'ended') {
         const failedAt = Date.now()
-        await recordReport(store, record.id, 'failed', `[${agentKind}] failed to run: ${String(error)}`, failedAt, { category: 'error', target: 'exception' })
-        await settleMatchingPendingAttentions(
-          this.attentionStore(),
-          att => att.details === `watchdog:stall:${record.id}`,
-          'dispatch ended',
-          failedAt,
-          ticket.id,
-        )
+        await this.failDispatchAndSettle(store, record, `[${agentKind}] failed to run: ${String(error)}`, failedAt, { category: 'error', target: 'exception' })
       }
     } finally {
       if (idleTimer !== undefined) clearTimeout(idleTimer)
@@ -1720,30 +1752,67 @@ export class DshManagerExecutor extends TypertRemoteService {
     return (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('skills') as HostSkillsPort | undefined
   }
 
-  /** Resolve the Flow IR definition and current step behind the ticket's flow walk, if any. */
-  private stepMetaOf(ticket: TicketRecord): { readonly flow?: FlowDef; readonly step?: FlowStepDef } {
-    if (ticket.flow === undefined) return {}
-    try {
-      const flow = this.ctx.dshManagerFlow.require(ticket.flow.pipelineId)
-      const job = this.ctx.dshManagerBoard.jobStore().getJob(ticket.id)
-      if (job !== undefined) {
-        const node = job.plan.find(entry => entry.status === 'running') ?? activeNode(job)
-        const step = node === undefined || node.stepId === ''
-          ? undefined
-          : flow.steps.find(entry => entry.id === node.stepId)
-        if (step !== undefined && node?.summary !== undefined && node.attempts > 0) {
-          // Carry the previous failure into the retry's step brief.
-          return {
-            flow,
-            step: { ...step, goal: `${step.goal ?? ''}\n\nPrevious attempt failed: ${node.summary}`.trim() },
-          }
-        }
-        return { flow, ...(step === undefined ? {} : { step }) }
+  /** Resolve the Flow IR definition and current step/job-node behind the ticket, if any. */
+  private stepMetaOf(ticket: TicketRecord): {
+    readonly flow?: FlowDef
+    readonly pipelineName?: string
+    readonly step?: FlowStepDef
+    readonly stepIndex?: number
+    readonly stepCount?: number
+  } {
+    let flow: FlowDef | undefined
+    if (ticket.flow !== undefined) {
+      try {
+        flow = this.ctx.dshManagerFlow.require(ticket.flow.pipelineId)
+      } catch {
+        flow = undefined
       }
-      const step = flow.steps[ticket.flow.stageIndex]
-      return { flow, ...(step === undefined ? {} : { step }) }
-    } catch {
-      return {}
+    }
+    const job = this.ctx.dshManagerBoard.jobStore().getJob(ticket.id)
+    if (job !== undefined) {
+      const runningIdx = job.plan.findIndex(entry => entry.status === 'running')
+      const active = runningIdx >= 0 ? job.plan[runningIdx] : activeNode(job)
+      const activeIdx = runningIdx >= 0
+        ? runningIdx
+        : (active === undefined ? -1 : job.plan.findIndex(entry => entry.id === active.id))
+      if (active !== undefined) {
+        const flowStep = active.stepId !== '' ? flow?.steps.find(entry => entry.id === active.stepId) : undefined
+        const baseGoal = active.goal ?? flowStep?.goal
+        const goal = active.summary !== undefined && active.attempts > 0
+          ? `${baseGoal ?? ''}\n\nPrevious attempt failed: ${active.summary}`.trim()
+          : baseGoal
+        const skills = active.skills.length > 0 ? [...active.skills] : [...(flowStep?.skills ?? [])]
+        const readOnly = active.readOnly ?? flowStep?.readOnly
+        const agent = active.agent ?? flowStep?.agent
+        const step: FlowStepDef = {
+          id: active.stepId !== '' ? active.stepId : active.id,
+          name: active.title,
+          skills,
+          ...(goal === undefined || goal === '' ? {} : { goal }),
+          ...(readOnly === undefined ? {} : { readOnly }),
+          ...(agent === undefined ? {} : { agent }),
+        }
+        return {
+          ...(flow === undefined ? {} : { flow }),
+          ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
+          step,
+          stepIndex: activeIdx >= 0 ? activeIdx : 0,
+          stepCount: Math.max(1, job.plan.length),
+        }
+      }
+      return {
+        ...(flow === undefined ? {} : { flow }),
+        ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
+      }
+    }
+    if (flow === undefined || ticket.flow === undefined) return {}
+    const step = flow.steps[ticket.flow.stageIndex]
+    return {
+      flow,
+      pipelineName: flow.name,
+      ...(step === undefined ? {} : { step }),
+      stepIndex: ticket.flow.stageIndex,
+      stepCount: Math.max(flow.steps.length, ticket.flow.stageIndex + 1),
     }
   }
 
@@ -1967,6 +2036,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       question: `Dispatch prompt for ticket ${ticket.id} is ${error.chars} chars, over the ${error.limit}-char budget; trim the mandate or acceptance criteria and retry.`,
       details: error.sectionSizes.map(entry => `${entry.id}: ${entry.chars} chars`).join('\n'),
     }, now)
+    await this.notifyStewardDispatchSettled(ticket.id, record.id)
   }
 
   /**
@@ -1988,6 +2058,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       kind: 'question',
       question: `Cannot dispatch ticket ${ticket.id}: ${reason}. Fix the worktree plan or ticket text (the target must be the git repo that holds the code), then retry.`,
     }, now)
+    await this.notifyStewardDispatchSettled(ticket.id, record.id)
   }
 
   private teamConfigRevision(): number {    const svc = (this.ctx as unknown as {
@@ -2015,7 +2086,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     readonly record: DispatchPromptRecord
     readonly stepGoal?: string
   } {
-    const { flow, step } = this.stepMetaOf(ticket)
+    const { flow, pipelineName, step, stepIndex, stepCount } = this.stepMetaOf(ticket)
     const handoffLines = this.handoffContextLines(ticket)
     const upstreamLines = this.upstreamStageLines(ticket).slice(1)
     const answeredLines = this.answeredAttentionLines(ticket.id).slice(1)
@@ -2034,11 +2105,10 @@ export class DshManagerExecutor extends TypertRemoteService {
       turnId,
       ticket,
       ...(flow === undefined ? {} : { flow }),
+      ...(pipelineName === undefined ? {} : { pipelineName }),
       ...(step === undefined ? {} : { step }),
-      ...(ticket.flow === undefined ? {} : {
-        stepIndex: ticket.flow.stageIndex,
-        stepCount: Math.max(flow?.steps.length ?? ticket.flow.stageCount, ticket.flow.stageIndex + 1),
-      }),
+      ...(stepIndex === undefined ? {} : { stepIndex }),
+      ...(stepCount === undefined ? {} : { stepCount }),
       ...(projectId === undefined ? {} : { projectId }),
       ...(projectName === undefined ? {} : { projectName }),
       cwd,
@@ -2172,8 +2242,8 @@ export class DshManagerExecutor extends TypertRemoteService {
           projectId === undefined
             ? 'Analyze read-only and respond with the updated findings.'
             : (readOnly
-              ? `Re-run the incremental read-only check in ${cwd}, verify open findings in ${taskScratchDir ?? cwd}/review-report.md, save verification output to ${taskScratchDir ?? cwd}/test-report.log, and output a concise summary.`
-              : `Apply the requested changes in ${cwd}, run relevant checks, save verification output to ${taskScratchDir ?? cwd}/test-report.log, and summarize what changed and what passed.`),
+              ? `Re-run the requested check in ${cwd} without modifying tracked repository files, and output a concise summary.`
+              : `Apply the requested changes in ${cwd}, save verification output under ${taskScratchDir ?? cwd}, and summarize what changed and what passed.`),
         ],
       })
       const capped = truncateUtf8Bytes(text, MAX_RENDERED_PROMPT_BYTES)
@@ -2382,18 +2452,21 @@ export class DshManagerExecutor extends TypertRemoteService {
     const session = this.ctx.sessions.get(effectiveSessionId)
     if (session !== undefined) {
       setApprovalPolicy(session, 'never')
-      if (!mapped || readOnly) {
+      if (!mapped) {
         setSandboxMode(session, 'read-only')
       } else {
         setSandboxMode(session, 'workspace-write')
-        const disposeRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, cwd)
+        const physicalDir = (dir: string): string => {
+          try { return realpathSync(dir) } catch { return dir }
+        }
+        const disposeRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, physicalDir(cwd))
         this.ctx.effect(() => disposeRoot, `dsh-manager: release executor worktree grant ${effectiveSessionId}`)
         if (taskScratchDir !== undefined) {
-          const disposeScratch = this.ctx.sandboxPolicy.registerWritableRoot(session, taskScratchDir)
+          const disposeScratch = this.ctx.sandboxPolicy.registerWritableRoot(session, physicalDir(taskScratchDir))
           this.ctx.effect(() => disposeScratch, `dsh-manager: release executor scratch grant ${effectiveSessionId}`)
         }
         if (repoRoot !== cwd) {
-          const disposeRepoRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, repoRoot)
+          const disposeRepoRoot = this.ctx.sandboxPolicy.registerWritableRoot(session, physicalDir(repoRoot))
           this.ctx.effect(() => disposeRepoRoot, `dsh-manager: release executor repo root grant ${effectiveSessionId}`)
         }
       }
@@ -2817,9 +2890,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         const updated = await recordReport(store, record.id, args.kind, args.message, Date.now())
         if (updated === undefined) throw new Error('the dispatch already ended')
         if (args.kind === 'ready' || args.kind === 'failed' || args.kind === 'not-needed') {
-          const steward = self.ctx.get('dshManagerSteward') as
-            { onDispatchSettled?: (ticketId: string, dispatchId: string) => Promise<void> } | undefined
-          await steward?.onDispatchSettled?.(record.ticketId, record.id)
+          await self.notifyStewardDispatchSettled(record.ticketId, record.id)
         }
         return { recorded: true }
       },
