@@ -120,7 +120,6 @@ function executorFinish(fileName: string): StreamChunk[] {
  */
 function adaptiveTurn(gates: { releaseFirst: Promise<void> }): (options: GenerateOptions) => Promise<StreamChunk[]> {
   let executorCalls = 0
-  let presentPending: string | undefined
   return async options => {
     const last = options.messages.at(-1)
     if (last === undefined) return textResponse('done')
@@ -131,10 +130,15 @@ function adaptiveTurn(gates: { releaseFirst: Promise<void> }): (options: Generat
     const lastSerialized = JSON.stringify(last)
     if (lastSerialized.includes('Generate the session title')) return textResponse('Session title')
     if (last.role !== 'user') {
-      if (presentPending !== undefined) {
-        const fileName = presentPending
-        presentPending = undefined
-        return executorFinish(fileName)
+      const prevAssistant = [...options.messages].reverse().find(m => m.role === 'assistant')
+      const blocks = Array.isArray(prevAssistant?.content) ? prevAssistant.content : []
+      const writeCall = blocks.find((b): b is { type: 'tool-call'; name: string; arguments: string } =>
+        typeof b === 'object' && b !== null && 'type' in b && b.type === 'tool-call' && b.name === 'write')
+      const alreadyReported = blocks.some(b =>
+        typeof b === 'object' && b !== null && 'type' in b && b.type === 'tool-call' && b.name === 'submit_report')
+      if (writeCall !== undefined && !alreadyReported) {
+        const args = JSON.parse(writeCall.arguments) as { file_path?: string }
+        if (args.file_path !== undefined) return executorFinish(args.file_path)
       }
       return textResponse('done')
     }
@@ -143,7 +147,6 @@ function adaptiveTurn(gates: { releaseFirst: Promise<void> }): (options: Generat
       executorCalls += 1
       if (executorCalls === 1) await gates.releaseFirst
       const fileName = `finding-${executorCalls}.md`
-      presentPending = fileName
       return toolCallsResponse([{
         name: 'write',
         args: { file_path: fileName, content: `findings from executor call ${executorCalls}\n` },

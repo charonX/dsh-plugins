@@ -5,7 +5,7 @@
  * `ticketList` and on the `summary` column counts.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, test } from 'vitest'
@@ -14,8 +14,23 @@ import { ToolCallId, LlmAdapter, type GenerateOptions, type StreamChunk } from '
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
 
-const overlayPath = join(import.meta.dirname, 'steward.patch.yml')
 const home = await mkdtemp(join(tmpdir(), 'dsh-board-filter-boot-'))
+const overlayPath = join(home, 'board-filter.patch.yml')
+await writeFile(overlayPath, [
+  '- insert:',
+  '    - id: dsh-manager',
+  "      name: '@charonx/dsh-manager'",
+  '      config:',
+  '        steward:',
+  '          provider: mock',
+  '          model: steward-test',
+  '          tickMs: 3600000',
+  '        executor:',
+  '          provider: mock',
+  '          model: executor-test',
+  '          tickMs: 3600000',
+  '',
+].join('\n'))
 
 const server: Server = createServer((request: IncomingMessage, response) => {
   if (request.url?.includes('/rest/api/2/myself')) {
@@ -59,7 +74,7 @@ function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
     const serialized = JSON.stringify(last)
     if (serialized.includes('Generate the session title')) return textResponse('Steward thread')
     if (JSON.stringify(options.messages.slice(-2)).includes('executor dispatched')) return textResponse('done')
-    if (last.role === 'user') {
+    if (last.role === 'user' && /eval (eval-[0-9a-f-]+)/.test(JSON.stringify(options.messages))) {
       const callId = ToolCallId('call-1')
       const argumentsJson = JSON.stringify({
         action: 'accept',
@@ -116,7 +131,7 @@ test(
       binName: 'dsh-manager-test', profile: 'web', overlayPaths: [overlayPath], home,
     })
     await waitUntilService(ctx, 'dshManagerSteward')
-    const adapter = new ScriptedAdapter(Array.from({ length: 16 }, () => stewardTurn()))
+    const adapter = new ScriptedAdapter(Array.from({ length: 24 }, () => stewardTurn()))
     ctx.llm.registerAdapter(['mock'], adapter)
 
     // The Jira side: one connection, one source, one poll, one accepted ticket.
@@ -128,17 +143,20 @@ test(
     await ctx.dshManagerSteward.runPending()
 
     // The manual side: one entry with a project, accepted by the same Steward.
+    const alphaDir = join(home, 'alpha-ws')
+    await mkdir(alphaDir, { recursive: true })
+    const alphaWs = await ctx.workspaceRegistry.create(alphaDir, 'proj-alpha')
     await ctx.dshManagerSources.manualInput({
       title: 'Write the release note',
       description: 'Summarize the shipped changes for the users',
-      projectId: 'proj-alpha',
+      projectId: alphaWs.id,
     })
     await ctx.dshManagerSteward.runPending()
 
     const unfiltered = (await ctx.dshManagerBoard.ticketList()).tickets
     expect(unfiltered).toHaveLength(2)
     const jira = unfiltered.find(ticket => ticket.sourceConnectionId === connection.id)
-    const manual = unfiltered.find(ticket => ticket.projectId === 'proj-alpha')
+    const manual = unfiltered.find(ticket => ticket.projectId === alphaWs.id)
     expect(jira).toBeDefined()
     expect(manual).toBeDefined()
     expect(jira!.externalKey).toBe('PROJ-1')
@@ -153,7 +171,7 @@ test(
       .toEqual([manual!.id])
 
     // The project filter keeps only the manual ticket (Jira carries none).
-    const byProject = (await ctx.dshManagerBoard.ticketList({ projectId: 'proj-alpha' })).tickets
+    const byProject = (await ctx.dshManagerBoard.ticketList({ projectId: alphaWs.id })).tickets
     expect(byProject).toHaveLength(1)
     expect(byProject[0]!.id).toBe(manual!.id)
 
@@ -173,7 +191,7 @@ test(
       cols.filter(c => c.id === 'todo' || c.id === 'running').reduce((sum, c) => sum + c.count, 0)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ kind: 'jira' })).columns)).toBe(1)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ kind: 'manual' })).columns)).toBe(1)
-    expect(activeCountOf((await ctx.dshManagerBoard.summary({ projectId: 'proj-alpha' })).columns)).toBe(1)
+    expect(activeCountOf((await ctx.dshManagerBoard.summary({ projectId: alphaWs.id })).columns)).toBe(1)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ connectionId: connection.id, kind: 'manual' })).columns)).toBe(0)
 
     await ctx.fiber.dispose()
@@ -183,5 +201,5 @@ test(
 
 afterAll(async () => {
   await new Promise<void>(resolve => { server.close(() => { resolve() }) })
-  await rm(home, { recursive: true, force: true })
+  await rm(home, { recursive: true, force: true }).catch(() => {})
 })

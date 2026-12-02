@@ -6,7 +6,7 @@
  * second ticket, across repeated polls and a restart (spec stories 30–32).
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, test } from 'vitest'
@@ -18,6 +18,22 @@ import { bootTestProfile } from './boot-test-profile.ts'
 const overlayPath = join(import.meta.dirname, 'steward.patch.yml')
 const timeoutOverlayPath = join(import.meta.dirname, 'steward-timeout.patch.yml')
 const home = await mkdtemp(join(tmpdir(), 'dsh-steward-boot-'))
+const execOverlayPath = join(home, 'steward-exec.patch.yml')
+await writeFile(execOverlayPath, [
+  '- insert:',
+  '    - id: dsh-manager',
+  "      name: '@charonx/dsh-manager'",
+  '      config:',
+  '        steward:',
+  '          provider: mock',
+  '          model: steward-test',
+  '          tickMs: 3600000',
+  '        executor:',
+  '          provider: mock',
+  '          model: executor-test',
+  '          tickMs: 3600000',
+  '',
+].join('\n'))
 const ignoreHome = await mkdtemp(join(tmpdir(), 'dsh-steward-ignore-'))
 const timeoutHome = await mkdtemp(join(tmpdir(), 'dsh-steward-timeout-'))
 const batchHome = await mkdtemp(join(tmpdir(), 'dsh-steward-batch-'))
@@ -97,7 +113,7 @@ function stewardTurn(action: 'accept' | 'ignore' = 'accept'): ScriptEntry {
     const serialized = JSON.stringify(last)
     if (serialized.includes('Generate the session title')) return textResponse('Steward thread')
     if (JSON.stringify(options.messages.slice(-2)).includes('executor dispatched')) return textResponse('done')
-    if (last.role === 'user') return decisionResponse(options, action)
+    if (last.role === 'user' && /eval (eval-[0-9a-f-]+)/.test(JSON.stringify(options.messages))) return decisionResponse(options, action)
     return textResponse('done')
   }
 }
@@ -177,7 +193,7 @@ async function bootSteward(
 test(
   'the Steward mints one ticket per pending thread and never mints it twice',
   async () => {
-    let { ctx, adapter } = await bootSteward(Array.from({ length: 16 }, () => stewardTurn()))
+    let { ctx, adapter } = await bootSteward(Array.from({ length: 24 }, () => stewardTurn()), { overlayPaths: [execOverlayPath] })
     const createdOptions: Parameters<typeof ctx.agents.create>[0][] = []
     const originalCreate = ctx.agents.create.bind(ctx.agents)
     ctx.agents.create = async options => {

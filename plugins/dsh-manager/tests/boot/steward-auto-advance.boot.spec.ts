@@ -123,6 +123,15 @@ test('compiles Playbook once (hash cache hit), runs non-git in-place knowledge f
     if (tail.includes('Route ticket ')) {
       return toolCallsResponse([{ name: 'record_route', args: { flowId: targetFlowId, rationale: 'matched compiled flow' } }])
     }
+    if (tail.includes('Advance job plan for ticket ')) {
+      if (tail.includes('| `planned` |')) {
+        return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+      }
+      return toolCallsResponse([{
+        name: 'ask_human',
+        args: { kind: 'review', ref: 'job-close', question: 'ticket finished every planned node; close it?' },
+      }])
+    }
     if (tail.includes('工单 ticket-')) {
       executorPrompts.push(tail)
       return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'step done' } }])
@@ -225,6 +234,21 @@ test('a failed node retries once on the same ticket, then the plan continues', a
       if (last.role !== 'user') return textResponse('done')
       if (tail.includes('Route ticket ')) {
         return toolCallsResponse([{ name: 'record_route', args: { flowId: 'bug-flow', rationale: 'matched bug flow' } }])
+      }
+      if (tail.includes('Advance job plan for ticket ')) {
+        if (tail.includes('(attempts=1)') && tail.includes('outcome=failed')) {
+          return toolCallsResponse([
+            { name: 'update_job_node', args: { action: 'requeue', nodeId: 'n1' } },
+            { name: 'dispatch_node', args: { nodeId: 'n1' } },
+          ])
+        }
+        if (tail.includes('| `planned` |')) {
+          return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+        }
+        return toolCallsResponse([{
+          name: 'ask_human',
+          args: { kind: 'review', ref: 'job-close', question: 'ticket finished every planned node; close it?' },
+        }])
       }
       if (tail.includes('工单 ticket-')) {
         if (tail.includes('Bug Fixer')) {
@@ -341,6 +365,15 @@ test('a flow with closePolicy auto still asks the human to close the finished jo
       if (last.role !== 'user') return textResponse('done')
       if (tail.includes('Route ticket ')) {
         return toolCallsResponse([{ name: 'record_route', args: { flowId: 'auto-flow', rationale: 'matched auto flow' } }])
+      }
+      if (tail.includes('Advance job plan for ticket ')) {
+        if (tail.includes('| `planned` |')) {
+          return toolCallsResponse([{ name: 'dispatch_node', args: {} }])
+        }
+        return toolCallsResponse([{
+          name: 'ask_human',
+          args: { kind: 'review', ref: 'job-close', question: 'ticket finished every planned node; close it?' },
+        }])
       }
       if (tail.includes('工单 ticket-')) {
         return toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'step done' } }])
