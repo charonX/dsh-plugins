@@ -25,6 +25,7 @@ import {
   type ExternalAgentId,
   type ExternalAgentsConfigSnapshot,
   type ExternalModelSelection,
+  type HostToolsSnapshot,
   type SavedModelSelection,
   type SelectSessionAgentInput,
   type SelectSessionModelInput,
@@ -46,6 +47,7 @@ import {
 import { ExternalAgentConfigStore } from './config-store.ts'
 import { inspectWorkspaceGitStatus } from './git-status.ts'
 import { ExternalAgentCatalog } from './llm-providers.ts'
+import { HostToolCatalog } from './host-tools.ts'
 import { HostToolsMcpBridge } from './mcp-bridge.ts'
 import { installPromptImageAdmissionBridge } from './image-admission-bridge.ts'
 import { ExternalQuotaStore } from './quota-store.ts'
@@ -141,6 +143,7 @@ export class ExternalAgentsService extends TypertRemoteService {
   private store!: ExternalSessionStore
   private configStore!: ExternalAgentConfigStore
   private quotaStore!: ExternalQuotaStore
+  private hostToolCatalog!: HostToolCatalog
   private adapters: ReadonlyMap<ExternalAgentId, ExternalAgentAdapter> = new Map()
   private readonly cfg: Config
 
@@ -196,7 +199,15 @@ export class ExternalAgentsService extends TypertRemoteService {
               id: presetIdForAgent(id),
               name: adapter.label,
               description: `Direct session execution via ${adapter.label} (${adapter.command})`,
-              plugins: [],
+              // The MCP bridge executes passthrough tools inside the caller
+              // session's Agent scope. Mount `tool-schedule` here so that scope
+              // really owns `schedule_*`: otherwise the bridge had to borrow
+              // another live Agent, and `schedule_create`/`schedule_edit` with
+              // `target: 'this_session'` landed on that Agent's session instead
+              // of the third-party CLI session that made the call.
+              plugins: [
+                { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
+              ],
             }).catch(() => undefined)
             if (dispose !== undefined) {
               if (disposed) {
@@ -211,7 +222,8 @@ export class ExternalAgentsService extends TypertRemoteService {
       this.ctx.effect(() => () => { presetScope.dispose() }, 'external-agents: agent presets')
     }
 
-    const mcpBridge = new HostToolsMcpBridge(this.ctx)
+    this.hostToolCatalog = new HostToolCatalog(this.ctx, this.configStore)
+    const mcpBridge = new HostToolsMcpBridge(this.ctx, this.hostToolCatalog)
     this.ctx.effect(() => async () => {
       await mcpBridge.dispose()
     }, 'external-agents: host tools mcp bridge')
@@ -411,6 +423,11 @@ export class ExternalAgentsService extends TypertRemoteService {
     return this.configStore.getSnapshot()
   }
 
+  @Remote('getHostTools')
+  async getHostTools(): Promise<HostToolsSnapshot> {
+    return { tools: this.hostToolCatalog.listOptions() }
+  }
+
   @Remote('updateConfig')
   async updateConfig(input: UpdateExternalAgentsConfigInput): Promise<ExternalAgentsConfigSnapshot> {
     const next = this.configStore.update(input)
@@ -526,7 +543,7 @@ export class ExternalAgentsService extends TypertRemoteService {
       const presets = this.presetSvc()
       if (presets !== undefined) {
         const targetPreset = presets.defaultId
-        if (!targetPreset.startsWith('ext-')) {
+        if (targetPreset !== undefined && !targetPreset.startsWith('ext-')) {
           await presets.select(live, targetPreset).catch(() => {})
         }
       }

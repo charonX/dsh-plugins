@@ -47,6 +47,7 @@ import {
   sanitizeExternalCliEnv,
   stripPiToolCallMarkup,
 } from '../src/adapters/index.ts'
+import { classifyAcpMcpPermission } from '../src/adapters/acp-base.ts'
 import { resolveClaudeAllowedMcpTools, type ClaudeParseState } from '../src/adapters/claude.ts'
 import type { PiParseState } from '../src/adapters/pi.ts'
 import type { CodexParseState } from '../src/adapters/codex.ts'
@@ -868,11 +869,27 @@ describe('external agent stream parsers and probes', () => {
     expect(resolveClaudeAllowedMcpTools('plan', 'allow', [serverCfg])).toEqual([
       'mcp__dsh-manager__dsh_manager_board_summary',
       'mcp__dsh-manager__dsh_manager_team_config_get',
+      'mcp__dsh-manager__schedule_list',
+      'mcp__dsh-manager__schedule_view',
     ])
     expect(resolveClaudeAllowedMcpTools('acceptEdits', 'allow', [serverCfg])).toEqual([
       'mcp__dsh-manager__*',
     ])
     expect(resolveClaudeAllowedMcpTools('plan', 'reject', [serverCfg])).toBeUndefined()
+  })
+
+  it('classifies schedule_* bridged tools as read-only only for list/view', () => {
+    const serverCfg = {
+      name: 'dsh-manager',
+      url: 'http://127.0.0.1:41234/mcp',
+      headers: { Authorization: 'Bearer tok-1' },
+    } as const
+    const bridged = (name: string) =>
+      classifyAcpMcpPermission({ name, title: name } as never, [serverCfg])
+    expect(bridged('mcp__dsh-manager__schedule_list')).toMatchObject({ isBridgedMcp: true, isReadOnlyBridgedMcp: true })
+    expect(bridged('mcp__dsh-manager__schedule_view')).toMatchObject({ isBridgedMcp: true, isReadOnlyBridgedMcp: true })
+    expect(bridged('mcp__dsh-manager__schedule_create')).toMatchObject({ isBridgedMcp: true, isReadOnlyBridgedMcp: false })
+    expect(bridged('mcp__dsh-manager__schedule_edit')).toMatchObject({ isBridgedMcp: true, isReadOnlyBridgedMcp: false })
   })
 
   it('allows read-only team_config_get and denies mutating manager tools in Agy plan mode', async () => {

@@ -15,6 +15,7 @@ import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import TokenMeterPlugin from '@deepseek-ai/dsh-token-meter'
 import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
+import { installTestToolRegistry } from './tool-registry-boot.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ExternalResumeRejectedError, type ExternalAgentAdapter, type ExternalAsyncEvent, type ExternalTurnEvent } from '../src/adapters/base.ts'
 import type { ExternalAgentId } from '../src/types.ts'
@@ -128,6 +129,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-1', 'agy')
@@ -236,6 +238,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-2', 'claude-code')
@@ -318,6 +321,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     const seenPrompts: string[] = []
@@ -388,6 +392,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const fakeRef: ImageAttachmentRef = {
       attachmentId: AttachmentId('sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
@@ -547,6 +552,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-seq-1', 'agy')
@@ -627,6 +633,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-bg-1', 'agy')
@@ -767,6 +774,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-v4-1', 'agy')
@@ -860,6 +868,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-preset-1', 'agy')
@@ -955,6 +964,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-err-1', 'agy')
@@ -1026,6 +1036,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-abort-1', 'agy')
@@ -1102,6 +1113,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-fc-1', 'claude-code')
@@ -1246,6 +1258,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-heal-1', 'agy', { externalSessionId: 'dead-ext-1' })
