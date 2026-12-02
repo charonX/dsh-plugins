@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { domainTable, defineDomain } from '@deepseek-ai/dsh-storage-domain'
+import { flowAgentBindingSchema } from '../flow/flow-ir.ts'
 
 /** Stable job identity: one job per ticket, keyed by the ticket id. */
 export type JobTicketId = string
@@ -20,8 +21,14 @@ export const jobNodeRecord = z.object({
   title: z.string(),
   /** The flow step this node was planned from. */
   stepId: z.string(),
-  /** Skills mounted for this node, snapshotted from the flow step. */
+  /** Skills mounted for this node, snapshotted from the flow step or customized by Steward. */
   skills: z.array(z.string()).default([]),
+  /** Node goal / criteria authored by the Steward or inherited from the flow step. */
+  goal: z.string().optional(),
+  /** Soft prompt constraint asking the executor not to mutate tracked repo files. */
+  readOnly: z.boolean().optional(),
+  /** Optional per-node executor backend override. */
+  agent: flowAgentBindingSchema.optional(),
   /** Whether a human is asked before running this node. */
   optional: z.boolean().default(false),
   /** Whether a human must accept the node's result before the plan moves on. */
@@ -64,6 +71,8 @@ export const jobRecord = z.object({
   pipelineId: z.string().optional(),
   /** The pipeline name at planning time. */
   pipelineName: z.string().optional(),
+  /** Canonical Markdown plan document path synced with this job state. */
+  planPath: z.string().optional(),
   /** Ordered plan nodes. */
   plan: z.array(jobNodeRecord),
   /** Index of the node currently in focus, for display. */
