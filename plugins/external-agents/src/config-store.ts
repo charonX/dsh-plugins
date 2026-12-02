@@ -13,6 +13,7 @@ import {
   type ExternalAgentId,
   type ExternalAgentSettings,
   type ExternalAgentsConfigSnapshot,
+  type HostToolOverrides,
   type SessionAgentId,
   type UpdateExternalAgentsConfigInput,
 } from './types.ts'
@@ -21,6 +22,7 @@ interface PersistedConfigFile {
   readonly version: 1
   readonly defaultAgent?: SessionAgentId
   readonly agents?: Partial<Record<ExternalAgentId, ExternalAgentSettings>>
+  readonly hostTools?: HostToolOverrides
 }
 
 function isExternalAgentId(value: unknown): value is ExternalAgentId {
@@ -65,10 +67,33 @@ function normalizeAgentSettings(raw: ExternalAgentSettings | undefined): Externa
   }
 }
 
+function normalizeHostToolOverrides(raw: unknown): Map<string, boolean> | undefined {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = new Map<string, boolean>()
+  for (const [name, enabled] of Object.entries(raw as Record<string, unknown>)) {
+    const trimmed = name.trim()
+    if (trimmed === '' || typeof enabled !== 'boolean') continue
+    out.set(trimmed, enabled)
+  }
+  return out
+}
+
+function sameHostToolOverrides(
+  current: ReadonlyMap<string, boolean>,
+  next: ReadonlyMap<string, boolean>,
+): boolean {
+  if (current.size !== next.size) return false
+  for (const [name, enabled] of current) {
+    if (next.get(name) !== enabled) return false
+  }
+  return true
+}
+
 export class ExternalAgentConfigStore {
   private defaultAgent: SessionAgentId = 'native'
   private readonly agents = new Map<ExternalAgentId, ExternalAgentSettings>()
   private readonly seedCustomModels = new Map<ExternalAgentId, readonly AgentModelOption[]>()
+  private readonly hostToolOverrides = new Map<string, boolean>()
 
   constructor(
     private readonly filePath: string = ExternalAgentConfigStore.defaultFilePath(),
@@ -107,6 +132,13 @@ export class ExternalAgentConfigStore {
           }
         }
       }
+      const hostTools = normalizeHostToolOverrides(raw.hostTools)
+      if (hostTools !== undefined) {
+        this.hostToolOverrides.clear()
+        for (const [name, enabled] of hostTools) {
+          this.hostToolOverrides.set(name, enabled)
+        }
+      }
     } catch {
       // Corrupt config file starts clean rather than blocking host startup.
     }
@@ -125,6 +157,7 @@ export class ExternalAgentConfigStore {
       version: 1,
       defaultAgent: this.defaultAgent,
       agents: agentsPayload,
+      hostTools: this.getHostToolOverrides(),
     }
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`
     writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8')
@@ -165,7 +198,17 @@ export class ExternalAgentConfigStore {
     return {
       defaultAgent: this.defaultAgent,
       agents,
+      hostTools: this.getHostToolOverrides(),
     }
+  }
+
+  /** Persisted per-host-tool overrides; an absent key means "use the default". */
+  getHostToolOverrides(): HostToolOverrides {
+    const overrides: Record<string, boolean> = {}
+    for (const [name, enabled] of this.hostToolOverrides) {
+      overrides[name] = enabled
+    }
+    return overrides
   }
 
   update(input: UpdateExternalAgentsConfigInput): ExternalAgentsConfigSnapshot {
@@ -182,6 +225,16 @@ export class ExternalAgentConfigStore {
         if (this.agents.delete(input.agentId)) changed = true
       } else {
         this.agents.set(input.agentId, normalized)
+        changed = true
+      }
+    }
+    if (input.hostTools !== undefined) {
+      const next = normalizeHostToolOverrides(input.hostTools) ?? new Map<string, boolean>()
+      if (!sameHostToolOverrides(this.hostToolOverrides, next)) {
+        this.hostToolOverrides.clear()
+        for (const [name, enabled] of next) {
+          this.hostToolOverrides.set(name, enabled)
+        }
         changed = true
       }
     }

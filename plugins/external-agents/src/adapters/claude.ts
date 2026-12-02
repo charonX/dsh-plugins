@@ -682,9 +682,12 @@ export function buildClaudeStreamUserMessage(prompt: string, images: readonly Ex
   })
 }
 
-const CLAUDE_READONLY_MANAGER_TOOLS = [
+/** Read-only bridged host tools allowed in Claude `--permission-mode plan`. */
+const CLAUDE_READONLY_BRIDGED_TOOLS = [
   'dsh_manager_board_summary',
   'dsh_manager_team_config_get',
+  'schedule_list',
+  'schedule_view',
 ] as const
 
 /** Compute `--allowedTools` entries for bridged DSH MCP servers under the active permission mode. */
@@ -698,7 +701,7 @@ export function resolveClaudeAllowedMcpTools(
     return mcpServers.map(srv => `mcp__${srv.name}__*`)
   }
   return mcpServers.flatMap(srv =>
-    CLAUDE_READONLY_MANAGER_TOOLS.map(tool => `mcp__${srv.name}__${tool}`),
+    CLAUDE_READONLY_BRIDGED_TOOLS.map(tool => `mcp__${srv.name}__${tool}`),
   )
 }
 

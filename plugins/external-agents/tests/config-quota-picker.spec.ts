@@ -63,6 +63,28 @@ describe('ExternalAgentConfigStore & ExternalQuotaStore', () => {
     ])
   })
 
+  it('persists host tool passthrough overrides and ignores malformed entries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-cfg-tools-'))
+    dirs.push(dir)
+    const configPath = join(dir, 'config.json')
+
+    const store1 = new ExternalAgentConfigStore(configPath)
+    expect(store1.getSnapshot().hostTools).toEqual({})
+    store1.update({ hostTools: { schedule_create: false, extra_review_tool: true } })
+    expect(store1.getSnapshot().hostTools).toEqual({ schedule_create: false, extra_review_tool: true })
+
+    const store2 = new ExternalAgentConfigStore(configPath)
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_create: false, extra_review_tool: true })
+
+    // Replace-map semantics: absent entries are no longer overridden.
+    store2.update({ hostTools: { schedule_view: false } })
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_view: false })
+
+    store2.update({ defaultAgent: 'agy' })
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_view: false })
+    expect(store2.getDefaultAgent()).toBe('agy')
+  })
+
   it('parses agy -p "/usage" --output-format json output accurately and persists quota snapshots', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ext-quota-'))
     dirs.push(dir)

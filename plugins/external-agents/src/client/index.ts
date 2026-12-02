@@ -140,6 +140,11 @@ export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
       cachedConfig = res.value
       return res.value
     }
+    const fetchHostTools: ExternalAgentsSettingsInjected['fetchHostTools'] = async () => {
+      const res = await api.getHostTools()
+      if (!res.ok) throw new Error(res.error.message)
+      return res.value.tools
+    }
     const tasksStore = createExternalTasksStore(async (sid) => {
       const res = await api.getSessionState(sid)
       if (!res.ok) throw new Error(res.error.message)
@@ -158,6 +163,7 @@ export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
         fetchCatalog,
         refreshQuota,
         fetchConfig,
+        fetchHostTools,
         updateConfig,
       }),
     }, ExternalAgentsSettings)), 'external-agents: settings section')

@@ -115,15 +115,35 @@ export interface ExternalAgentSettings {
   readonly customModels?: readonly AgentModelOption[]
 }
 
+/** One host tool the MCP bridge can pass through to third-party CLIs. */
+export interface HostToolOption {
+  readonly name: string
+  readonly description: string
+  /** Member of the stable default passthrough set. */
+  readonly isDefault: boolean
+  /** Effective state after applying persisted overrides to the default. */
+  readonly enabled: boolean
+}
+
+/** Explicit user override per host tool name; a complete replacement of the persisted map. */
+export type HostToolOverrides = Readonly<Record<string, boolean>>
+
+export interface HostToolsSnapshot {
+  readonly tools: readonly HostToolOption[]
+}
+
 export interface ExternalAgentsConfigSnapshot {
   readonly defaultAgent: SessionAgentId
   readonly agents: Partial<Record<ExternalAgentId, ExternalAgentSettings>>
+  readonly hostTools: HostToolOverrides
 }
 
 export interface UpdateExternalAgentsConfigInput {
   readonly defaultAgent?: SessionAgentId
   readonly agentId?: ExternalAgentId
   readonly settings?: ExternalAgentSettings
+  /** Replaces the persisted override map; omit to leave host-tool settings untouched. */
+  readonly hostTools?: HostToolOverrides
 }
 
 export interface AgentDescriptor {

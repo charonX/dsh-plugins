@@ -1,6 +1,7 @@
 /**
- * Ephemeral loopback Streamable-HTTP MCP server exposing allowed DSH host
- * plugin tools (such as `dsh_manager_*` companion tools) to third-party CLIs.
+ * Ephemeral loopback Streamable-HTTP MCP server exposing enabled DSH host
+ * plugin tools (Dsh Manager tools, scheduling tools, and any tool the user
+ * opts into in settings) to third-party CLIs.
  */
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -11,29 +12,8 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolsService } from '@deepseek-ai/dsh-tools'
 import type { ExternalMcpServerConfig, ExternalMcpToolSpec } from './adapters/base.ts'
+import { HostToolCatalog } from './host-tools.ts'
 
-const DEFAULT_TOOL_PREFIXES = ['dsh_manager_'] as const
-const DEFAULT_ALLOWED_TOOL_NAMES = new Set<string>([
-  // Dsh Manager executor session tools (scoped to executor Agent)
-  'submit_report',
-  'ask_user',
-  'post_mr_comment',
-  'set_jira_status',
-  'check_branch_rebase',
-  'local_merge_branch',
-  'push_branch',
-  'create_mr_or_pr',
-  'register_worktree',
-  // Dsh Manager steward session tools (scoped to steward Agent)
-  'record_triage_batch',
-  'record_decision',
-  'record_route',
-  'suggest_end',
-  'keep_open',
-  'propose_policy',
-  'record_followup',
-  'record_review',
-])
 const MAX_BODY_BYTES = 1_048_576
 const MCP_SERVER_NAME = 'dsh-manager'
 
@@ -110,8 +90,7 @@ function extractResultText(content: readonly { readonly type: string; readonly t
 
 export class HostToolsMcpBridge {
   private readonly token = randomBytes(24).toString('hex')
-  private readonly toolPrefixes: readonly string[]
-  private readonly allowedToolNames: ReadonlySet<string>
+  private readonly catalog: HostToolCatalog
   private server: Server | undefined
   private startPromise: Promise<string> | undefined
   private url: string | undefined
@@ -119,15 +98,9 @@ export class HostToolsMcpBridge {
 
   constructor(
     private readonly ctx: Context,
-    toolPrefixes: readonly string[] = DEFAULT_TOOL_PREFIXES,
-    allowedToolNames: ReadonlySet<string> = DEFAULT_ALLOWED_TOOL_NAMES,
+    catalog?: HostToolCatalog,
   ) {
-    this.toolPrefixes = toolPrefixes
-    this.allowedToolNames = allowedToolNames
-  }
-
-  private isAllowedToolName(name: string): boolean {
-    return this.allowedToolNames.has(name) || this.toolPrefixes.some(prefix => name.startsWith(prefix))
+    this.catalog = catalog ?? new HostToolCatalog(ctx)
   }
 
   private toolsSvc(): ToolsService | undefined {
@@ -144,13 +117,18 @@ export class HostToolsMcpBridge {
     const tools = this.toolsSvc()
     if (tools === undefined) return []
     const agent = this.resolveAgent(dshSessionId)
-    return tools.definitions(agent)
-      .filter(def => this.isAllowedToolName(def.name))
-      .map(def => ({
-        name: def.name,
-        description: def.description,
-        inputSchema: def.parameters,
-      }))
+    const specs: ExternalMcpToolSpec[] = []
+    for (const option of this.catalog.listOptions()) {
+      if (!option.enabled) continue
+      const resolution = this.catalog.resolveForCall(option.name, agent)
+      if (resolution === undefined) continue
+      specs.push({
+        name: option.name,
+        description: resolution.definition.description,
+        inputSchema: resolution.definition.parameters,
+      })
+    }
+    return specs
   }
 
   async resolveServerForSession(dshSessionId?: string): Promise<ExternalMcpServerConfig | undefined> {
@@ -307,14 +285,15 @@ export class HostToolsMcpBridge {
     req: IncomingMessage,
   ): Promise<{ readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>; readonly isError?: boolean }> {
     const tools = this.toolsSvc()
-    if (tools === undefined || !this.isAllowedToolName(toolName)) {
+    if (tools === undefined || !this.catalog.isEnabled(toolName)) {
       return {
         isError: true,
         content: [{ type: 'text', text: `Tool "${toolName}" is not exposed on DSH host MCP bridge.` }],
       }
     }
-    const agent = this.resolveAgent(sessionId)
-    if (tools.executable(toolName, agent) === undefined) {
+    const sessionAgent = this.resolveAgent(sessionId)
+    const resolution = this.catalog.resolveForCall(toolName, sessionAgent)
+    if (resolution === undefined) {
       return {
         isError: true,
         content: [{ type: 'text', text: `Tool "${toolName}" is unavailable in current DSH host scope.` }],
@@ -333,7 +312,7 @@ export class HostToolsMcpBridge {
           arguments: JSON.stringify(argsObj),
         }],
         signal: ac.signal,
-        ...(agent === undefined ? {} : { agent }),
+        ...(resolution.agent === undefined ? {} : { agent: resolution.agent }),
       })
       const entry = batch.results[0]?.result
       if (entry === undefined) {

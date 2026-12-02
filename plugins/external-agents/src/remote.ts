@@ -10,6 +10,7 @@ import type {
   AgentDescriptor,
   ExternalAgentId,
   ExternalAgentsConfigSnapshot,
+  HostToolsSnapshot,
   SelectSessionAgentInput,
   SelectSessionModelInput,
   SelectSessionPermissionInput,
@@ -57,12 +58,14 @@ export const updateExternalAgentsConfigInputSchema = z.object({
   defaultAgent: sessionAgentIdSchema.optional(),
   agentId: externalAgentIdSchema.optional(),
   settings: externalAgentSettingsSchema.optional(),
+  hostTools: z.record(z.string(), z.boolean()).optional(),
 })
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespaceExternalAgents {
     getCatalog: () => Promise<RemoteResult<{ readonly agents: readonly AgentDescriptor[] }>>
     getConfig: () => Promise<RemoteResult<ExternalAgentsConfigSnapshot>>
+    getHostTools: () => Promise<RemoteResult<HostToolsSnapshot>>
     updateConfig: (input: UpdateExternalAgentsConfigInput) => Promise<RemoteResult<ExternalAgentsConfigSnapshot>>
     refreshQuota: (input?: { readonly agentId?: ExternalAgentId }) => Promise<RemoteResult<{ readonly agents: readonly AgentDescriptor[] }>>
     getSessionState: (sessionId: string) => Promise<RemoteResult<SessionAgentState>>
@@ -102,6 +105,17 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           typeSymbol: 'ExternalAgentsConfigSnapshot',
           create: () => z.any(),
           decode: value => value as ExternalAgentsConfigSnapshot,
+        },
+      },
+      'externalAgents/getHostTools': {
+        service: 'externalAgents',
+        invocation: { kind: 'direct' },
+        parameters: [],
+        result: {
+          mode: 'strict',
+          typeSymbol: 'HostToolsSnapshot',
+          create: () => z.any(),
+          decode: value => value as HostToolsSnapshot,
         },
       },
       'externalAgents/updateConfig': {
