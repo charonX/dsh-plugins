@@ -14,7 +14,7 @@ import SubprocessLocalPlugin from '@deepseek-ai/dsh-subprocess-local'
 import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ExternalAgentsService from '../src/index.ts'
 
 describe('ExternalAgentsService', () => {
@@ -24,6 +24,56 @@ describe('ExternalAgentsService', () => {
     for (const fn of cleanups.splice(0).reverse()) {
       await fn()
     }
+  })
+
+  it('registers ext-* presets that mount tool-schedule inside the session scope', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-svc-presets-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    const registered: Array<{ id: string; name?: string; plugins?: readonly unknown[] }> = []
+    ctx.provide('agentPresets')
+    ;(ctx as unknown as { agentPresets: unknown }).agentPresets = {
+      defaultId: 'standard',
+      presetForSession: () => null,
+      register: async (def: { id: string; name?: string; plugins?: readonly unknown[] }) => {
+        registered.push(def)
+        return async () => {}
+      },
+      select: async () => {},
+    }
+
+    await ctx.plugin(ExternalAgentsService, {
+      storeFile: join(dir, 'sessions.json'),
+      configFile: join(dir, 'config.json'),
+      quotaFile: join(dir, 'quotas.json'),
+      registerSubagents: false,
+      registerAgentPresets: true,
+    })
+    await vi.waitFor(() => {
+      expect(registered.length).toBeGreaterThan(0)
+    })
+
+    // Every external preset mounts the harness schedule plugin, so the third-party
+    // session's own Agent scope owns schedule_* and `this_session` targets it.
+    expect(registered.length).toBeGreaterThan(0)
+    for (const def of registered) {
+      expect(def.plugins).toEqual([
+        { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
+      ])
+    }
+    expect(registered.map(def => def.id)).toEqual(expect.arrayContaining(['ext-agy']))
   })
 
   it('does not register ext-* LLM providers or presets by default, switches agents without mutating agent.model, and manages config/session model state', async () => {

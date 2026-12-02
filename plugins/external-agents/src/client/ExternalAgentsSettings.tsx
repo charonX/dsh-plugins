@@ -310,19 +310,32 @@ export function ExternalAgentsSettings({
   const [savingTarget, setSavingTarget] = useState<string | null>(null)
   const [savedTarget, setSavedTarget] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [hostToolsError, setHostToolsError] = useState<string | null>(null)
+
+  const loadHostTools = useCallback(async () => {
+    try {
+      const tools = await fetchHostTools()
+      setHostTools(tools)
+      setHostToolDraft(draftFromHostTools(tools))
+      setHostToolsError(null)
+    } catch (err) {
+      // A bridge that cannot enumerate host tools degrades to an empty card
+      // with its own error, without blanking the rest of the settings page.
+      setHostToolsError(t('settingsHostToolsLoadError', { message: err instanceof Error ? err.message : String(err) }))
+    }
+  }, [fetchHostTools, t])
 
   const loadAll = useCallback(async () => {
     try {
-      const [catalogItems, cfg, tools] = await Promise.all([fetchCatalog(), fetchConfig(), fetchHostTools()])
+      const [catalogItems, cfg] = await Promise.all([fetchCatalog(), fetchConfig()])
       setAgents(catalogItems)
       setConfig(cfg)
-      setHostTools(tools)
-      setHostToolDraft(draftFromHostTools(tools))
       setError(null)
     } catch (err) {
       setError(t('settingsLoadError', { message: err instanceof Error ? err.message : String(err) }))
     }
-  }, [fetchCatalog, fetchConfig, fetchHostTools, t])
+    await loadHostTools()
+  }, [fetchCatalog, fetchConfig, loadHostTools, t])
 
   useEffect(() => {
     void loadAll()
@@ -464,9 +477,12 @@ export function ExternalAgentsSettings({
           </div>
         </div>
         <p className={css.fieldHint}>{t('settingsHostToolsHint')}</p>
-        {hostTools.length === 0
-          ? <span className={css.fieldHint}>{t('settingsHostToolsEmpty')}</span>
-          : (
+        {hostToolsError !== null && <p className={css.errorText} role="alert">{hostToolsError}</p>}
+        {hostToolsError !== null
+          ? null
+          : hostTools.length === 0
+            ? <span className={css.fieldHint}>{t('settingsHostToolsEmpty')}</span>
+            : (
               <ul className={css.hostToolList}>
                 {hostTools.map(tool => (
                   <li key={tool.name} className={css.hostToolItem}>

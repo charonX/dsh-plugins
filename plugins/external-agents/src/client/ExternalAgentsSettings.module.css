@@ -427,7 +427,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-primary);

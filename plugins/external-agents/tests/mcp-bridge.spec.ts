@@ -254,28 +254,46 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     return ctx
   }
 
-  it('exposes schedule_* by default and executes them through a host Agent scope', async () => {
+  it('executes host tools in the caller session Agent scope and lands schedule_create on this_session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ext-mcp-schedule-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
     const ctx = await boot(dir)
 
-    const scheduleCalls: string[] = []
-    const host = await createToolAgent(ctx, 'sess-native-host', dir, (agentCtx) => {
+    const scheduleCalls: Array<{ name: string; sessionId: string; target: string }> = []
+    const ext = await createToolAgent(ctx, 'sess-mcp-schedule', dir, (agentCtx) => {
       for (const name of ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']) {
         agentCtx.tools.register(defineTool({
           name,
           description: `Host ${name}`,
-          parameters: {},
-          output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'schedule-ok' }] },
-          async execute() {
-            scheduleCalls.push(name)
-            return { ok: true }
+          parameters: {
+            title: { type: 'string', description: 'title' },
+            prompt: { type: 'string', description: 'prompt' },
+            rrule: { type: 'string', description: 'rrule' },
+            target: { type: 'string', description: 'delivery target' },
+          },
+          output: {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                ok: { type: 'boolean' },
+                sessionId: { type: 'string' },
+                target: { type: 'string' },
+              },
+            },
+            render: () => [{ type: 'text', text: 'schedule-ok' }],
+          },
+          async execute(args, exec) {
+            const sessionId = String(exec?.agent?.session.id ?? '')
+            // Harness semantics: `target: 'this_session'` resolves to exec.agent.session.id
+            // (packages/schedule/tool-schedule/src/index.ts targetFor()).
+            const target = args.target === 'this_session' ? sessionId : String(args.target ?? '')
+            scheduleCalls.push({ name, sessionId, target })
+            return { ok: true, sessionId, target }
           },
         }))
       }
     })
-    cleanups.push(() => host.dispose())
-    const ext = await createToolAgent(ctx, 'sess-mcp-schedule', dir, () => {})
     cleanups.push(() => ext.dispose())
 
     const bridge = new HostToolsMcpBridge(ctx)
@@ -291,8 +309,129 @@ describe('HostToolsMcpBridge host tool catalog', () => {
       params: { name: 'schedule_list', arguments: {} },
     })
     expect(listResult.result.isError).toBeUndefined()
-    expect(listResult.result.content[0]?.text).toContain('{"ok":true}')
-    expect(scheduleCalls).toEqual(['schedule_list'])
+    expect(listResult.result.content[0]?.text).toContain('"sessionId":"sess-mcp-schedule"')
+
+    const createResult = await callMcp(cfg!, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: {
+        name: 'schedule_create',
+        arguments: { title: 'nightly review', prompt: 'review the tree', rrule: 'FREQ=DAILY', target: 'this_session' },
+      },
+    })
+    expect(createResult.result.isError).toBeUndefined()
+    expect(createResult.result.content[0]?.text).toContain('"target":"sess-mcp-schedule"')
+
+    expect(scheduleCalls).toEqual([
+      { name: 'schedule_list', sessionId: 'sess-mcp-schedule', target: '' },
+      { name: 'schedule_create', sessionId: 'sess-mcp-schedule', target: 'sess-mcp-schedule' },
+    ])
+  })
+
+  it('never falls back to another live Agent when the caller session cannot see a tool', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-mcp-isolation-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ctx = await boot(dir)
+
+    let hostExecutions = 0
+    const host = await createToolAgent(ctx, 'sess-native-host', dir, (agentCtx) => {
+      agentCtx.tools.register(defineTool({
+        name: 'schedule_list',
+        description: 'Host schedule_list',
+        parameters: {},
+        output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'host-schedule' }] },
+        async execute() {
+          hostExecutions += 1
+          return { ok: true }
+        },
+      }))
+    })
+    cleanups.push(() => host.dispose())
+    const ext = await createToolAgent(ctx, 'sess-mcp-isolated', dir, () => {})
+    cleanups.push(() => ext.dispose())
+    // Unscoped tool so the bridge has a spec and starts its HTTP server.
+    ctx.effect(() => ctx.tools.register(defineTool({
+      name: 'dsh_manager_visible',
+      description: 'Unscoped manager tool',
+      parameters: {},
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'visible-ok' }] },
+      async execute() {
+        return { ok: true }
+      },
+    })))
+
+    const bridge = new HostToolsMcpBridge(ctx, new HostToolCatalog(ctx))
+    cleanups.push(() => bridge.dispose())
+
+    // The tool is registered by *another* live Agent, so it is a legitimate
+    // host tool, but this session's scope cannot see it and must not borrow it.
+    const cfg = await bridge.resolveServerForSession('sess-mcp-isolated')
+    expect(cfg?.tools?.map(t => t.name) ?? []).not.toContain('schedule_list')
+
+    const result = await callMcp(cfg!, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'schedule_list', arguments: {} },
+    })
+    expect(result.result.isError).toBe(true)
+    expect(result.result.content[0]?.text).toContain('unavailable in current DSH host scope')
+    expect(hostExecutions).toBe(0)
+  })
+
+  it('lists only registered host tools plus persisted override keys', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-mcp-options-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ctx = await boot(dir)
+
+    ctx.effect(() => ctx.tools.register(defineTool({
+      name: 'dsh_manager_registered_tool',
+      description: 'Registered manager tool',
+      parameters: {},
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'ok' }] },
+      async execute() {
+        return { ok: true }
+      },
+    })))
+    ctx.effect(() => ctx.tools.register(defineTool({
+      name: 'schedule_list',
+      description: 'Registered schedule tool',
+      parameters: {},
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'ok' }] },
+      async execute() {
+        return { ok: true }
+      },
+    })))
+
+    const configFile = join(dir, 'external-agents.json')
+    const store = new ExternalAgentConfigStore(configFile)
+    const catalog = new HostToolCatalog(ctx, store)
+    const agent = await createToolAgent(ctx, 'sess-mcp-options', dir, () => {})
+    cleanups.push(() => agent.dispose())
+
+    const names = catalog.listOptions().map(option => option.name)
+    expect(names).toEqual(expect.arrayContaining(['dsh_manager_registered_tool', 'schedule_list']))
+    // Unregistered manager companion tools must not appear as pseudo-options.
+    expect(names).not.toContain('record_review')
+    expect(names).not.toContain('keep_open')
+    expect(names).not.toContain('submit_report')
+
+    const registered = catalog.listOptions().find(option => option.name === 'schedule_list')
+    expect(registered).toEqual({
+      name: 'schedule_list',
+      description: 'Registered schedule tool',
+      isDefault: true,
+      enabled: true,
+    })
+
+    // A persisted override for an unregistered key stays visible so the user
+    // can revoke it, and it keeps its default-checked badge semantics.
+    store.update({ hostTools: { record_review: false } })
+    const overridden = catalog.listOptions().find(option => option.name === 'record_review')
+    expect(overridden).toEqual({
+      name: 'record_review',
+      description: '',
+      isDefault: true,
+      enabled: false,
+    })
+    expect(catalog.listOptions().filter(option => option.description === '')).toEqual([overridden])
   })
 
   it('honors persisted host tool overrides live (disable default, enable opt-in tool)', async () => {

@@ -136,13 +136,15 @@ export class HostToolCatalog {
   }
 
   /**
-   * Full checkbox catalog for the settings page: every host tool the user can
-   * opt in to, plus persisted overrides whose tool is not currently registered.
+   * Full checkbox catalog for the settings page: host tools that are actually
+   * registered (globally or in a live Agent scope), plus persisted overrides
+   * whose tool may no longer be registered so the user can revoke or re-enable
+   * them. Default names alone are never listed: an unregistered tool is not a
+   * real passthrough option.
    */
   listOptions(): readonly HostToolOption[] {
     const registered = this.registeredTools()
-    const names = new Set<string>(DEFAULT_HOST_TOOL_NAMES)
-    for (const name of registered.keys()) names.add(name)
+    const names = new Set<string>(registered.keys())
     for (const name of Object.keys(this.overrides())) names.add(name)
     return [...names]
       .filter(name => name.trim() !== '')
@@ -161,9 +163,12 @@ export class HostToolCatalog {
   }
 
   /**
-   * Resolve the execution scope for one enabled tool. A third-party CLI Agent
-   * cannot see preset-mounted tools, so fall back to another live Agent whose
-   * scope does (for example the native host session that mounted `schedule_*`).
+   * Resolve the execution scope for one enabled tool: the caller session's own
+   * Agent scope, then the unscoped host definition. Another live Agent's scope
+   * is deliberately never borrowed — executing there would bind the call to a
+   * different session (for `schedule_create`/`schedule_edit` that silently
+   * retargets `target: 'this_session'` at the wrong session, and for manager
+   * tools it would run under another ticket/evaluation closure).
    */
   resolveForCall(name: string, sessionAgent?: Agent): HostToolResolution | undefined {
     const tools = this.toolsSvc()
@@ -171,11 +176,6 @@ export class HostToolCatalog {
     if (sessionAgent !== undefined) {
       const definition = findVisibleTool(tools, name, sessionAgent)
       if (definition !== undefined) return { definition, agent: sessionAgent }
-    }
-    for (const agent of this.liveAgents()) {
-      if (agent === sessionAgent) continue
-      const definition = findVisibleTool(tools, name, agent)
-      if (definition !== undefined) return { definition, agent }
     }
     const definition = findVisibleTool(tools, name)
     return definition === undefined ? undefined : { definition, agent: undefined }
