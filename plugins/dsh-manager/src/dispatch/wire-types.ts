@@ -101,15 +101,6 @@ export interface JobNodeView {
   readonly summary?: string | undefined
 }
 
-/** The steward's durable plan and shared context for one ticket. */
-export interface JobView {
-  readonly ticketId: string
-  readonly pipelineName?: string | undefined
-  readonly cursor: number
-  readonly nodes: readonly JobNodeView[]
-  readonly context: readonly { readonly at: number; readonly kind: string; readonly text: string }[]
-}
-
 /** One ticket's whole detail: card, dispatch history, and deliverable refs. */
 export interface TicketDetailView {
   readonly ticket: TicketView
@@ -123,8 +114,6 @@ export interface TicketDetailView {
   readonly followUpOf?: TicketLinkView
   /** The follow-up tickets minted after this one, oldest first. */
   readonly followUps: readonly TicketLinkView[]
-  /** The steward's plan when this ticket runs as a job (no stage chain). */
-  readonly job?: JobView
 }
 
 export const dispatchTicketInputSchema = zod.object({

@@ -25,9 +25,10 @@ describe('team page hot-reload sync and error banner', () => {
         id: 'f1',
         name: 'Initial Flow',
         when: 'initial condition',
-        workspaceMode: 'in-place',
+        body: 'Draft the change, then verify it.',
         enabled: true,
-        steps: [{ id: 's1', name: 'Draft', skills: ['how'] }],
+        steps: [],
+        workspaceMode: 'auto',
         createdAt: 1,
         updatedAt: 1,
       },
@@ -86,7 +87,6 @@ describe('team page hot-reload sync and error banner', () => {
     await vi.waitFor(() => {
       expect(view.container.textContent).toContain('Initial Flow')
     })
-    fireEvent.click(view.view.getByRole('tab', { name: 'List' }))
 
     // Simulate external YAML edit -> revision bumps and lastError appears.
     flows = [
@@ -94,33 +94,34 @@ describe('team page hot-reload sync and error banner', () => {
         id: 'f1',
         name: 'Hot Reloaded Flow',
         when: 'updated condition',
-        workspaceMode: 'in-place',
+        body: 'Publish only after the verdict exists.',
         enabled: true,
-        steps: [{ id: 's1', name: 'Publish', skills: ['verify'] }],
+        steps: [],
+        workspaceMode: 'auto',
         createdAt: 1,
         updatedAt: 2,
       },
     ]
     revision = 2
-    lastError = 'flow "f1" step "s1" references unknown onFail step "missing"'
+    lastError = 'invalid team-config schema: flows.0.body is required'
 
     await vi.advanceTimersByTimeAsync(2100)
     await vi.waitFor(() => {
       expect(view.container.textContent).toContain('Hot Reloaded Flow')
-      expect(view.container.textContent).toContain('unknown onFail step "missing"')
+      expect(view.container.textContent).toContain('flows.0.body is required')
       expect(view.container.textContent).toContain('/tmp/team-config.yaml')
     })
 
     // Switching to Skills and back keeps the TeamConfigErrorBanner visible.
     fireEvent.click(view.view.getByRole('tab', { name: 'Skills' }))
-    expect(view.container.textContent).toContain('unknown onFail step "missing"')
+    expect(view.container.textContent).toContain('flows.0.body is required')
     fireEvent.click(view.view.getByRole('tab', { name: 'Flows' }))
 
     // Clicking Reload clears the error banner once fixed.
     fireEvent.click(view.view.getByRole('button', { name: 'Reload' }))
     await vi.waitFor(() => {
       expect(teamConfigReload).toHaveBeenCalledTimes(1)
-      expect(view.container.textContent).not.toContain('unknown onFail step "missing"')
+      expect(view.container.textContent).not.toContain('flows.0.body is required')
     })
 
     await runtime.dispose()

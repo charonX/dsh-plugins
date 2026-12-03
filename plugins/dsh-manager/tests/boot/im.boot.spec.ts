@@ -3,6 +3,7 @@
  * discovery, default attention-only fan-out, echo suppression for `im-tool`
  * origin, and global DSH tools (`dsh_manager_*`) interacting with board/executor.
  */
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -179,15 +180,23 @@ test('direct hand-off mints todo ticket with session & projectId and notifies ba
     // Direct tool hand-off from Feishu session: auto-resolves projectId and skips Steward inbox wait.
     const createTool = ctx.tools.get('dsh_manager_create_ticket')
     expect(createTool).toBeDefined()
+    const scratchDir = join(ws.path, 'scratch-ticket')
     const handoffResult = await createTool!.execute({
       title: 'Implement health endpoint',
       description: 'Add /healthz route with JSON response',
       scope: 'Only touch health route handler and unit test',
       acceptanceCriteria: 'GET /healthz returns 200 and unit tests pass',
+      scratchDir,
     }, {
       agent: {
         id: feishuTopicSessionId,
-        session: { header: { cwd: ws.path } },
+        session: {
+          header: { cwd: ws.path },
+          snapshotEvents: () => [
+            { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'plumb the health endpoint' }] } },
+            { type: 'assistant/message', data: { content: [{ type: 'text', text: 'added /healthz and a unit test' }] } },
+          ],
+        },
       },
     } as never) as { submitted: boolean; mode: string; ticketId: string; projectId?: string }
 
@@ -195,6 +204,10 @@ test('direct hand-off mints todo ticket with session & projectId and notifies ba
     expect(handoffResult.mode).toBe('direct')
     expect(handoffResult.projectId).toBe(ws.id)
 
+    // A source-session snapshot makes the ticket's origin readable from disk.
+    const snapshotPath = join(scratchDir, 'source-context.md')
+    expect(existsSync(snapshotPath)).toBe(true)
+    expect(readFileSync(snapshotPath, 'utf8')).toContain('# Source session context')
     const record = ctx.dshManagerBoard.ticketRecord(handoffResult.ticketId)
     expect(record).toMatchObject({
       state: 'todo',

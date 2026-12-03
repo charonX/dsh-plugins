@@ -226,7 +226,7 @@ select.manualInput {
   border: none;
   background: none;
   padding: 0;
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
@@ -414,7 +414,7 @@ select.manualInput {
 }
 
 a.cardTitle {
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
   text-decoration: none;
 }
 
@@ -473,7 +473,7 @@ a.cardTitle:hover {
 }
 
 .fanIn a {
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
 }
 
 /* --- Ticket detail overlay --------------------------------------------- */
@@ -530,6 +530,34 @@ a.cardTitle:hover {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.ownerMeta {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.ownerMeta[data-owner-phase="running"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.ownerMeta[data-owner-phase="awaiting_human"],
+.ownerMeta[data-owner-phase="interrupted"] {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.detailOwnerLink {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--dsw-alias-brand-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.detailOwnerLink:hover {
+  text-decoration: underline;
 }
 
 .detailLiveBadge {
@@ -932,7 +960,7 @@ a.cardTitle:hover {
   cursor: pointer;
   font: inherit;
   font-size: 11px;
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
 }
 
 .detailChangeFile:hover {
@@ -1041,6 +1069,32 @@ a.cardTitle:hover {
 }
 
 /* The pipeline-stage badge a routed ticket's card carries. */
+.ownerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ownerBadge[data-owner-phase="awaiting_human"],
+.ownerBadge[data-owner-phase="interrupted"] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.ownerBadge[data-owner-phase="running"] {
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .flowBadge {
   padding: 1px 8px;
   border-radius: 999px;

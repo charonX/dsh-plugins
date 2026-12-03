@@ -6,7 +6,10 @@
 import type { TicketRecord, TicketWorktreePlan } from '../board-domain.ts'
 import type { DispatchPromptRecord, DispatchPromptSectionRecord } from '../dispatch/dispatch-core.ts'
 import { formatSkillPromptLines, type DiscoveredSkill } from '../dispatch/workspace-skills.ts'
-import type { FlowDef, FlowStepDef } from '../flow/flow-ir.ts'
+import type { FlowDef } from '../flow/flow-ir.ts'
+
+/** Transitional step shape while the executor still supports step-oriented flows. */
+interface FlowStepDef { readonly id: string; readonly name: string; readonly goal?: string; readonly skills: readonly string[] }
 
 /** Hard character budget for one dispatch prompt (built-in executor and external CLI). */
 export const MAX_DISPATCH_PROMPT_CHARS = 8_000
@@ -232,9 +235,11 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
 
   add('handoff', input.handoffLines ?? [])
 
-  if (input.step !== undefined) {
+  if (input.flow?.body !== undefined && input.flow.body !== '') {
+    add('playbook', [`流程「${input.flow.name}」：`, truncateUtf8Bytes(input.flow.body, 6_000).text])
+  } else if (input.step !== undefined) {
     const idx = (input.stepIndex ?? 0) + 1
-    const total = input.stepCount ?? input.flow?.steps.length ?? 1
+    const total = input.stepCount ?? 1
     const flowLabel = input.flow?.name ?? input.pipelineName ?? '自定义计划'
     add('step', [
       `流程「${flowLabel}」第 ${idx}/${total} 步：「${input.step.name}」`,
@@ -334,41 +339,6 @@ export function buildStewardEvalPrompt(input: {
     'Dedup rule: If this thread is already resolved or being handled by an active/recent portfolio ticket above, call record_decision with action="ignore" and supersededBy="<ticketId>".',
     'Decide through the record_decision tool: accept the work explicitly supported by the triggers, or ignore or stop it.',
   ].filter(Boolean).join('\n\n')
-}
-
-export function buildStewardRoutePrompt(input: {
-  readonly ticket: TicketRecord
-  readonly portfolio: readonly string[]
-  readonly repoContext: readonly string[]
-  readonly scratchContext?: readonly string[]
-  readonly flows: readonly string[]
-}): string {
-  return [
-    `Route ticket ${input.ticket.id}: "${input.ticket.title}".`,
-    input.ticket.mandate === undefined ? undefined : `Mandate scope: ${input.ticket.mandate.scope}.`,
-    ...(input.scratchContext ?? []),
-    ...input.portfolio,
-    ...input.repoContext,
-    'Sequencing rule: Pass dependsOn=["<ticketId>"] ONLY if this ticket conflicts with or depends on an active ticket above; otherwise leave dependsOn empty.',
-    'Workspace rule: If the matched flow uses workspaceMode="in-place", set worktree.mode="in-place". For code/git edits under "worktree" or "auto", plan repoRoot, baseBranch, feat-* branch, and mergeTarget per target AGENTS.md.',
-    'Planning rule: Available flows are reference templates. Inspect scratch files (via list_scratch_files / read_scratch_file) if present — if prior artifacts like align-card.md already exist, omit redundant upfront research/align steps and tailor the executable nodes via set_job_plan (or pass skipStepIds / custom nodes on record_route).',
-    'Available flows:',
-    ...input.flows,
-    'Submit the initial plan via set_job_plan or record_route (pass flowId or none: true for single-step fallback).',
-  ].filter((l): l is string => l !== undefined && l !== '').join('\n\n')
-}
-
-export function buildStewardPlanAdvancePrompt(input: {
-  readonly ticket: TicketRecord
-  readonly eventSummary: string
-  readonly planMarkdown: string
-}): string {
-  return [
-    `Advance job plan for ticket ${input.ticket.id}: "${input.ticket.title}".`,
-    `Latest event:\n${input.eventSummary}`,
-    `Current plan document (state machine):\n\`\`\`markdown\n${input.planMarkdown}\n\`\`\``,
-    'Decide the next state transition using the job tools: use update_job_node to mark/adjust/insert/skip nodes if needed, then call dispatch_node to start the next runnable node, ask_human when human input/verification/close-confirmation is needed (use ref="job-close" when all nodes are done), or finish_ticket when the human explicitly confirmed closing.',
-  ].join('\n\n')
 }
 
 export function buildStewardGatePrompt(input: {

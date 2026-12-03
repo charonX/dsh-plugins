@@ -116,3 +116,10 @@ describe('ManagerPage 5-tab navigation', () => {
     await runtime.dispose()
   })
 })
+
+test('ticketIdOfOwnerSession maps only owner session ids', async () => {
+  const { ticketIdOfOwnerSession } = await import('../../src/client/open-ticket.ts')
+  expect(ticketIdOfOwnerSession('dsh-manager-owner-T-2041')).toBe('T-2041')
+  expect(ticketIdOfOwnerSession('dsh-manager-owner-')).toBeUndefined()
+  expect(ticketIdOfOwnerSession('dsh-manager-exec-abc')).toBeUndefined()
+})

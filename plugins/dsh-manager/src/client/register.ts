@@ -10,6 +10,9 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import { createElement, type ReactElement } from 'react'
+import { requestOpenTicket, ticketIdOfOwnerSession } from './open-ticket.ts'
+import boardCss from './BoardPage.module.css'
 import { ManagerPage } from './ManagerPage.tsx'
 import { BoardNavIcon } from './NavIcon.tsx'
 import { createBoardSource } from './board-source.ts'
@@ -325,6 +328,45 @@ export function registerUi(ctx: ClientContext): void {
       },
     }),
   }, ManagerPage)), 'dsh-manager: manager panel')
+  // Owner conversations carry their ticket id in the session id, so the action
+  // needs no board lookup and stays available while the board is closed.
+  // The slot lands in the session header (harness >= 0.2.3); older type
+  // packages omit it, hence the widened name.
+  const OwnerBackToTicket = ({ ticketId, t }: { readonly ticketId?: string; readonly t?: (key: string, vars?: Record<string, string>) => string }): ReactElement | null => {
+    if (ticketId === undefined) return null
+    return createElement('button', {
+      type: 'button',
+      'data-dsh-manager-back': ticketId,
+      className: boardCss.retry,
+      onClick: () => {
+        requestOpenTicket(ticketId)
+        const layout = ctx.get('layout') as { selectPanel?: (panelId: string) => void } | undefined
+        layout?.selectPanel?.(PANEL_ID)
+      },
+    }, `← ${t === undefined ? `回到工单 ${ticketId}` : t('board.detail.backToTicket', { id: ticketId })}`)
+  }
+  // Registering an unknown slot key throws in runtimes whose type package predates
+  // the session header slot; degrade to "no back action" instead of failing the
+  // whole client mount.
+  ctx.effect(() => {
+    try {
+      const slots = ctx.slots as unknown as {
+        inject: (key: string, factory: () => unknown) => unknown
+        register: (spec: unknown, component: unknown) => unknown
+      }
+      return slots.inject('conversation.session.header.actions', () => slots.register({
+        name: 'conversation.session.header.actions',
+        id: 'dsh-manager-owner-back',
+        inject: (sessionId: unknown): { ticketId?: string } => {
+          const ticketId = ticketIdOfOwnerSession(String(sessionId))
+          return ticketId === undefined ? {} : { ticketId }
+        },
+      }, OwnerBackToTicket as unknown)) as () => void
+    } catch (error) {
+      console.warn('dsh-manager: owner back action unavailable on this runtime: %s', String(error))
+      return () => {}
+    }
+  }, 'dsh-manager: owner back-to-ticket action')
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,

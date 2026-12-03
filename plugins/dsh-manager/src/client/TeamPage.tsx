@@ -5,7 +5,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import { Button, SegmentedControl, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FlowInjected } from './flow-source.ts'
 import type { TeamConfigInjected } from './team-config-source.ts'
-import { FlowWorkbench } from './FlowWorkbench.tsx'
 import { SkillCatalogSection } from './SkillCatalogSection.tsx'
 import css from './TeamPage.module.css'
 
@@ -49,8 +48,26 @@ export function TeamPage(props: TeamPageProps) {
       >
         {subView === 'flows'
           ? (
-            <div id="dsh-team-workbench">
-              <FlowWorkbench {...props} onGoSkills={() => setSubView('skills')} />
+            <div id="dsh-team-workbench" className={css.playbookList}>
+              <p className={css.playbookHint}>{t('team.playbook.hint')}</p>
+              {(flowSnapshot.flows ?? []).map(flow => (
+                <article key={flow.id} className={css.playbookCard} data-flow-id={flow.id}>
+                  <header className={css.playbookHead}>
+                    <strong>{flow.name}</strong>
+                    <code className={css.playbookId}>{flow.id}</code>
+                    {flow.enabled
+                      ? null
+                      : <Tag tone="neutral">{t('team.playbook.disabled')}</Tag>}
+                  </header>
+                  <p className={css.playbookWhen}>{flow.when}</p>
+                  <p className={css.playbookBody}>
+                    {flow.body.length > 240 ? `${flow.body.slice(0, 240)}…` : flow.body}
+                  </p>
+                </article>
+              ))}
+              {(flowSnapshot.flows ?? []).length === 0
+                ? <p className={css.playbookHint}>{t('team.playbook.empty')}</p>
+                : null}
             </div>
           )
           : (

@@ -1,5 +1,6 @@
 /** The kanban board page occupying a main panel. */
 import { useEffect, useRef, useState } from 'react'
+import { consumePendingTicket, subscribeOpenTicket } from './open-ticket.ts'
 import type { DragEvent } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -130,6 +131,12 @@ export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotific
   const notifications = useNotifications(snapshot => snapshot)
   // Opening the board page has seen the feed; the badge clears.
   useEffect(() => { onMarkSeen() }, [onMarkSeen])
+  // A "back to ticket" click may arrive before or after this panel mounts.
+  useEffect(() => {
+    const pending = consumePendingTicket()
+    if (pending !== undefined) setOpenTicketId(pending)
+    return subscribeOpenTicket(setOpenTicketId)
+  }, [])
   const { toasts: toastNotifications, dismiss: dismissToast } = useToastFeed(notifications)
   if (snapshot.status === 'error') {
     return (
@@ -285,18 +292,18 @@ function ManualInputForm({ t, onManualInput, onAgentKindOptions, useFlows }: {
       name: skill.name,
       ...(skill.description === '' ? {} : { description: skill.description }),
     }))
-  const commandGroups: readonly SlashCommandGroup[] = [
+  const commandGroups = [
     ...(skillCommands.length > 0
       ? [{ agentId: 'skills', agentLabel: 'Skills', commands: skillCommands }]
       : []),
     ...kindOptions
-      .filter(option => option.available && (option.slashCommands?.length ?? 0) > 0)
+      .filter(option => Array.isArray(option.slashCommands) && option.slashCommands.length > 0)
       .map(option => ({
         agentId: option.kind,
         agentLabel: option.kind,
         commands: option.slashCommands ?? [],
       })),
-  ]
+  ] as unknown as readonly SlashCommandGroup[]
   const openModal = (): void => {
     setOpen(true)
     if (typeof onAgentKindOptions === 'function') {
@@ -717,7 +724,7 @@ function TicketCard({ ticket, attentions, t, onOpen, onAnswerAttention }: {
   onAnswerAttention: (input: { attentionId: string; answer: string }) => Promise<boolean>
 }) {
   const waitingCount = ticket.waitingOn?.length ?? 0
-  const hasBadges = attentions.length > 0 || ticket.flow !== undefined || waitingCount > 0 || ticket.supersededBy !== undefined
+  const hasBadges = attentions.length > 0 || ticket.flow !== undefined || ticket.ownerPhase !== undefined || waitingCount > 0 || ticket.supersededBy !== undefined
   const hasMeta = (ticket.sourceConnectionId !== undefined && ticket.externalKey !== undefined) || ticket.projectId !== undefined
   return (
     <li
@@ -743,6 +750,15 @@ function TicketCard({ ticket, attentions, t, onOpen, onAnswerAttention }: {
               : null}
             {ticket.flow !== undefined
               ? <span className={css.flowBadge}>{t('board.card.flow', { pipeline: ticket.flow.pipelineName, stage: ticket.flow.stageIndex + 1, count: ticket.flow.stageCount })}</span>
+              : null}
+            {ticket.ownerPhase !== undefined
+              ? (
+                <span className={css.ownerBadge} data-owner-phase={ticket.ownerPhase}>
+                  {ticket.ownerCurrentStep !== undefined
+                    ? t('board.card.ownerStep', { step: ticket.ownerCurrentStep, phase: ticket.ownerPhase })
+                    : t('board.card.ownerPhase', { phase: ticket.ownerPhase })}
+                </span>
+              )
               : null}
           </div>
         )

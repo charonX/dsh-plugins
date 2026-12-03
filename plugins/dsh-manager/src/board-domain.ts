@@ -102,6 +102,12 @@ export const ticketRecord = z.object({
   url: z.string().optional(),
   /** Originating conversation Session when handed off directly from chat. */
   handoffSessionId: z.string().optional(),
+  /** The durable owner Session that runs this ticket, created on acceptance. */
+  ownerSessionId: z.string().optional(),
+  /** The playbook (flow) this ticket was routed to; the owner reads its body. */
+  playbookId: z.string().optional(),
+  /** Where the owner works: an isolated worktree, the repo in place, or nowhere. */
+  workspaceMode: z.enum(WORKTREE_MODES).optional(),
   /** Agreed acceptance criteria captured during interactive requirement alignment. */
   acceptanceCriteria: z.string().optional(),
   /** Shared scratch directory for intermediate process artifacts across pipeline stages. */
@@ -215,6 +221,12 @@ export interface TicketView {
   readonly worktree?: TicketWorktreePlan
   /** Shared scratch directory for intermediate process artifacts. */
   readonly scratchDir?: string
+  /** Durable owner session driving this ticket, when one has been started. */
+  readonly ownerSessionId?: string
+  /** Owner lifecycle phase, mirrored from `owner-state.json`. */
+  readonly ownerPhase?: 'idle' | 'running' | 'awaiting_children' | 'awaiting_human' | 'interrupted' | 'closed'
+  /** Subagent (or step label) the owner is currently running. */
+  readonly ownerCurrentStep?: string
   /** Prerequisite ticket IDs configured on this ticket. */
   readonly dependsOn?: readonly string[]
   /** Unresolved prerequisite tickets currently blocking dispatch. */

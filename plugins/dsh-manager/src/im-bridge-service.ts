@@ -5,6 +5,7 @@
  * registers global DSH tools so ordinary chat sessions (WeChat / Web) can
  * query the board, answer/approve attentions, and create manual tickets.
  */
+import { extractSourceTurns, renderSourceContext, writeSourceContext } from './dispatch/source-context.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -600,6 +601,23 @@ export class DshManagerIm extends TypertRemoteService {
           ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
           ...(args.closePolicy === 'auto' ? { closePolicy: 'auto' as const } : {}),
         }, Date.now())
+
+        // T2: persist the source-session snapshot next to the ticket scratch dir.
+        // Failure is non-fatal: the ticket still mints and routes.
+        if (handoffSessionId !== undefined && resolvedScratchDir !== undefined) {
+          try {
+            const execSession = (exec as { agent?: { session?: Parameters<typeof extractSourceTurns>[0] } } | undefined)?.agent?.session
+            const sourceSession = execSession ?? self.ctx.sessions.get(handoffSessionId as never)
+            if (sourceSession !== undefined) {
+              writeSourceContext(
+                resolvedScratchDir,
+                renderSourceContext({ turns: extractSourceTurns(sourceSession as unknown as Parameters<typeof extractSourceTurns>[0]), sessionId: handoffSessionId }),
+              )
+            }
+          } catch (error) {
+            self.ctx.logger?.warn('dsh-manager: source-context snapshot failed for %s: %s', ticket.id, String(error))
+          }
+        }
 
         let routed = false
         const steward = self.ctx.get('dshManagerSteward')

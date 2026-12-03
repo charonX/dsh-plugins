@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, MarkdownText, Tag, type MarkdownLabels, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ChangesRef, DeliverableRef, FileDiffView, JobView, TicketChangeDiffInput, TicketDetailView, WorktreeInspectionView } from '../dispatch/wire-types.ts'
+import type { ChangesRef, DeliverableRef, FileDiffView, TicketChangeDiffInput, TicketDetailView, WorktreeInspectionView } from '../dispatch/wire-types.ts'
 import type { AttentionView } from '../attention/wire-types.ts'
 import type { ConnectionView } from '../connections/wire-types.ts'
 import type { FlowTimelineView } from '../flow/flow-core.ts'
@@ -115,35 +115,6 @@ function FlowTimeline({ timeline, t }: {
 }
 
 /** Steward plan block: the nodes this job will run, in order. */
-function JobPlan({ job, t }: {
-  job: JobView
-  t: TranslateNS<'dshManager'>
-}) {
-  const tone = (status: JobView['nodes'][number]['status']): TagTone => {
-    if (status === 'done') return 'success'
-    if (status === 'running') return 'info'
-    if (status === 'failed') return 'danger'
-    return 'neutral'
-  }
-  return (
-    <section className={css.detailSection} aria-label={t('board.detail.job.title')}>
-      <h3>{t('board.detail.job.title', { pipeline: job.pipelineName ?? '—' })}</h3>
-      <ul className={css.detailList}>
-        {job.nodes.map(node => (
-          <li key={node.id} className={css.detailSidebarItem} data-job-node={node.status}>
-            <span className={css.detailDispatchState}>{node.title}</span>
-            <Tag tone={tone(node.status)}>{t(`board.detail.job.status.${node.status}`)}</Tag>
-            {node.optional ? <span className={css.detailDispatchReport}>{t('board.detail.job.optional')}</span> : null}
-            {node.attempts > 1 ? <span className={css.detailDispatchReport}>{t('board.detail.job.attempts', { count: node.attempts })}</span> : null}
-            {node.skipReason !== undefined ? <span className={css.detailDispatchReport}>{node.skipReason}</span> : null}
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-
-/** Follow-up chain block: parent ticket and minted downstream tickets. */
 function FollowUpChain({ detail, t, onOpenTicket }: {
   detail: TicketDetailView
   t: TranslateNS<'dshManager'>
@@ -383,10 +354,30 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
               <code className={css.detailPath}>{detail?.ticket.externalKey ?? ticketId}</code>
             </div>
             <div className={css.wbMeta}>
-              <span>{t(`crew.agentKind.${activeAgentKind}`)}</span>
+              {detail?.ticket.ownerPhase !== undefined
+                ? (
+                  <span className={css.ownerMeta} data-owner-phase={detail.ticket.ownerPhase}>
+                    {detail.ticket.ownerCurrentStep !== undefined
+                      ? t('board.detail.ownerStep', { step: detail.ticket.ownerCurrentStep })
+                      : t('board.detail.ownerPhase', { phase: detail.ticket.ownerPhase })}
+                  </span>
+                )
+                : <span>{t(`crew.agentKind.${activeAgentKind}`)}</span>}
               {resolvedProjectName !== undefined ? <span>{resolvedProjectName}</span> : null}
               {worktree?.branch !== undefined ? <span className={css.wbBranch}>{worktree.branch}</span> : null}
               <span>{t('board.workbench.turns', { n: turns.length })}</span>
+              {detail?.ticket.ownerSessionId !== undefined && actions.onOpenSession !== undefined
+                ? (
+                  <button
+                    type="button"
+                    className={css.detailOwnerLink}
+                    data-dsh-manager-owner-session={detail.ticket.ownerSessionId}
+                    onClick={() => { actions.onOpenSession?.(detail.ticket.ownerSessionId as string) }}
+                  >
+                    {t('board.detail.ownerSession')}
+                  </button>
+                )
+                : null}
               {hasActiveDispatch ? <span className={css.detailLiveBadge}>{t('board.detail.live')}</span> : null}
             </div>
           </div>
@@ -484,6 +475,46 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                       )
                       : <p className={css.detailStatus}>{t('board.detail.mandate.missing')}</p>}
 
+                    <section className={css.detailSection} aria-label={t('board.detail.owner.title')}>
+                      <h3>{t('board.detail.owner.title')}</h3>
+                      {detail.ticket.ownerSessionId !== undefined
+                        ? (
+                          <>
+                            <div className={css.detailPropGrid}>
+                              <span className={css.detailPropLabel}>{t('board.detail.owner.phase')}</span>
+                              <span className={css.detailPropValue} data-owner-phase={detail.ticket.ownerPhase}>
+                                {detail.ticket.ownerPhase ?? t('board.detail.owner.unknown')}
+                              </span>
+                              {detail.ticket.ownerCurrentStep !== undefined
+                                ? (
+                                  <>
+                                    <span className={css.detailPropLabel}>{t('board.detail.owner.step')}</span>
+                                    <span className={css.detailPropValue}>{detail.ticket.ownerCurrentStep}</span>
+                                  </>
+                                )
+                                : null}
+                              <span className={css.detailPropLabel}>{t('board.detail.owner.session')}</span>
+                              <span className={css.detailPropValue} title={detail.ticket.ownerSessionId}>
+                                <code className={css.detailPath}>{detail.ticket.ownerSessionId}</code>
+                              </span>
+                            </div>
+                            {actions.onOpenSession !== undefined
+                              ? (
+                                <button
+                                  type="button"
+                                  className={css.detailOwnerLink}
+                                  data-dsh-manager-owner-session-cta={detail.ticket.ownerSessionId}
+                                  onClick={() => { actions.onOpenSession?.(detail.ticket.ownerSessionId as string) }}
+                                >
+                                  {t('board.detail.owner.open')}
+                                </button>
+                              )
+                              : null}
+                          </>
+                        )
+                        : <p className={css.detailStatus}>{t('board.detail.owner.empty')}</p>}
+                    </section>
+
                     <section className={css.detailSection}>
                       <h3>{t('board.detail.properties.title')}</h3>
                       <div className={css.detailPropGrid}>
@@ -546,9 +577,7 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                       </div>
                     </section>
 
-                    {detail?.job !== undefined
-                      ? <JobPlan job={detail.job} t={t} />
-                      : timeline !== undefined ? <FlowTimeline timeline={timeline} t={t} /> : null}
+                    {timeline !== undefined ? <FlowTimeline timeline={timeline} t={t} /> : null}
 
                     {(detail.ticket.dependsOn !== undefined && detail.ticket.dependsOn.length > 0)
                       || (detail.ticket.waitingOn !== undefined && detail.ticket.waitingOn.length > 0)

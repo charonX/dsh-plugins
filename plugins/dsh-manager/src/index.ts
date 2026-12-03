@@ -30,6 +30,7 @@ import { pendingBacklog, POLICY_VERSION } from './evals/eval-core.ts'
 import { fanInViewOf } from './evals/subscription.ts'
 import { createDomainEvalStore, type DomainEvalStore } from './evals/storage-store.ts'
 import { DshManagerExecutor, ExecutorConfig as ExecutorConfigSchema, type ExecutorConfig } from './executor-service.ts'
+import { DshManagerOwner } from './owner/owner-service.ts'
 import { DshManagerIm } from './im-bridge-service.ts'
 import { DshManagerMappings } from './mappings-service.ts'
 import { DshManagerNotifications } from './notifications-service.ts'
@@ -39,14 +40,13 @@ import { DshManagerSources } from './sources-service.ts'
 import { DshManagerSteward, StewardConfig as StewardConfigSchema, type StewardConfig } from './steward-service.ts'
 import { DshManagerWatchdog, WatchdogConfig as WatchdogConfigSchema, type WatchdogConfig } from './watchdog-service.ts'
 import { createDomainDispatchStore } from './dispatch/storage-store.ts'
-import { jobDomain } from './job/job-domain.ts'
 import { sessionDomain } from './session/session-domain.ts'
 import { createDomainSessionStore } from './session/session-store.ts'
 import type { SessionAttemptStore } from './session/governor.ts'
-import { createDomainJobStore, type JobStorePort } from './job/job-store.ts'
 import type { DispatchStorePort } from './dispatch/dispatch-core.ts'
 import type { TicketLinkView } from './dispatch/wire-types.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from './flow/flow-core.ts'
+import { ownerRecordOfSync } from './owner/owner-state.ts'
 import { applyTicketRevision, type TicketRevisionPatch, type TicketRevisionResult } from './ticket-revision.ts'
 
 export type { BoardColumn, BoardSummary } from './board-domain.ts'
@@ -100,7 +100,6 @@ export class DshManagerBoard extends TypertRemoteService {
 
   private domain?: Domain<typeof boardDomain>
 
-  private jobDomain?: Domain<typeof jobDomain>
 
   private sessionDomain?: Domain<typeof sessionDomain>
 
@@ -113,13 +112,10 @@ export class DshManagerBoard extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(boardDomain)
-    const jobs = await this.ctx.storageDomain.open(jobDomain)
     const sessions = await this.ctx.storageDomain.open(sessionDomain)
     this.domain = domain
-    this.jobDomain = jobs
     this.sessionDomain = sessions
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close board domain')
-    this.ctx.effect(() => async () => { await jobs.close() }, 'dsh-manager: close job domain')
     this.ctx.effect(() => async () => { await sessions.close() }, 'dsh-manager: close session domain')
     // One pass over ledgers written before capture-side dedupe existed; it
     // marks each record so the next boot skips it.
@@ -151,10 +147,6 @@ export class DshManagerBoard extends TypertRemoteService {
   }
 
   /** The job-plan store the Steward and Executor drive; the board owns the domain. */
-  jobStore(): JobStorePort {
-    return createDomainJobStore(this.jobDomain!)
-  }
-
   /** The attempt/ledger store behind the session governor; the board owns the domain. */
   sessionStore(): SessionAttemptStore {
     return createDomainSessionStore(this.sessionDomain!)
@@ -195,6 +187,21 @@ export class DshManagerBoard extends TypertRemoteService {
     const updated: TicketRecord = { ...record, flow, updatedAt: Date.now() }
     await this.domain!.table('tickets').put(id as never, updated)
     await this.touchFlowMirror(id)
+    return updated
+  }
+
+  /**
+   * Patch the owner-routing fields on a ticket. The owner runtime is the only
+   * writer of `ownerSessionId`/`state`; humans may set `playbookId` earlier.
+   */
+  async patchTicket(
+    id: string,
+    patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state'>>,
+  ): Promise<TicketRecord | undefined> {
+    const record = this.domain!.table('tickets').get(id as never)
+    if (record === undefined) return undefined
+    const updated: TicketRecord = { ...record, ...patch, updatedAt: Date.now() }
+    await this.domain!.table('tickets').put(id as never, updated)
     return updated
   }
 
@@ -685,18 +692,12 @@ export class DshManagerBoard extends TypertRemoteService {
     const waitingOn = unresolvedDependencies(allRecords, record)
     const lastActivity = this.lastActivityOf(record.id)
     const live = record.flow === undefined ? undefined : this.resolveLivePipeline(record.flow.pipelineId)
-    const job = this.jobDomain === undefined ? undefined : this.jobStore().getJob(record.id)
     const flow = record.flow === undefined ? undefined : {
       ...record.flow,
       ...(live === undefined ? {} : { pipelineName: live.name }),
-      ...(job !== undefined && job.plan.length > 0
-        ? {
-          stageIndex: Math.min(job.cursor, job.plan.length - 1),
-          stageCount: job.plan.length,
-        }
-        : live === undefined ? {} : {
-          stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
-        }),
+      ...(live === undefined ? {} : {
+        stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
+      }),
     }
     const workspaceRegistry = (this.ctx as unknown as {
       get?: (name: string) => { get?: (id: string) => { title?: string } | undefined } | undefined
@@ -704,6 +705,9 @@ export class DshManagerBoard extends TypertRemoteService {
     const projectName = record.projectId === undefined
       ? undefined
       : workspaceRegistry?.get?.(record.projectId)?.title
+    const ownerState = record.ownerSessionId === undefined || record.scratchDir === undefined
+      ? undefined
+      : ownerRecordOfSync(record.scratchDir, record.id)
     const sourceConnectionName = record.sourceConnectionId === undefined
       ? undefined
       : this.ctx.get('dshManagerConnections')?.connectionName(record.sourceConnectionId)
@@ -722,6 +726,9 @@ export class DshManagerBoard extends TypertRemoteService {
       ...(flow === undefined ? {} : { flow }),
       ...(record.worktree === undefined ? {} : { worktree: record.worktree }),
       ...(record.scratchDir === undefined ? {} : { scratchDir: record.scratchDir }),
+      ...(record.ownerSessionId === undefined ? {} : { ownerSessionId: record.ownerSessionId }),
+      ...(ownerState === undefined ? {} : { ownerPhase: ownerState.phase }),
+      ...(ownerState?.currentStep === undefined ? {} : { ownerCurrentStep: ownerState.currentStep }),
       ...(record.dependsOn === undefined || record.dependsOn.length === 0 ? {} : { dependsOn: record.dependsOn }),
       ...(waitingOn.length === 0 ? {} : { waitingOn }),
       ...(record.supersededBy === undefined ? {} : { supersededBy: record.supersededBy }),
@@ -801,6 +808,9 @@ export class DshManagerBundle extends Service {
       playbookCwd === undefined ? undefined : { playbookCwd },
     )
     await this.ctx.plugin(DshManagerBoard, this.config.executor?.cwd === undefined ? undefined : { flowsCwd: this.config.executor.cwd })
+    // One owner session per ticket: the playbook text is the plan and the
+    // owner coordinates subagents. Registered before the steward routes tickets.
+    await this.ctx.plugin(DshManagerOwner)
     // The Steward drives evals through the agent runtime; it reads the board's
     // eval store and the sources' trigger facts (both mounted above).
     await this.ctx.plugin(DshManagerSteward, this.config.steward)

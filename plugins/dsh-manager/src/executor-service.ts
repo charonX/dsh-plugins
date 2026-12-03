@@ -38,9 +38,11 @@ import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
 import { cancelDispatch, enqueueDispatch, latestExternalSession, rebindDispatchSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
 import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
-import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
+import type { FlowDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
+import { renderHandoffPointer, sourceContextPathOf } from './dispatch/source-context.ts'
+
 import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
 import { shouldRemoveWorktree } from './review/close-policy.ts'
 import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
@@ -64,7 +66,6 @@ import { flowChain, flowTimelineOf, type FlowTimelineView } from './flow/flow-co
 import { appendTimelineEvent, artifactsOf, type TimelineActivity } from './timeline/timeline-core.ts'
 import { backfillTimeline, type TimelineEvent } from './timeline/timeline-core.ts'
 import { unresolvedDependencies } from './board/dependency-core.ts'
-import { activeNode } from './job/job-plan.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -124,6 +125,20 @@ const DISPATCH_EFFECT_KIND = 'dispatch-start'
 const ANSWER_EFFECT_KIND = 'attention-answer'
 
 /** The dedicated executor agent preset this service registers. */
+/**
+ * Transitional shims for the owner migration: the owner model has no step
+ * list, so these types survive only until the prompt layer drops them.
+ */
+type AgentKind = 'builtin' | 'claude-code' | 'codex' | 'agy' | 'cursor' | 'pi'
+interface FlowStepDef {
+  readonly id: string
+  readonly name: string
+  readonly skills: readonly string[]
+  readonly goal?: string
+  readonly readOnly?: boolean
+  readonly agent?: { readonly kind: AgentKind; readonly provider?: string; readonly model?: string }
+}
+
 const EXECUTOR_PRESET_ID = 'dsh-manager-executor'
 
 /** The scheduler tick while idle. */
@@ -541,9 +556,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       if (input.answer.startsWith('approved')) {
         const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
         if (ticket?.flow !== undefined) {
-          const liveCount = (() => {
-            try { return this.ctx.dshManagerFlow.require(ticket.flow.pipelineId).steps.length } catch { return ticket.flow.stageCount }
-          })()
+          const liveCount = 1
           if (ticket.flow.stageIndex < liveCount - 1) {
             await this.ctx.dshManagerEffects.enqueue('flow-advance', { ticketId: answered.ticketId })
             return this.attentionViewOf(answered)
@@ -659,9 +672,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, input.answer, now)
         const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
         if (ticket?.flow !== undefined) {
-          const liveCount = (() => {
-            try { return this.ctx.dshManagerFlow.require(ticket.flow.pipelineId).steps.length } catch { return ticket.flow.stageCount }
-          })()
+          const liveCount = 1
           if (ticket.flow.stageIndex < liveCount - 1) {
             await this.ctx.dshManagerEffects.enqueue('flow-advance', { ticketId: answered.ticketId })
             return this.attentionViewOf(answered)
@@ -726,14 +737,7 @@ export class DshManagerExecutor extends TypertRemoteService {
   private reworkTargetTicketIdOf(ticket: TicketRecord | undefined): string {
     if (ticket?.flow === undefined) return ticket?.id ?? ''
     try {
-      const flow = this.ctx.dshManagerFlow.require(ticket.flow.pipelineId)
-      const step = flow.steps[ticket.flow.stageIndex]
-      if (step?.onFail === undefined || step.onFail === 'self') return ticket.id
-      const targetIndex = flow.steps.findIndex(entry => entry.id === step.onFail)
-      if (targetIndex === -1) return ticket.id
-      const chain = flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)
-      const targetTicket = chain?.stages.find(entry => entry.flow.stageIndex === targetIndex)
-      return targetTicket?.id ?? ticket.id
+      return ticket.id
     } catch {
       return ticket.id
     }
@@ -919,7 +923,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
       return this.viewOf(record, session)
     })
-    const job = this.ctx.dshManagerBoard.jobStore().getJob(input.ticketId)
     return {
       ticket,
       dispatches,
@@ -927,26 +930,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       changes,
       events,
       ...this.followUpLinks(input.ticketId),
-      ...(job === undefined ? {} : {
-        job: {
-          ticketId: job.ticketId,
-          ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
-          cursor: job.cursor,
-          nodes: job.plan.map(node => ({
-            id: node.id,
-            title: node.title,
-            stepId: node.stepId,
-            optional: node.optional,
-            humanVerify: node.humanVerify,
-            status: node.status,
-            attempts: node.attempts,
-            dispatchCount: node.dispatchIds.length,
-            skipReason: node.skipReason,
-            summary: node.summary,
-          })),
-          context: job.context.map(entry => ({ at: entry.at, kind: entry.kind, text: entry.text })),
-        },
-      }),
     }
   }
 
@@ -1044,8 +1027,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     return flowTimelineOf(chain, decorate, (flowId) => {
       try {
         const flow = this.ctx.dshManagerFlow.require(flowId)
-        const stageMemberNames = flow.steps.map(step => step.name)
-        return { name: flow.name, stageCount: flow.steps.length, stageMemberNames }
+        return { name: flow.name, stageCount: 1, stageMemberNames: [] }
       } catch {
         return undefined
       }
@@ -1274,7 +1256,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       .sort((left, right) => right.decidedAt - left.decidedAt)[0]
 
     if (agentKind !== 'builtin') {
-      await this.runExternalCliExecutor(store, record, ticket, agentKind, step, projectId, workspacePath, cwd, lastRework, taskScratchDir, readOnly, alignCardPath, worktreeSpec)
+      await this.runExternalCliExecutor(store, record, ticket, agentKind as ExternalAgentKind, step, projectId, workspacePath, cwd, lastRework, taskScratchDir, readOnly, alignCardPath, worktreeSpec)
       return
     }
 
@@ -1768,51 +1750,12 @@ export class DshManagerExecutor extends TypertRemoteService {
         flow = undefined
       }
     }
-    const job = this.ctx.dshManagerBoard.jobStore().getJob(ticket.id)
-    if (job !== undefined) {
-      const runningIdx = job.plan.findIndex(entry => entry.status === 'running')
-      const active = runningIdx >= 0 ? job.plan[runningIdx] : activeNode(job)
-      const activeIdx = runningIdx >= 0
-        ? runningIdx
-        : (active === undefined ? -1 : job.plan.findIndex(entry => entry.id === active.id))
-      if (active !== undefined) {
-        const flowStep = active.stepId !== '' ? flow?.steps.find(entry => entry.id === active.stepId) : undefined
-        const baseGoal = active.goal ?? flowStep?.goal
-        const goal = active.summary !== undefined && active.attempts > 0
-          ? `${baseGoal ?? ''}\n\nPrevious attempt failed: ${active.summary}`.trim()
-          : baseGoal
-        const skills = active.skills.length > 0 ? [...active.skills] : [...(flowStep?.skills ?? [])]
-        const readOnly = active.readOnly ?? flowStep?.readOnly
-        const agent = active.agent ?? flowStep?.agent
-        const step: FlowStepDef = {
-          id: active.stepId !== '' ? active.stepId : active.id,
-          name: active.title,
-          skills,
-          ...(goal === undefined || goal === '' ? {} : { goal }),
-          ...(readOnly === undefined ? {} : { readOnly }),
-          ...(agent === undefined ? {} : { agent }),
-        }
-        return {
-          ...(flow === undefined ? {} : { flow }),
-          ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
-          step,
-          stepIndex: activeIdx >= 0 ? activeIdx : 0,
-          stepCount: Math.max(1, job.plan.length),
-        }
-      }
-      return {
-        ...(flow === undefined ? {} : { flow }),
-        ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
-      }
-    }
     if (flow === undefined || ticket.flow === undefined) return {}
-    const step = flow.steps[ticket.flow.stageIndex]
     return {
       flow,
       pipelineName: flow.name,
-      ...(step === undefined ? {} : { step }),
-      stepIndex: ticket.flow.stageIndex,
-      stepCount: Math.max(flow.steps.length, ticket.flow.stageIndex + 1),
+      stepIndex: 0,
+      stepCount: 1,
     }
   }
 
@@ -1861,11 +1804,11 @@ export class DshManagerExecutor extends TypertRemoteService {
     const repoRoot = decision.repoRoot
     const hasGitRepo = repoRoot !== undefined && existsSync(join(repoRoot, '.git'))
     let mode: 'worktree' | 'in-place' | 'none'
-    if (flow?.workspaceMode === 'in-place') {
+    if (ticket.workspaceMode === 'in-place') {
       mode = 'in-place'
     } else if (plan?.mode !== undefined) {
       mode = plan.mode
-    } else if (flow?.workspaceMode === 'worktree') {
+    } else if (ticket.workspaceMode === 'worktree') {
       mode = hasGitRepo ? 'worktree' : 'in-place'
     } else {
       mode = hasGitRepo ? 'worktree' : (repoRoot !== undefined ? 'in-place' : 'none')
@@ -1985,8 +1928,14 @@ export class DshManagerExecutor extends TypertRemoteService {
       lines.push(`Acceptance criteria: ${ticket.acceptanceCriteria}`)
     }
     if (ticket.handoffSessionId !== undefined && ticket.handoffSessionId !== '') {
+      const snapshotPath = ticket.scratchDir === undefined
+        ? undefined
+        : sourceContextPathOf(ticket.scratchDir)
+      if (snapshotPath !== undefined && existsSync(snapshotPath)) {
+        lines.push(...renderHandoffPointer(snapshotPath))
+      }
       const originSession = this.ctx.sessions.get(ticket.handoffSessionId as SessionId)
-      if (originSession !== undefined) {
+      if (originSession !== undefined && snapshotPath !== undefined && !existsSync(snapshotPath)) {
         const userTurns: string[] = []
         for (const event of originSession.snapshotEvents()) {
           if (event.type !== 'user/message') continue

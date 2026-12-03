@@ -11,6 +11,7 @@ describe('route-graph (layoutFlowMap)', () => {
         name: '知识创作',
         enabled: true,
         when: '文章与笔记创作',
+        body: '',
         workspaceMode: 'in-place',
         steps: [
           { id: 'research', name: '资料梳理', skills: ['how'], readOnly: true },
@@ -25,6 +26,7 @@ describe('route-graph (layoutFlowMap)', () => {
         name: '停用流程',
         enabled: false,
         when: 'disabled',
+        body: '',
         workspaceMode: 'in-place',
         steps: [{ id: 's1', name: 'S1', skills: [] }],
         createdAt: 2,
@@ -61,6 +63,7 @@ describe('route-graph edges', () => {
     name,
     enabled: true,
     when: name,
+    body: '',
     workspaceMode: 'in-place',
     steps: [{ id: `${id}-s1`, name: 'S1', skills: [] }],
     createdAt: 1,
