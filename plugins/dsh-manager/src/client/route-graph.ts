@@ -114,7 +114,7 @@ export function layoutFlowMap(input: FlowMapInput): RouteMapLayout {
         step.humanConfirm ? input.confirmLabel : undefined,
       ].filter((v): v is string => v !== undefined)
       const subtitleSource = step.skills.length > 0
-        ? step.skills.map(s => `/${s}`).join(' ')
+        ? step.skills.map((s: string) => `/${s}`).join(' ')
         : (step.goal ?? '')
       nodes.push({
         id: stepNodeId,

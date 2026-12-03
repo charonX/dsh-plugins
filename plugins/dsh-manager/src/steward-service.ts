@@ -1750,7 +1750,7 @@ export class DshManagerSteward extends TypertRemoteService {
   ): Promise<void> {
     const liveFlow = this.resolveLiveFlow(ticket.flow.pipelineId)
     const flowName = liveFlowName ?? liveFlow?.name ?? ticket.flow.pipelineName
-    if (effectiveClosePolicy(ticket, liveFlow) === 'auto'
+    if (effectiveClosePolicy(ticket, liveFlow as { readonly closePolicy?: 'human' | 'auto' } | undefined) === 'auto'
       && mergeApproval(this.attentionStore().listAttentions(), ticket.id)?.decision === 'approved') {
       await this.ctx.dshManagerBoard.finishTicket(ticket.id, Date.now(), {
         reason: 'flow done; auto-accepted (closePolicy=auto, merge approved)',

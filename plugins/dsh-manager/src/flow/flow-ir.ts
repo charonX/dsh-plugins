@@ -37,6 +37,12 @@ export const flowDefSchema = z.object({
   enabled: z.boolean().default(true),
   when: z.string().trim().min(1).max(2000),
   body: z.string().max(200_000).default(''),
+  /** @deprecated Transitional: outgoing step engine, removed with the flow engine. */
+  steps: z.array(z.any()).default([]),
+  /** @deprecated Transitional: outgoing layout hint. */
+  workspaceMode: z.string().default('auto'),
+  /** @deprecated Transitional: closing policy moving to the ticket. */
+  closePolicy: z.string().optional(),
   source: flowSourceRefSchema.optional(),
   createdAt: z.number().default(0),
   updatedAt: z.number().default(0),
@@ -56,6 +62,44 @@ export function validateFlows(flows: readonly FlowDef[]): readonly FlowDef[] {
   return flows
 }
 
+
+/** @deprecated Transitional: step metadata is being removed with the flow engine. */
+export const AGENT_KINDS = ['builtin', 'claude-code', 'codex', 'agy', 'cursor', 'pi'] as const
+/** @deprecated Transitional: layout modes moved to the ticket. */
+export const WORKSPACE_MODES = ['auto', 'in-place', 'worktree'] as const
+/** @deprecated Transitional: agent binding schema kept for the outgoing job planner. */
+export const flowAgentBindingSchema = z.object({ kind: z.string(), provider: z.string().optional(), model: z.string().optional() })
+/** @deprecated Transitional alias kept for the outgoing executor. */
+export type AgentKind = (typeof AGENT_KINDS)[number]
+/** @deprecated Transitional step shape kept for the outgoing executor. */
+export interface FlowStepDef {
+  readonly id: string
+  readonly name: string
+  readonly skills: readonly string[]
+  readonly goal?: string
+  readonly readOnly?: boolean
+  readonly agent?: FlowAgentBinding
+  readonly optional?: boolean
+  readonly humanVerify?: boolean
+  readonly humanConfirm?: boolean
+  readonly preflight?: boolean
+  readonly onFail?: unknown
+  readonly [key: string]: unknown
+  readonly stepId?: string
+}
+/** @deprecated Transitional agent binding kept for the outgoing executor. */
+export interface FlowAgentBinding {
+  readonly kind: AgentKind
+  readonly provider?: string
+  readonly model?: string
+}
+/** @deprecated Transitional option shape kept for the client. */
+export interface AgentKindOption { readonly kind: AgentKind; readonly label?: string; readonly command?: string; readonly [key: string]: unknown }
+/** @deprecated Transitional option shape kept for the client. */
+export interface ModelProviderOptions { readonly providers: readonly { readonly id: string; readonly models: readonly string[] }[] }
+/** @deprecated Transitional slash-command shape kept for the client. */
+export interface AgentSlashCommand { readonly name: string; readonly description?: string }
+
 export const flowIdSchema = z.object({
   flowId: z.string().trim().min(1),
 })
@@ -66,6 +110,12 @@ export const flowInputSchema = z.object({
   enabled: z.boolean().optional(),
   when: z.string().trim().min(1).max(2000),
   body: z.string().max(200_000).default(''),
+  /** @deprecated Transitional: outgoing step engine, removed with the flow engine. */
+  steps: z.array(z.any()).default([]),
+  /** @deprecated Transitional: outgoing layout hint. */
+  workspaceMode: z.string().default('auto'),
+  /** @deprecated Transitional: closing policy moving to the ticket. */
+  closePolicy: z.string().optional(),
 })
 export type FlowInput = z.infer<typeof flowInputSchema>
 
