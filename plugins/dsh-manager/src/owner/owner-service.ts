@@ -73,6 +73,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class DshManagerOwner extends Service {
+  static inject = ['agents', 'agentPresets', 'sessions', 'sandboxPolicy']
   private readonly live = new Map<string, AgentHandle>()
   private readonly driving = new Map<string, Promise<void>>()
   private disposed = false
@@ -95,8 +96,7 @@ export class DshManagerOwner extends Service {
   }
 
   /** Register the owner preset and resume tickets a previous process left running. */
-  async start(): Promise<void> {
-    console.error('[boot] owner.start begin')
+  protected async [Service.init](): Promise<void> {
     const unregister = await this.ctx.agentPresets.register({
       id: OWNER_PRESET_ID,
       name: 'Dsh Manager Owner',
@@ -105,11 +105,10 @@ export class DshManagerOwner extends Service {
         { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' },
         { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: { __jsExpr: "process.platform === 'win32'" } },
         { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh', disabled: { __jsExpr: "process.platform !== 'win32'" } },
-        { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent' },
+        { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent' } },
         { id: 'present', name: '@deepseek-ai/dsh-tool-present' },
       ],
     })
-    console.error('[boot] preset registered')
     this.ctx.effect(() => unregister, 'dsh-manager: unregister owner preset')
     this.ctx.effect(() => async () => {
       this.disposed = true
