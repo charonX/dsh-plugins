@@ -75,6 +75,7 @@ declare module '@deepseek-ai/cordis' {
 export class DshManagerOwner extends Service {
   static inject = ['agents', 'agentPresets', 'sessions', 'sandboxPolicy']
   private readonly live = new Map<string, AgentHandle>()
+  private readonly runs = new Set<Promise<void>>()
   private readonly driving = new Map<string, Promise<void>>()
   private disposed = false
 
@@ -112,6 +113,7 @@ export class DshManagerOwner extends Service {
     this.ctx.effect(() => unregister, 'dsh-manager: unregister owner preset')
     this.ctx.effect(() => async () => {
       this.disposed = true
+      await Promise.allSettled([...this.runs])
       for (const handle of this.live.values()) await handle.dispose().catch(() => {})
       this.live.clear()
     }, 'dsh-manager: dispose owner sessions')
@@ -122,6 +124,15 @@ export class DshManagerOwner extends Service {
         void this.recover(ticket)
       }
     } catch { /* board not mounted yet: recovery runs on the first routed ticket */ }
+  }
+
+  /** Track a background turn so disposal can settle it before the handles close. */
+  private track(run: Promise<void>): void {
+    this.runs.add(run)
+    void run.catch(error => {
+      if (this.disposed) return
+      this.ctx.logger?.warn(`dsh-manager: owner turn failed: ${String(error)}`)
+    }).finally(() => { this.runs.delete(run) })
   }
 
   /** Start the owner turn for one ticket (ticket creation calls this). */
@@ -148,7 +159,7 @@ export class DshManagerOwner extends Service {
     })
     await this.writePhase(ticket, prepared.scratchDir, 'running')
     prepared.agent.followup(createUserMessage({ content: [{ type: 'text', text: seed.text }], source: { kind: 'user' } }))
-    void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
+    this.track(this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir))
     return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
 
@@ -159,7 +170,7 @@ export class DshManagerOwner extends Service {
     if (message.trim() !== '') {
       prepared.agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind: 'user' } }))
       await this.writePhase(ticket, prepared.scratchDir, 'running')
-      void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
+      this.track(this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir))
     }
     return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
@@ -182,7 +193,7 @@ export class DshManagerOwner extends Service {
         content: [{ type: 'text', text: interruptedNotice('进程重启，上一次 owner turn 未完成') }],
         source: { kind: 'user' },
       }))
-      void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
+      this.track(this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir))
     } catch (error) {
       this.ctx.logger?.warn('dsh-manager: owner recovery failed for %s: %s', ticket.id, error instanceof Error ? error.message : String(error))
     }
