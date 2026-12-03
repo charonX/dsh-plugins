@@ -40,11 +40,9 @@ import { DshManagerSources } from './sources-service.ts'
 import { DshManagerSteward, StewardConfig as StewardConfigSchema, type StewardConfig } from './steward-service.ts'
 import { DshManagerWatchdog, WatchdogConfig as WatchdogConfigSchema, type WatchdogConfig } from './watchdog-service.ts'
 import { createDomainDispatchStore } from './dispatch/storage-store.ts'
-import { jobDomain } from './job/job-domain.ts'
 import { sessionDomain } from './session/session-domain.ts'
 import { createDomainSessionStore } from './session/session-store.ts'
 import type { SessionAttemptStore } from './session/governor.ts'
-import { createDomainJobStore, type JobStorePort } from './job/job-store.ts'
 import type { DispatchStorePort } from './dispatch/dispatch-core.ts'
 import type { TicketLinkView } from './dispatch/wire-types.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from './flow/flow-core.ts'
@@ -101,7 +99,6 @@ export class DshManagerBoard extends TypertRemoteService {
 
   private domain?: Domain<typeof boardDomain>
 
-  private jobDomain?: Domain<typeof jobDomain>
 
   private sessionDomain?: Domain<typeof sessionDomain>
 
@@ -114,13 +111,10 @@ export class DshManagerBoard extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(boardDomain)
-    const jobs = await this.ctx.storageDomain.open(jobDomain)
     const sessions = await this.ctx.storageDomain.open(sessionDomain)
     this.domain = domain
-    this.jobDomain = jobs
     this.sessionDomain = sessions
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close board domain')
-    this.ctx.effect(() => async () => { await jobs.close() }, 'dsh-manager: close job domain')
     this.ctx.effect(() => async () => { await sessions.close() }, 'dsh-manager: close session domain')
     // One pass over ledgers written before capture-side dedupe existed; it
     // marks each record so the next boot skips it.
@@ -152,10 +146,6 @@ export class DshManagerBoard extends TypertRemoteService {
   }
 
   /** The job-plan store the Steward and Executor drive; the board owns the domain. */
-  jobStore(): JobStorePort {
-    return createDomainJobStore(this.jobDomain!)
-  }
-
   /** The attempt/ledger store behind the session governor; the board owns the domain. */
   sessionStore(): SessionAttemptStore {
     return createDomainSessionStore(this.sessionDomain!)
@@ -701,18 +691,12 @@ export class DshManagerBoard extends TypertRemoteService {
     const waitingOn = unresolvedDependencies(allRecords, record)
     const lastActivity = this.lastActivityOf(record.id)
     const live = record.flow === undefined ? undefined : this.resolveLivePipeline(record.flow.pipelineId)
-    const job = this.jobDomain === undefined ? undefined : this.jobStore().getJob(record.id)
     const flow = record.flow === undefined ? undefined : {
       ...record.flow,
       ...(live === undefined ? {} : { pipelineName: live.name }),
-      ...(job !== undefined && job.plan.length > 0
-        ? {
-          stageIndex: Math.min(job.cursor, job.plan.length - 1),
-          stageCount: job.plan.length,
-        }
-        : live === undefined ? {} : {
-          stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
-        }),
+      ...(live === undefined ? {} : {
+        stageCount: Math.max(live.stageCount, record.flow.stageIndex + 1),
+      }),
     }
     const workspaceRegistry = (this.ctx as unknown as {
       get?: (name: string) => { get?: (id: string) => { title?: string } | undefined } | undefined

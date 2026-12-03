@@ -66,7 +66,6 @@ import { flowChain, flowTimelineOf, type FlowTimelineView } from './flow/flow-co
 import { appendTimelineEvent, artifactsOf, type TimelineActivity } from './timeline/timeline-core.ts'
 import { backfillTimeline, type TimelineEvent } from './timeline/timeline-core.ts'
 import { unresolvedDependencies } from './board/dependency-core.ts'
-import { activeNode } from './job/job-plan.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -924,7 +923,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
       return this.viewOf(record, session)
     })
-    const job = this.ctx.dshManagerBoard.jobStore().getJob(input.ticketId)
     return {
       ticket,
       dispatches,
@@ -932,26 +930,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       changes,
       events,
       ...this.followUpLinks(input.ticketId),
-      ...(job === undefined ? {} : {
-        job: {
-          ticketId: job.ticketId,
-          ...(job.pipelineName === undefined ? {} : { pipelineName: job.pipelineName }),
-          cursor: job.cursor,
-          nodes: job.plan.map(node => ({
-            id: node.id,
-            title: node.title,
-            stepId: node.stepId,
-            optional: node.optional,
-            humanVerify: node.humanVerify,
-            status: node.status,
-            attempts: node.attempts,
-            dispatchCount: node.dispatchIds.length,
-            skipReason: node.skipReason,
-            summary: node.summary,
-          })),
-          context: job.context.map(entry => ({ at: entry.at, kind: entry.kind, text: entry.text })),
-        },
-      }),
     }
   }
 

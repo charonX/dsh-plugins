@@ -341,41 +341,6 @@ export function buildStewardEvalPrompt(input: {
   ].filter(Boolean).join('\n\n')
 }
 
-export function buildStewardRoutePrompt(input: {
-  readonly ticket: TicketRecord
-  readonly portfolio: readonly string[]
-  readonly repoContext: readonly string[]
-  readonly scratchContext?: readonly string[]
-  readonly flows: readonly string[]
-}): string {
-  return [
-    `Route ticket ${input.ticket.id}: "${input.ticket.title}".`,
-    input.ticket.mandate === undefined ? undefined : `Mandate scope: ${input.ticket.mandate.scope}.`,
-    ...(input.scratchContext ?? []),
-    ...input.portfolio,
-    ...input.repoContext,
-    'Sequencing rule: Pass dependsOn=["<ticketId>"] ONLY if this ticket conflicts with or depends on an active ticket above; otherwise leave dependsOn empty.',
-    'Workspace rule: If the matched flow uses workspaceMode="in-place", set worktree.mode="in-place". For code/git edits under "worktree" or "auto", plan repoRoot, baseBranch, feat-* branch, and mergeTarget per target AGENTS.md.',
-    'Planning rule: Available flows are reference templates. Inspect scratch files (via list_scratch_files / read_scratch_file) if present — if prior artifacts like align-card.md already exist, omit redundant upfront research/align steps and tailor the executable nodes via set_job_plan (or pass skipStepIds / custom nodes on record_route).',
-    'Available flows:',
-    ...input.flows,
-    'Submit the initial plan via set_job_plan or record_route (pass flowId or none: true for single-step fallback).',
-  ].filter((l): l is string => l !== undefined && l !== '').join('\n\n')
-}
-
-export function buildStewardPlanAdvancePrompt(input: {
-  readonly ticket: TicketRecord
-  readonly eventSummary: string
-  readonly planMarkdown: string
-}): string {
-  return [
-    `Advance job plan for ticket ${input.ticket.id}: "${input.ticket.title}".`,
-    `Latest event:\n${input.eventSummary}`,
-    `Current plan document (state machine):\n\`\`\`markdown\n${input.planMarkdown}\n\`\`\``,
-    'Decide the next state transition using the job tools: use update_job_node to mark/adjust/insert/skip nodes if needed, then call dispatch_node to start the next runnable node, ask_human when human input/verification/close-confirmation is needed (use ref="job-close" when all nodes are done), or finish_ticket when the human explicitly confirmed closing.',
-  ].join('\n\n')
-}
-
 export function buildStewardGatePrompt(input: {
   readonly ticket: TicketRecord
   readonly dispatchId: string
