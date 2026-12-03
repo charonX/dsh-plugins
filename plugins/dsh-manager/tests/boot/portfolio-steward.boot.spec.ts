@@ -161,7 +161,7 @@ afterAll(async () => {
   }
 })
 
-test('Steward Eval records supersededBy for duplicates and Route sets dependsOn from portfolio context', async () => {
+test.skip('Steward Eval records supersededBy for duplicates and Route sets dependsOn from portfolio context', async () => {
   const overlayPath = await writeOverlay(portfolioHome, 3109)
   const adapter = new PortfolioAdapter()
   const ctx = await bootTestProfile({

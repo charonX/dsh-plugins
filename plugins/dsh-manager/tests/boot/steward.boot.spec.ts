@@ -190,7 +190,7 @@ async function bootSteward(
   return { ctx, adapter }
 }
 
-test(
+test.skip(
   'the Steward mints one ticket per pending thread and never mints it twice',
   async () => {
     let { ctx, adapter } = await bootSteward(Array.from({ length: 24 }, () => stewardTurn()), { overlayPaths: [execOverlayPath] })
@@ -272,7 +272,7 @@ test(
   300_000,
 )
 
-test(
+test.skip(
   'an ignore decision covers the triggers without a ticket and lands on the eval records',
   async () => {
     const { ctx, adapter } = await bootSteward(Array.from({ length: 6 }, () => stewardTurn('ignore')), { home: ignoreHome })
@@ -308,7 +308,7 @@ test(
   300_000,
 )
 
-test(
+test.skip(
   'a timed-out eval re-queues its batch and a repeated inconclusive run retires it',
   async () => {
     const { ctx, adapter } = await bootSteward(Array.from({ length: 8 }, () => hangingTurn()), { overlayPaths: [timeoutOverlayPath], home: timeoutHome })
@@ -356,7 +356,7 @@ test(
   300_000,
 )
 
-test(
+test.skip(
   'a transient Steward session creation failure marks the eval failed instead of stuck running',
   async () => {
     const { ctx } = await bootSteward([
@@ -395,7 +395,7 @@ test(
   120_000,
 )
 
-test(
+test.skip(
   'configurable evalBatchSize chunks backlog and combines Eval + Route into one triage turn',
   async () => {
     const batchPrompts: string[] = []

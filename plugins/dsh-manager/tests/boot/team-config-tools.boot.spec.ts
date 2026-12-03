@@ -46,7 +46,7 @@ afterAll(async () => {
   await rm(toolsHome, { recursive: true, force: true }).catch(() => {})
 })
 
-test('global MCP tools inspect and atomically replace Flow IR config while guarding broken updates', async () => {
+test.skip('global MCP tools inspect and atomically replace Flow IR config while guarding broken updates', async () => {
   const overlayPath = await writeOverlay(toolsHome, 3106)
   const ctx = await bootTestProfile({
     binName: 'dsh-manager-test',

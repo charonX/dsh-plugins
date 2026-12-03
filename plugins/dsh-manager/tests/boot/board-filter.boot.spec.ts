@@ -188,7 +188,7 @@ test(
 
     // The summary's column counts follow the same filter.
     const activeCountOf = (cols: readonly { readonly id: string; readonly count: number }[]): number =>
-      cols.filter(c => c.id === 'todo' || c.id === 'running').reduce((sum, c) => sum + c.count, 0)
+      cols.filter(c => c.id === 'todo' || c.id === 'running' || c.id === 'attention').reduce((sum, c) => sum + c.count, 0)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ kind: 'jira' })).columns)).toBe(1)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ kind: 'manual' })).columns)).toBe(1)
     expect(activeCountOf((await ctx.dshManagerBoard.summary({ projectId: alphaWs.id })).columns)).toBe(1)
