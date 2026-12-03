@@ -24,12 +24,18 @@ import { resolveTaskScratchDir } from '../dispatch/scratch-artifacts.ts'
 import type { FlowDef } from '../flow/flow-ir.ts'
 import { buildOwnerSeed, interruptedNotice } from './owner-prompt.ts'
 import { ownerRecordOf, putOwnerRecord } from './owner-state.ts'
-import { ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
+import { ownerSessionAnchor, ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
 import { effectiveClosePolicy } from '../review/close-policy.ts'
 
 const OWNER_PRESET_ID = 'dsh-manager-owner'
 
-export interface OwnerBoardPort {
+export interface OwnerWorkspace {
+  readonly id: string
+  readonly path: string
+  attachSession?(sessionId: SessionId): Promise<void>
+}
+
+interface OwnerBoardPort {
   ticketRecord(id: string): TicketRecord | undefined
   ticketRecords(): readonly TicketRecord[]
   patchTicket(id: string, patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state'>>): Promise<TicketRecord | undefined>
@@ -224,6 +230,23 @@ export class DshManagerOwner extends Service {
     })
   }
 
+  private workspaceOf(ticket: TicketRecord): OwnerWorkspace | undefined {
+    const projectId = ticket.projectId
+    if (projectId === undefined || projectId === '') return undefined
+    const registry = this.service<{ get?(id: string): OwnerWorkspace | undefined } | undefined>('workspaceRegistry') ?? undefined
+    const workspace = registry?.get?.(projectId)
+    if (workspace === undefined) return undefined
+    return workspace.path === '' ? undefined : workspace
+  }
+
+  private workingDirectoryService(): { set?(agent: Agent, path: string): Promise<string> } | undefined {
+    try {
+      return this.service<{ set?(agent: Agent, path: string): Promise<string> }>('workingDirectory')
+    } catch {
+      return undefined
+    }
+  }
+
   private workingDirOf(ticket: TicketRecord): string {
     const planned = ticket.worktree?.path
     if (planned !== undefined && existsSync(planned)) return realpathSync(planned)
@@ -239,11 +262,22 @@ export class DshManagerOwner extends Service {
     if (existing !== undefined) return { agent: existing.agent, sessionId, scratchDir, cwd }
     const agentOptions = resolveAgentModelOptions(this.ctx)
     const setup = this.makeSetup(ticket, sessionId)
+    const workspace = this.workspaceOf(ticket)
+    const workingDirectory = this.workingDirectoryService()
+    // Harness `workspace.attachSession` requires `header.cwd === workspace.path`.
+    // Anchor a fresh owner session to the mapped workspace root and move the
+    // agent into the ticket directory afterwards, so the session groups under
+    // its project instead of "Ungrouped".
+    const sessionMetaCwd = ownerSessionAnchor({
+      cwd,
+      ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
+      canSwitchWorkingDirectory: workingDirectory?.set !== undefined,
+    })
     let handle: AgentHandle
     try {
       handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
     } catch {
-      handle = await this.ctx.agents.create({ sessionId, agentOptions, meta: { cwd }, setup })
+      handle = await this.ctx.agents.create({ sessionId, agentOptions, meta: { cwd: sessionMetaCwd }, setup })
     }
     this.live.set(sessionId, handle)
     this.ctx.effect(() => async () => {
@@ -258,6 +292,16 @@ export class DshManagerOwner extends Service {
       this.grantRoot(sessionId, scratchDir)
     }
     this.titleSession(session, ticket)
+    if (workspace !== undefined && sessionMetaCwd === workspace.path && typeof workspace.attachSession === 'function') {
+      await workspace.attachSession(sessionId).catch(error => {
+        this.ctx.logger?.warn('dsh-manager: failed to attach owner session %s to workspace %s: %s', sessionId, workspace.id, String(error))
+      })
+    }
+    if (workingDirectory?.set !== undefined && cwd !== sessionMetaCwd) {
+      await workingDirectory.set(handle.agent, cwd).catch(error => {
+        this.ctx.logger?.warn('dsh-manager: failed to switch owner working directory to %s: %s', cwd, String(error))
+      })
+    }
     await this.board.patchTicket(ticket.id, { ownerSessionId: sessionId as string, state: 'running' })
     return { agent: handle.agent, sessionId, scratchDir, cwd }
   }

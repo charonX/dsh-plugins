@@ -50,3 +50,22 @@ export function ownerSessionTitleOf(ticketId: string, title: string): string {
   const trimmed = title.trim().replace(/\s+/g, ' ').slice(0, 60)
   return trimmed === '' ? `Owner ${ticketId}` : `Owner ${ticketId} · ${trimmed}`
 }
+
+/**
+ * Pick the `meta.cwd` a fresh owner session is created with.
+ *
+ * The harness only attaches a session to a workspace when `header.cwd` equals
+ * the workspace path; a session created straight in a sub-directory stays
+ * ungrouped. Anchor to the workspace when the live working-directory service
+ * can move the agent into the ticket directory right after creation.
+ */
+export function ownerSessionAnchor(input: {
+  readonly cwd: string
+  readonly workspacePath?: string
+  readonly canSwitchWorkingDirectory: boolean
+}): string {
+  const workspacePath = input.workspacePath
+  if (workspacePath === undefined || workspacePath === '') return input.cwd
+  if (input.cwd === workspacePath || input.canSwitchWorkingDirectory) return workspacePath
+  return input.cwd
+}
