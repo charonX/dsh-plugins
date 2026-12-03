@@ -278,12 +278,26 @@ function describePayload(payload: unknown): string | undefined {
 }
 
 /** Keyword overlap between a playbook's `when` text and the ticket text. */
-function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[]): FlowDef | undefined {
+/** Split a playbook trigger into ASCII words and CJK bigrams so Chinese phrases still match. */
+function whenTokensOf(when: string): string[] {
+  const tokens: string[] = []
+  for (const segment of when.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/u)) {
+    if (segment.length < 2) continue
+    if (/^[a-z0-9]+$/u.test(segment)) {
+      tokens.push(segment)
+      continue
+    }
+    for (let index = 0; index + 2 <= segment.length; index += 1) tokens.push(segment.slice(index, index + 2))
+  }
+  return tokens
+}
+
+export function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[]): FlowDef | undefined {
   if (flows.length <= 1) return flows[0]
   const haystack = `${ticket.title} ${ticket.mandate?.scope ?? ''} ${ticket.acceptanceCriteria ?? ''}`.toLowerCase()
   let best: { flow: FlowDef; score: number } | undefined
   for (const flow of flows) {
-    const tokens = flow.when.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/u).filter(token => token.length >= 2)
+    const tokens = whenTokensOf(flow.when)
     const score = tokens.reduce((sum, token) => (haystack.includes(token) ? sum + 1 : sum), 0)
     if (best === undefined || score > best.score) best = { flow, score }
   }
