@@ -1,5 +1,6 @@
 /** The kanban board page occupying a main panel. */
 import { useEffect, useRef, useState } from 'react'
+import { consumePendingTicket, subscribeOpenTicket } from './open-ticket.ts'
 import type { DragEvent } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -130,6 +131,12 @@ export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotific
   const notifications = useNotifications(snapshot => snapshot)
   // Opening the board page has seen the feed; the badge clears.
   useEffect(() => { onMarkSeen() }, [onMarkSeen])
+  // A "back to ticket" click may arrive before or after this panel mounts.
+  useEffect(() => {
+    const pending = consumePendingTicket()
+    if (pending !== undefined) setOpenTicketId(pending)
+    return subscribeOpenTicket(setOpenTicketId)
+  }, [])
   const { toasts: toastNotifications, dismiss: dismissToast } = useToastFeed(notifications)
   if (snapshot.status === 'error') {
     return (

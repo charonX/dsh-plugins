@@ -10,6 +10,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import { createElement, type ReactElement } from 'react'
+import { requestOpenTicket } from './open-ticket.ts'
 import { ManagerPage } from './ManagerPage.tsx'
 import { BoardNavIcon } from './NavIcon.tsx'
 import { createBoardSource } from './board-source.ts'
@@ -325,6 +327,31 @@ export function registerUi(ctx: ClientContext): void {
       },
     }),
   }, ManagerPage)), 'dsh-manager: manager panel')
+  // Owner conversations carry their ticket id in the session id, so the action
+  // needs no board lookup and stays available while the board is closed.
+  // The slot lands in the session header (harness >= 0.2.3); older type
+  // packages omit it, hence the widened name.
+  const OWNER_SESSION_PREFIX = 'dsh-manager-owner-'
+  const OwnerBackToTicket = ({ ticketId }: { readonly ticketId?: string }): ReactElement | null => {
+    if (ticketId === undefined) return null
+    return createElement('button', {
+      type: 'button',
+      'data-dsh-manager-back': ticketId,
+      onClick: () => {
+        requestOpenTicket(ticketId)
+        const layout = ctx.get('layout') as { selectPanel?: (panelId: string) => void } | undefined
+        layout?.selectPanel?.(PANEL_ID)
+      },
+    }, `← 回到工单 ${ticketId}`)
+  }
+  ctx.effect(() => ctx.slots.inject('conversation.session.header.actions' as never, () => ctx.slots.register({
+    name: 'conversation.session.header.actions' as never,
+    id: 'dsh-manager-owner-back',
+    inject: (sessionId: unknown): { ticketId?: string } => {
+      const id = String(sessionId)
+      return id.startsWith(OWNER_SESSION_PREFIX) ? { ticketId: id.slice(OWNER_SESSION_PREFIX.length) } : {}
+    },
+  } as never, OwnerBackToTicket as never)), 'dsh-manager: owner back-to-ticket action')
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,
