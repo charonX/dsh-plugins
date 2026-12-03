@@ -104,6 +104,7 @@ function textOf(blocks: readonly { readonly type?: string; readonly text?: strin
 /** Collect the human turns and assistant text a snapshot should carry. */
 export function extractSourceTurns(session: SnapshotSessionLike): SourceTurn[] {
   const turns: SourceTurn[] = []
+  if (typeof session.snapshotEvents !== 'function') return turns
   for (const event of session.snapshotEvents()) {
     if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
     const data = event.data
