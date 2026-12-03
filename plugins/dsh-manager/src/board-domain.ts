@@ -221,6 +221,8 @@ export interface TicketView {
   readonly worktree?: TicketWorktreePlan
   /** Shared scratch directory for intermediate process artifacts. */
   readonly scratchDir?: string
+  /** Durable owner session driving this ticket, when one has been started. */
+  readonly ownerSessionId?: string
   /** Prerequisite ticket IDs configured on this ticket. */
   readonly dependsOn?: readonly string[]
   /** Unresolved prerequisite tickets currently blocking dispatch. */

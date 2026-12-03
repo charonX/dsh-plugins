@@ -226,7 +226,7 @@ select.manualInput {
   border: none;
   background: none;
   padding: 0;
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
@@ -414,7 +414,7 @@ select.manualInput {
 }
 
 a.cardTitle {
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
   text-decoration: none;
 }
 
@@ -473,7 +473,7 @@ a.cardTitle:hover {
 }
 
 .fanIn a {
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
 }
 
 /* --- Ticket detail overlay --------------------------------------------- */
@@ -530,6 +530,20 @@ a.cardTitle:hover {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.detailOwnerLink {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--dsw-alias-brand-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.detailOwnerLink:hover {
+  text-decoration: underline;
 }
 
 .detailLiveBadge {
@@ -932,7 +946,7 @@ a.cardTitle:hover {
   cursor: pointer;
   font: inherit;
   font-size: 11px;
-  color: var(--dsw-alias-link);
+  color: var(--dsw-alias-brand-primary);
 }
 
 .detailChangeFile:hover {

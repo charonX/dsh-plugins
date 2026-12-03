@@ -387,6 +387,18 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
               {resolvedProjectName !== undefined ? <span>{resolvedProjectName}</span> : null}
               {worktree?.branch !== undefined ? <span className={css.wbBranch}>{worktree.branch}</span> : null}
               <span>{t('board.workbench.turns', { n: turns.length })}</span>
+              {detail?.ticket.ownerSessionId !== undefined && actions.onOpenSession !== undefined
+                ? (
+                  <button
+                    type="button"
+                    className={css.detailOwnerLink}
+                    data-dsh-manager-owner-session={detail.ticket.ownerSessionId}
+                    onClick={() => { actions.onOpenSession?.(detail.ticket.ownerSessionId as string) }}
+                  >
+                    {t('board.detail.ownerSession')}
+                  </button>
+                )
+                : null}
               {hasActiveDispatch ? <span className={css.detailLiveBadge}>{t('board.detail.live')}</span> : null}
             </div>
           </div>

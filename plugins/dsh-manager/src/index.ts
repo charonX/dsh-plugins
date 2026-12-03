@@ -738,6 +738,7 @@ export class DshManagerBoard extends TypertRemoteService {
       ...(flow === undefined ? {} : { flow }),
       ...(record.worktree === undefined ? {} : { worktree: record.worktree }),
       ...(record.scratchDir === undefined ? {} : { scratchDir: record.scratchDir }),
+      ...(record.ownerSessionId === undefined ? {} : { ownerSessionId: record.ownerSessionId }),
       ...(record.dependsOn === undefined || record.dependsOn.length === 0 ? {} : { dependsOn: record.dependsOn }),
       ...(waitingOn.length === 0 ? {} : { waitingOn }),
       ...(record.supersededBy === undefined ? {} : { supersededBy: record.supersededBy }),
