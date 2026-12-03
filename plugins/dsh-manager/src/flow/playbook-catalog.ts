@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
-import { WORKSPACE_MODES, type DiscoveredPlaybook, type FlowDef, type WorkspaceMode } from './flow-ir.ts'
+import type { DiscoveredPlaybook, FlowDef } from './flow-ir.ts'
 import { compilePlaybookToFlow, type PlaybookCompileMethod } from './playbook-compiler.ts'
 import { discoverWorkspaceSkills, loadSkillMarkdown, type HostSkillsPort } from '../dispatch/workspace-skills.ts'
 
@@ -43,12 +43,10 @@ function parsePlaybookMeta(content: string, fallbackId: string): {
   readonly id: string
   readonly name: string
   readonly when: string
-  readonly workspaceMode: WorkspaceMode
 } {
   let id = fallbackId
   let name = fallbackId
   let when = ''
-  let workspaceMode: WorkspaceMode = 'in-place'
 
   const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
   if (fmMatch?.[1] !== undefined) {
@@ -64,12 +62,6 @@ function parsePlaybookMeta(content: string, fallbackId: string): {
         const rawWhen = parsed['when'] ?? parsed['description']
         if (typeof rawWhen === 'string' && rawWhen.trim() !== '') {
           when = rawWhen.trim()
-        }
-        if (
-          typeof parsed['workspaceMode'] === 'string'
-          && (WORKSPACE_MODES as readonly string[]).includes(parsed['workspaceMode'])
-        ) {
-          workspaceMode = parsed['workspaceMode'] as WorkspaceMode
         }
       }
     } catch {
@@ -90,7 +82,7 @@ function parsePlaybookMeta(content: string, fallbackId: string): {
     when = (firstParagraph ?? name).replace(/\s+/g, ' ').slice(0, 240)
   }
 
-  return { id, name, when, workspaceMode }
+  return { id, name, when }
 }
 
 /** Resolve the plugin-bundled `playbooks/` fallback directory across source (`src/`) and built (`lib/`) layouts. */
@@ -181,7 +173,6 @@ async function readPlaybooksFromDir(
       id: meta.id,
       name: meta.name,
       when: meta.when,
-      workspaceMode: meta.workspaceMode,
       source,
       ref: portableRef,
       path: displayPath,
@@ -220,7 +211,6 @@ export function toDiscoveredPlaybookView(entry: DiscoveredPlaybookEntry): Discov
     id: entry.id,
     name: entry.name,
     when: entry.when,
-    workspaceMode: entry.workspaceMode,
     source: entry.source,
     ref: entry.ref,
     path: entry.path,
@@ -295,9 +285,6 @@ export async function discoverAndCompileDefaultPlaybooks(options?: {
   const effectiveCwd = cwd ?? process.cwd()
   const now = options?.now ?? Date.now()
   const catalog = await discoverPlaybooks(cwd)
-  const skills = await discoverWorkspaceSkills(effectiveCwd, options?.hostSkills)
-  const availableSkillNames = skills.map(skill => skill.name)
-
   const byId = new Map(catalog.map(item => [item.id, item]))
   const selected = DEFAULT_PLAYBOOK_IDS
     .map(id => byId.get(id))
@@ -311,7 +298,6 @@ export async function discoverAndCompileDefaultPlaybooks(options?: {
       ref: entry.ref,
       content: entry.content,
       flowId: entry.id,
-      availableSkillNames,
       now: now + i,
     })
     compiled.push({ flow: result.flow, method: result.method })

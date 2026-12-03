@@ -1,14 +1,12 @@
 /**
- * The Flow facility: manages Flow IR definitions, built-in domain-agnostic presets,
- * one-shot Playbook compilation with hash caching, unified Skill catalog discovery
- * (`ctx.skills` + workspace), and execution backend / model probing.
+ * The Flow facility: manages Flow manifests (id/name/when/body), one-shot
+ * Playbook compilation with hash caching, and the unified Skill catalog
+ * discovery (`ctx.skills` + workspace).
  */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-subprocess'
 import z from '@deepseek-ai/schemastery'
-import { queryAgentKindOptions, resolveExternalAgentsPort } from './dispatch/cli-backend.ts'
 import {
   discoverWorkspaceSkills,
   type DiscoveredSkill,
@@ -27,9 +25,6 @@ import {
   flowPresetApplyInputSchema,
   flowSyncPlaybookInputSchema,
   flowUpdateInputSchema,
-  materializeCompiledPlaybook,
-  normalizeStepInputs,
-  type AgentKindOption,
   type DiscoveredPlaybook,
   type FlowDef,
   type FlowIdInput,
@@ -38,7 +33,6 @@ import {
   type FlowPresetApplyInput,
   type FlowSyncPlaybookInput,
   type FlowUpdateInput,
-  type ModelProviderOptions,
 } from './flow/flow-ir.ts'
 import { compilePlaybookToFlow } from './flow/playbook-compiler.ts'
 import type { TeamConfigStatusView } from './team-config/team-config-core.ts'
@@ -46,7 +40,7 @@ import type {} from './team-config-service.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Unified Flow IR, Skill catalog, and Playbook compiler facility. */
+    /** Unified Flow manifest, Skill catalog, and Playbook compiler facility. */
     dshManagerFlow: DshManagerFlow
   }
 }
@@ -67,8 +61,17 @@ export const FlowServiceConfig: z<FlowServiceConfig> = z.object({
   playbookCwd: z.string(),
 })
 
+function uniqueFlowName(baseName: string, existingNames: ReadonlySet<string>): string {
+  if (!existingNames.has(baseName)) return baseName
+  let idx = 2
+  while (existingNames.has(`${baseName} (${idx})`)) {
+    idx += 1
+  }
+  return `${baseName} (${idx})`
+}
+
 export class DshManagerFlow extends TypertRemoteService {
-  static inject = ['dshManagerTeamConfig', 'llm']
+  static inject = ['dshManagerTeamConfig']
 
   static Config: z<FlowServiceConfig> = FlowServiceConfig
 
@@ -119,15 +122,12 @@ export class DshManagerFlow extends TypertRemoteService {
   async flowAdd(rawInput: FlowInput): Promise<{ readonly flow: FlowDef }> {
     const input = flowInputSchema.parse(rawInput)
     const now = Date.now()
-    const steps = normalizeStepInputs(input.steps)
     const record = flowDefSchema.parse({
       id: `flow-${crypto.randomUUID()}`,
       name: input.name,
       enabled: input.enabled ?? true,
       when: input.when,
-      workspaceMode: input.workspaceMode ?? 'in-place',
-      ...(input.closePolicy === undefined ? {} : { closePolicy: input.closePolicy }),
-      steps,
+      body: input.body,
       createdAt: now,
       updatedAt: now,
     })
@@ -147,15 +147,12 @@ export class DshManagerFlow extends TypertRemoteService {
   async flowUpdate(rawInput: FlowUpdateInput): Promise<{ readonly flow: FlowDef }> {
     const input = flowUpdateInputSchema.parse(rawInput)
     const current = this.require(input.flowId)
-    const steps = input.steps === undefined ? current.steps : normalizeStepInputs(input.steps)
     const next = flowDefSchema.parse({
       ...current,
       ...(input.name === undefined ? {} : { name: input.name }),
       ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
       ...(input.when === undefined ? {} : { when: input.when }),
-      ...(input.workspaceMode === undefined ? {} : { workspaceMode: input.workspaceMode }),
-      ...(input.closePolicy === null ? { closePolicy: undefined } : input.closePolicy === undefined ? {} : { closePolicy: input.closePolicy }),
-      steps,
+      ...(input.body === undefined ? {} : { body: input.body }),
       updatedAt: Date.now(),
     })
     try {
@@ -181,50 +178,16 @@ export class DshManagerFlow extends TypertRemoteService {
     return { removed: true }
   }
 
-  @Remote
-  async flowPresetApply(rawInput: FlowPresetApplyInput): Promise<{
-    readonly flow: FlowDef
-    readonly status: TeamConfigStatusView
-  }> {
-    const input = flowPresetApplyInputSchema.parse(rawInput)
-    const cwd = this.defaultCwd()
-    const hostSkills = this.hostSkills()
-    const [catalog, availableSkills] = await Promise.all([
-      discoverPlaybooks(cwd),
-      discoverWorkspaceSkills(cwd, hostSkills).catch(() => []),
-    ])
-    const entry = catalog.find(item => item.id === input.presetId)
-    if (entry === undefined) {
-      throw new RemoteError('dshManager/flow-invalid', `unknown preset "${input.presetId}"`, {
-        reason: `unknown preset "${input.presetId}"`,
-      })
-    }
-    const compiled = await compilePlaybookToFlow({
-      kind: 'file',
-      ref: entry.ref,
-      content: entry.content,
-      availableSkillNames: availableSkills.map(s => s.name),
-    })
-    let created!: FlowDef
-    await this.ctx.dshManagerTeamConfig.mutate((doc) => {
-      created = materializeCompiledPlaybook(doc.flows, compiled.flow)
-      return { ...doc, flows: [...doc.flows, created] }
-    })
-    return { flow: created, status: this.ctx.dshManagerTeamConfig.status() }
-  }
-
-  /** Compile a Playbook Skill or Markdown file once into a cached Flow IR entry. */
+  /** Import a Playbook Skill or Markdown file as a manifest (compiled once, cached by hash). */
   @Remote
   async flowImportPlaybook(rawInput: FlowImportPlaybookInput): Promise<{
     readonly flow: FlowDef
     readonly cacheHit: boolean
-    readonly method: 'cache' | 'frontmatter' | 'markdown' | 'llm'
     readonly status: TeamConfigStatusView
   }> {
     const input = flowImportPlaybookInputSchema.parse(rawInput)
     const cwd = input.cwd ?? this.defaultCwd()
     const hostSkills = this.hostSkills()
-    const availableSkills = await discoverWorkspaceSkills(cwd, hostSkills).catch(() => [])
     let content = input.content
     let resolvedRef = input.ref
     if (content === undefined || content.trim() === '') {
@@ -247,9 +210,7 @@ export class DshManagerFlow extends TypertRemoteService {
       kind: input.kind === 'markdown' ? 'file' : input.kind,
       ref: resolvedRef,
       content,
-      availableSkillNames: availableSkills.map(s => s.name),
       ...(existing === undefined ? {} : { existingFlow: existing }),
-      ...(input.useLlm === true ? { compileWithLlm: prompt => this.runPlaybookLlmExtract(prompt) } : {}),
     })
     if (!result.cacheHit) {
       await this.ctx.dshManagerTeamConfig.mutate((doc) => {
@@ -265,30 +226,26 @@ export class DshManagerFlow extends TypertRemoteService {
     return {
       flow: result.flow,
       cacheHit: result.cacheHit,
-      method: result.method,
       status: this.ctx.dshManagerTeamConfig.status(),
     }
   }
 
-  /** Re-check a compiled flow's source hash and refresh only if the source changed. */
+  /** Re-check a manifest's source hash and refresh only if the playbook changed. */
   @Remote
   async flowSyncPlaybook(rawInput: FlowSyncPlaybookInput): Promise<{
     readonly flow: FlowDef
     readonly cacheHit: boolean
-    readonly method: 'cache' | 'frontmatter' | 'markdown' | 'llm'
     readonly status: TeamConfigStatusView
   }> {
     const input = flowSyncPlaybookInputSchema.parse(rawInput)
     const current = this.require(input.flowId)
     if (current.source === undefined) {
-      return { flow: current, cacheHit: true, method: 'cache', status: this.ctx.dshManagerTeamConfig.status() }
+      return { flow: current, cacheHit: true, status: this.ctx.dshManagerTeamConfig.status() }
     }
     const cwd = input.cwd ?? this.defaultCwd()
-    const hostSkills = this.hostSkills()
-    const availableSkills = await discoverWorkspaceSkills(cwd, hostSkills).catch(() => [])
     let loaded: { readonly resolvedKind: 'skill' | 'file'; readonly resolvedRef: string; readonly content: string }
     try {
-      loaded = await loadPlaybookSource(current.source.kind, current.source.ref, cwd, hostSkills)
+      loaded = await loadPlaybookSource(current.source.kind, current.source.ref, cwd, this.hostSkills())
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       throw new RemoteError('dshManager/flow-invalid', reason, { reason })
@@ -297,9 +254,7 @@ export class DshManagerFlow extends TypertRemoteService {
       kind: loaded.resolvedKind,
       ref: loaded.resolvedRef,
       content: loaded.content,
-      availableSkillNames: availableSkills.map(s => s.name),
       existingFlow: current,
-      ...(input.useLlm === true ? { compileWithLlm: prompt => this.runPlaybookLlmExtract(prompt) } : {}),
     })
     if (!result.cacheHit) {
       await this.ctx.dshManagerTeamConfig.mutate(doc => ({
@@ -310,9 +265,43 @@ export class DshManagerFlow extends TypertRemoteService {
     return {
       flow: result.flow,
       cacheHit: result.cacheHit,
-      method: result.method,
       status: this.ctx.dshManagerTeamConfig.status(),
     }
+  }
+
+  /** Install a discovered Playbook as a new flow manifest under a unique name. */
+  @Remote
+  async flowPresetApply(rawInput: FlowPresetApplyInput): Promise<{
+    readonly flow: FlowDef
+    readonly status: TeamConfigStatusView
+  }> {
+    const input = flowPresetApplyInputSchema.parse(rawInput)
+    const cwd = this.defaultCwd()
+    const catalog = await discoverPlaybooks(cwd)
+    const entry = catalog.find(item => item.id === input.presetId)
+    if (entry === undefined) {
+      throw new RemoteError('dshManager/flow-invalid', `unknown preset "${input.presetId}"`, {
+        reason: `unknown preset "${input.presetId}"`,
+      })
+    }
+    const compiled = await compilePlaybookToFlow({
+      kind: 'file',
+      ref: entry.ref,
+      content: entry.content,
+    })
+    let created!: FlowDef
+    await this.ctx.dshManagerTeamConfig.mutate((doc) => {
+      const existingNames = new Set(doc.flows.map(flow => flow.name))
+      created = flowDefSchema.parse({
+        ...compiled.flow,
+        id: `flow-${crypto.randomUUID()}`,
+        name: uniqueFlowName(compiled.flow.name, existingNames),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      return { ...doc, flows: [...doc.flows, created] }
+    })
+    return { flow: created, status: this.ctx.dshManagerTeamConfig.status() }
   }
 
   /** List all discovered Playbooks (workspace `skills/playbooks/*.md` priority + plugin built-ins). */
@@ -329,47 +318,6 @@ export class DshManagerFlow extends TypertRemoteService {
     const cwd = rawInput?.cwd !== undefined && rawInput.cwd !== '' ? rawInput.cwd : this.defaultCwd()
     const skills = await discoverWorkspaceSkills(cwd, this.hostSkills())
     return { skills }
-  }
-
-  /** Available LLM providers and models for optional per-step overrides. */
-  @Remote
-  async modelOptions(): Promise<{ readonly providers: readonly ModelProviderOptions[] }> {
-    const providers = this.ctx.llm.listProviders()
-    const entries = await Promise.all(providers.map(async provider => ({
-      provider: provider.id,
-      providerName: provider.name,
-      models: await this.ctx.llm.listModels(provider.id).then(
-        models => models.map(model => ({ id: model.id, name: model.name })),
-        () => [] as readonly { id: string; name: string }[],
-      ),
-    })))
-    return { providers: entries.filter(entry => entry.models.length > 0) }
-  }
-
-  /** Available execution backends (`builtin` + external CLIs via `externalAgents` when installed). */
-  @Remote
-  async agentKindOptions(rawInput?: { readonly refresh?: boolean }): Promise<{ readonly kinds: readonly AgentKindOption[] }> {
-    const refresh = rawInput?.refresh === true
-    const kinds = await queryAgentKindOptions(resolveExternalAgentsPort(this.ctx), { refresh })
-    return { kinds }
-  }
-
-  private async runPlaybookLlmExtract(prompt: string): Promise<string> {
-    const providers = this.ctx.llm.listProviders()
-    const firstProvider = providers[0]
-    if (firstProvider === undefined) throw new Error('no LLM provider available')
-    const models = await this.ctx.llm.listModels(firstProvider.id)
-    const firstModel = models[0]
-    if (firstModel === undefined) throw new Error(`no models available for provider ${firstProvider.id}`)
-    let output = ''
-    for await (const chunk of this.ctx.llm.stream({
-      provider: firstProvider.id,
-      model: firstModel.id,
-      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-    })) {
-      if (chunk.type === 'text-delta') output += chunk.text
-    }
-    return output
   }
 }
 
