@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolCallId, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '../../src/index.ts'
@@ -157,6 +157,12 @@ test(
       title: 'Fix the login flow',
       state: expect.stringMatching(/^(todo|running)$/),
       mandate: { strength: 'explicit', scope: 'the triggered change', policyVersion: '1' },
+    })
+    // AC-1: accepting a candidate mints the ticket and starts its owner session.
+    await vi.waitFor(() => {
+      const record = ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)
+      expect(record?.ownerSessionId).toBe(`dsh-manager-owner-${tickets[0]!.id}`)
+      expect(record?.playbookId).toBeTypeOf('string')
     })
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(1)
     const decisions = await ctx.dshManagerSteward.listDecisions()
