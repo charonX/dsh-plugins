@@ -645,6 +645,35 @@ describe('board page', () => {
     }
   })
 
+  test('the ticket detail exposes the owner conversation as a visible button', async () => {
+    const openSession = vi.fn()
+    const ownerTicket = ticketOf({
+      id: 'ticket-owner',
+      title: 'Fix the login flow',
+      state: 'running',
+      ownerSessionId: 'dsh-manager-owner-ticket-owner',
+      ownerPhase: 'running',
+    })
+    const ticketDetail = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ticket: ownerTicket, dispatches: [], deliverables: [], changes: [], followUps: [] },
+    })
+    const { runtime, view } = await mountBoard(
+      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ running: 1 }) }),
+      vi.fn().mockResolvedValue({ ok: true, value: { tickets: [ownerTicket] } }),
+      { ticketDetail, uiWorkspace: { openSession } },
+    )
+    try {
+      await vi.waitFor(() => { expect(view.container.textContent).toContain('Fix the login flow') })
+      fireEvent.click(view.view.getByRole('button', { name: 'Detail' }))
+      await vi.waitFor(() => { expect(dialogEl().textContent).toContain('Fix the login flow') })
+      fireEvent.click(within(dialogEl()).getAllByRole('button', { name: 'Open chat' })[0]!)
+      await vi.waitFor(() => { expect(openSession).toHaveBeenCalledWith('dsh-manager-owner-ticket-owner') })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   test('a session the sidebar cannot reveal keeps the drawer open and explains why', async () => {
     const ticketDetail = vi.fn().mockResolvedValue({
       ok: true,
