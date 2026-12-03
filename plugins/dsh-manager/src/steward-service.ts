@@ -283,9 +283,22 @@ function describePayload(payload: unknown): string | undefined {
   return undefined
 }
 
+/** Keyword overlap between a playbook's `when` text and the ticket text. */
+function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[]): FlowDef | undefined {
+  if (flows.length <= 1) return flows[0]
+  const haystack = `${ticket.title} ${ticket.mandate?.scope ?? ''} ${ticket.acceptanceCriteria ?? ''}`.toLowerCase()
+  let best: { flow: FlowDef; score: number } | undefined
+  for (const flow of flows) {
+    const tokens = flow.when.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/u).filter(token => token.length >= 2)
+    const score = tokens.reduce((sum, token) => (haystack.includes(token) ? sum + 1 : sum), 0)
+    if (best === undefined || score > best.score) best = { flow, score }
+  }
+  return best?.flow
+}
+
 export class DshManagerSteward extends TypertRemoteService {
   /** Host services the Steward reads; notifications publish attentions, the executor dispatches & handles rework, and Flow IR supplies active workflows. */
-  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow']
+  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
 
   static Config: z<StewardConfig> = StewardConfig
 
@@ -1011,35 +1024,24 @@ export class DshManagerSteward extends TypertRemoteService {
   }
 
   /**
-   * Route one accepted ticket onto a matching Flow IR template or Steward-authored
-   * job plan, or fall back to single-step execution when no flows are enabled.
+   * Route one accepted ticket onto a playbook and start its owner session.
+   * Dependencies are still checked here; the executor is no longer consulted.
    */
   private async routeAndDispatch(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-    if (ticket === undefined || ticket.flow !== undefined) return
-    if (this.ctx.dshManagerBoard.jobStore().getJob(ticketId) !== undefined) return
+    if (ticket === undefined) return
     const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
-    if (flows.length === 0) {
-      this.note('eval-decision', `single-step fallback · ${ticketId}`)
-      await this.ctx.dshManagerExecutor.dispatchTicket({ ticketId })
+    const chosen = pickPlaybookFor(ticket, flows)
+    if (chosen !== undefined) {
+      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: chosen.id } as never)
+    }
+    const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
+    if (waitingOn.length > 0) {
+      this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${ticketId}`)
       return
     }
-    const outcome = await this.driveRouteTurn(ticket, flows)
-    if (outcome.plannedDirectly) {
-      const currentTicket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-      const waitingOn = currentTicket === undefined
-        ? []
-        : unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), currentTicket)
-      if (waitingOn.length > 0) {
-        this.note('eval-decision', `waiting (${waitingOn.length} dep) · custom plan · ${ticketId}`, outcome.promptId)
-        return
-      }
-      if (!outcome.acted) {
-        await this.withJobLock(ticketId, async () => await this.dispatchJobNode(ticketId))
-      }
-      return
-    }
-    await this.applyRoutePick(ticketId, flows, outcome.pick, outcome.promptId)
+    this.note('eval-decision', `owner start · ${chosen?.id ?? 'none'} · ${ticketId}`)
+    await this.ctx.dshManagerOwner.startTicket(ticketId)
   }
 
   /** Apply a routing decision (inline from batch triage or dedicated route turn). */

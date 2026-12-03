@@ -9,7 +9,7 @@
  * there is none.
  */
 import { existsSync, realpathSync } from 'node:fs'
-import type { Context } from '@deepseek-ai/cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
@@ -65,15 +65,24 @@ export interface OwnerSessionView {
   readonly phase: OwnerPhase
 }
 
-export class DshManagerOwner {
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** One owner session per ticket: playbook plan, subagent coordination, asks. */
+    dshManagerOwner: DshManagerOwner
+  }
+}
+
+export class DshManagerOwner extends Service {
   private readonly live = new Map<string, AgentHandle>()
   private readonly driving = new Map<string, Promise<void>>()
   private disposed = false
 
   constructor(
-    private readonly ctx: Context,
+    ctx: Context,
     private readonly deps: DshManagerOwnerDeps,
-  ) {}
+  ) {
+    super(ctx, 'dshManagerOwner')
+  }
 
   /** Register the owner preset and resume tickets a previous process left running. */
   async start(): Promise<void> {

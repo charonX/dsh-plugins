@@ -30,6 +30,7 @@ import { pendingBacklog, POLICY_VERSION } from './evals/eval-core.ts'
 import { fanInViewOf } from './evals/subscription.ts'
 import { createDomainEvalStore, type DomainEvalStore } from './evals/storage-store.ts'
 import { DshManagerExecutor, ExecutorConfig as ExecutorConfigSchema, type ExecutorConfig } from './executor-service.ts'
+import { DshManagerOwner } from './owner/owner-service.ts'
 import { DshManagerIm } from './im-bridge-service.ts'
 import { DshManagerMappings } from './mappings-service.ts'
 import { DshManagerNotifications } from './notifications-service.ts'
@@ -816,6 +817,14 @@ export class DshManagerBundle extends Service {
       playbookCwd === undefined ? undefined : { playbookCwd },
     )
     await this.ctx.plugin(DshManagerBoard, this.config.executor?.cwd === undefined ? undefined : { flowsCwd: this.config.executor.cwd })
+    // One owner session per ticket: the playbook text is the plan and the
+    // owner coordinates subagents. Registered before the steward routes tickets.
+    await this.ctx.plugin(DshManagerOwner, {
+      board: this.ctx.dshManagerBoard,
+      flows: this.ctx.dshManagerFlow,
+      notifications: this.ctx.dshManagerNotifications,
+    } as never)
+    await this.ctx.dshManagerOwner.start()
     // The Steward drives evals through the agent runtime; it reads the board's
     // eval store and the sources' trigger facts (both mounted above).
     await this.ctx.plugin(DshManagerSteward, this.config.steward)
