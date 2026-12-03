@@ -118,6 +118,7 @@ async function addFlow(ctx: Context, name: string, steps: unknown[]): Promise<st
   const { flow } = await ctx.dshManagerFlow.flowAdd({
     name,
     when: `${name} work`,
+    body: '',
     workspaceMode: 'in-place',
     steps,
   } as never)

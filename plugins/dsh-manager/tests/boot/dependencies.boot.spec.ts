@@ -127,6 +127,7 @@ test('blocks dependent tickets until prerequisite ends or dependency is manually
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Dev Flow',
       when: 'Implement approved work',
+      body: '',
       workspaceMode: 'in-place',
       steps: [{ id: 'impl', name: 'Implementer', skills: [], goal: 'Implement and report ready.' }],
     })

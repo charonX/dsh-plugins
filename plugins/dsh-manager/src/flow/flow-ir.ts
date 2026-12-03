@@ -93,6 +93,21 @@ export interface FlowAgentBinding {
   readonly provider?: string
   readonly model?: string
 }
+/** @deprecated Transitional: workspace mode alias kept for the client. */
+export type WorkspaceMode = (typeof WORKSPACE_MODES)[number]
+/** @deprecated Transitional: step input shape kept for the client. */
+export interface FlowStepInput {
+  readonly id?: string
+  readonly name: string
+  readonly skills?: readonly string[]
+  readonly goal?: string
+  readonly readOnly?: boolean
+  readonly agent?: FlowAgentBinding
+  readonly onFail?: unknown
+  readonly optional?: boolean
+  readonly humanVerify?: boolean
+  readonly [key: string]: unknown
+}
 /** @deprecated Transitional option shape kept for the client. */
 export interface AgentKindOption { readonly kind: AgentKind; readonly label?: string; readonly command?: string; readonly [key: string]: unknown }
 /** @deprecated Transitional option shape kept for the client. */

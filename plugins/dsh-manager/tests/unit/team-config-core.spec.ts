@@ -53,8 +53,8 @@ describe('team-config-core (Flow IR v3)', () => {
     expect(() => validateTeamConfigDocument({
       version: 3,
       flows: [
-        { id: 'f1', name: 'A', enabled: true, when: 'a', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 1, updatedAt: 1 },
-        { id: 'f1', name: 'B', enabled: true, when: 'b', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 2, updatedAt: 2 },
+        { id: 'f1', name: 'A', enabled: true, body: '', when: 'a', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 1, updatedAt: 1 },
+        { id: 'f1', name: 'B', enabled: true, body: '', when: 'b', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 2, updatedAt: 2 },
       ],
     })).toThrow(/duplicate flow id "f1"/)
 
@@ -64,6 +64,7 @@ describe('team-config-core (Flow IR v3)', () => {
         id: 'f1',
         name: 'A',
         enabled: true,
+        body: '',
         when: 'a',
         workspaceMode: 'in-place',
         steps: [

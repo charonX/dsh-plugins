@@ -77,15 +77,26 @@ export class DshManagerOwner extends Service {
   private readonly driving = new Map<string, Promise<void>>()
   private disposed = false
 
-  constructor(
-    ctx: Context,
-    private readonly deps: DshManagerOwnerDeps,
-  ) {
+  constructor(ctx: Context) {
     super(ctx, 'dshManagerOwner')
+  }
+
+  /** Resolve a sibling service lazily so mounting order never blocks this plugin. */
+  private service<T>(name: string): T {
+    const value = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.(name)
+    if (value === undefined) throw new Error(`dsh-manager owner requires service ${name}`)
+    return value as T
+  }
+
+  private get board(): OwnerBoardPort { return this.service<OwnerBoardPort>('dshManagerBoard') }
+  private get flows(): OwnerFlowPort { return this.service<OwnerFlowPort>('dshManagerFlow') }
+  private get notifications(): OwnerNotificationsPort | undefined {
+    return (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('dshManagerNotifications') as OwnerNotificationsPort | undefined
   }
 
   /** Register the owner preset and resume tickets a previous process left running. */
   async start(): Promise<void> {
+    console.error('[boot] owner.start begin')
     const unregister = await this.ctx.agentPresets.register({
       id: OWNER_PRESET_ID,
       name: 'Dsh Manager Owner',
@@ -98,13 +109,14 @@ export class DshManagerOwner extends Service {
         { id: 'present', name: '@deepseek-ai/dsh-tool-present' },
       ],
     })
+    console.error('[boot] preset registered')
     this.ctx.effect(() => unregister, 'dsh-manager: unregister owner preset')
     this.ctx.effect(() => async () => {
       this.disposed = true
       for (const handle of this.live.values()) await handle.dispose().catch(() => {})
       this.live.clear()
     }, 'dsh-manager: dispose owner sessions')
-    for (const ticket of this.deps.board.ticketRecords()) {
+    for (const ticket of this.board.ticketRecords()) {
       if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
       void this.recover(ticket)
     }
@@ -152,9 +164,9 @@ export class DshManagerOwner extends Service {
 
   /** Answer a pending attention and hand the answer to the owner session. */
   async answerTicketAttention(attentionId: string, answer: string): Promise<void> {
-    const record = await answerAttention(this.deps.board.attentionStore(), attentionId, answer, Date.now())
+    const record = await answerAttention(this.board.attentionStore(), attentionId, answer, Date.now())
     if (record === undefined) return
-    const ticket = this.deps.board.ticketRecord(record.ticketId)
+    const ticket = this.board.ticketRecord(record.ticketId)
     if (ticket === undefined) return
     await this.continueTicket(ticket.id, `用户回答：${answer}`)
   }
@@ -175,7 +187,7 @@ export class DshManagerOwner extends Service {
   }
 
   private requireTicket(ticketId: string): TicketRecord {
-    const ticket = this.deps.board.ticketRecord(ticketId)
+    const ticket = this.board.ticketRecord(ticketId)
     if (ticket === undefined) throw new Error(`dsh-manager: ticket ${ticketId} does not exist`)
     return ticket
   }
@@ -183,9 +195,9 @@ export class DshManagerOwner extends Service {
   private flowOf(ticket: TicketRecord): FlowDef {
     const flowId = ticket.playbookId ?? 'code-dev'
     try {
-      return this.deps.flows.require(flowId)
+      return this.flows.require(flowId)
     } catch {
-      return this.deps.flows.require('code-dev')
+      return this.flows.require('code-dev')
     }
   }
 
@@ -233,7 +245,7 @@ export class DshManagerOwner extends Service {
       this.grantRoot(sessionId, scratchDir)
     }
     this.titleSession(session, ticket)
-    await this.deps.board.patchTicket(ticket.id, { ownerSessionId: sessionId as string, state: 'running' })
+    await this.board.patchTicket(ticket.id, { ownerSessionId: sessionId as string, state: 'running' })
     return { agent: handle.agent, sessionId, scratchDir, cwd }
   }
 
@@ -291,7 +303,7 @@ export class DshManagerOwner extends Service {
         render: (_args, value) => [{ type: 'text', text: `asked: ${String(value.attentionId)}` }],
       },
       async execute(args) {
-        const attention = await askAttention(self.deps.board.attentionStore(), {
+        const attention = await askAttention(self.board.attentionStore(), {
           ticketId: ticket.id,
           dispatchId: '',
           question: args.question,
@@ -320,7 +332,7 @@ export class DshManagerOwner extends Service {
         const closed = effectiveClosePolicy(ticket, undefined) === 'auto'
         await self.writePhase(ticket, self.scratchDirOf(ticket), 'closed', undefined, args.summary)
         if (!closed) {
-          const attention = await askAttention(self.deps.board.attentionStore(), {
+          const attention = await askAttention(self.board.attentionStore(), {
             ticketId: ticket.id,
             dispatchId: '',
             question: 'owner 已完成，验收并关闭工单？',
@@ -334,7 +346,7 @@ export class DshManagerOwner extends Service {
   }
 
   private async notify(attention: AttentionRecord): Promise<void> {
-    await this.deps.notifications?.notify({
+    await this.notifications?.notify({
       id: attention.id,
       kind: 'attention',
       attentionId: attention.id,
@@ -364,7 +376,7 @@ export class DshManagerOwner extends Service {
         await this.writePhase(ticket, scratchDir, 'interrupted', detail)
         return
       }
-      const pending = this.deps.board.attentionStore().listAttentions().some(att => att.ticketId === ticket.id && att.status === 'pending')
+      const pending = this.board.attentionStore().listAttentions().some(att => att.ticketId === ticket.id && att.status === 'pending')
       await this.writePhase(ticket, scratchDir, pending ? 'awaiting_human' : 'awaiting_children', undefined, undefined, this.lastChildOf(session))
     })()
     this.driving.set(ticket.id, task)
@@ -409,7 +421,7 @@ export class DshManagerOwner extends Service {
       : phase === 'awaiting_human' || phase === 'interrupted'
         ? 'attention'
         : 'running'
-    await this.deps.board.patchTicket(ticket.id, { state }).catch(() => {})
+    await this.board.patchTicket(ticket.id, { state }).catch(() => {})
     if (summary !== undefined) {
       this.ctx.logger?.info('dsh-manager: ticket %s finished: %s', ticket.id, summary)
     }

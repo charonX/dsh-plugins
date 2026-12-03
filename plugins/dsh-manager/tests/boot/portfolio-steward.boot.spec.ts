@@ -183,6 +183,7 @@ test('Steward Eval records supersededBy for duplicates and Route sets dependsOn 
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Direct Dev',
       when: 'All confirmed feature tasks',
+      body: '',
       workspaceMode: 'worktree',
       steps: [{ id: 'dev', name: 'Dev', skills: [], goal: 'Implement and verify.' }],
     })

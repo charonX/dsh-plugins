@@ -142,6 +142,7 @@ test('migrates legacy storage-domain records to team-config.yaml and writes back
     await ctx.dshManagerFlow.flowAdd({
       name: 'Hotfix Flow',
       when: 'hotfix tasks',
+      body: '',
       workspaceMode: 'worktree',
       steps: [{ id: 'fix', name: 'Hotfix', skills: ['tdd'], goal: 'Fix hotfix' }],
     })
@@ -190,19 +191,18 @@ test('hot reloads external YAML edits, keeps last valid state on errors, and rec
     expect(ctx.dshManagerTeamConfig.status().lastError).toBeUndefined()
     const validRevision = ctx.dshManagerTeamConfig.status().revision
 
-    // 2. Write broken reference (`onFail` targeting missing step) -> keep previous valid state & surface error.
+    // 2. Write a manifest with a duplicate flow id -> keep previous valid state & surface error.
     await writeFile(yamlPath, [
       'version: 3',
       'flows:',
       '  - id: standard',
       '    name: Broken Line',
       '    when: feature work',
-      '    workspaceMode: in-place',
-      '    steps:',
-      '      - id: draft',
-      '        name: Architect',
-      '        skills: []',
-      '        onFail: arch',
+      '    body: draft',
+      '  - id: standard',
+      '    name: Duplicate',
+      '    when: feature work',
+      '    body: draft',
       '',
     ].join('\n'), 'utf8')
 
@@ -211,7 +211,7 @@ test('hot reloads external YAML edits, keeps last valid state on errors, and rec
         && ctx.dshManagerTeamConfig.status().lastError !== undefined,
       'invalid YAML error capture',
     )
-    expect(ctx.dshManagerTeamConfig.status().lastError).toContain('arch')
+    expect(ctx.dshManagerTeamConfig.status().lastError).toMatch(/duplicate flow id|invalid team-config schema/)
     expect(ctx.dshManagerFlow.list().map(f => f.id)).toEqual(['standard'])
     expect(ctx.dshManagerFlow.require('standard').name).toBe('Standard Line')
 
@@ -262,11 +262,12 @@ test('auto-seeds default Playbooks on fresh boot with workspace priority and nev
     'id: bug-fix',
     'name: 工作区覆盖缺陷修复',
     'when: workspace overridden bug fix criteria',
-    'workspaceMode: in-place',
     '---',
-    '1. **复现确认** {#repro} (`bug-fix`, 只读): reproduce reliably.',
-    '2. **修复补测** {#fix} (`tdd`): fix cleanly.',
-    '3. **复验关闭** {#verify} (`verify`, 只读, 失败回退: fix): check green.',
+    '# 工作区覆盖缺陷修复',
+    '',
+    '1. 先稳定复现并留证（`bug-fix`）。',
+    '2. 补红灯测试后最小修复（`tdd`）。',
+    '3. 在真实表面复验并独立审查（`verify`、`code-review`）。',
   ].join('\n'), 'utf8')
 
   const overlayPath = join(seedHome, 'seed.patch.yml')
@@ -306,9 +307,8 @@ test('auto-seeds default Playbooks on fresh boot with workspace priority and nev
 
     const wsBugFix = flows.find(f => f.id === 'bug-fix')!
     expect(wsBugFix.name).toBe('工作区覆盖缺陷修复')
-    expect(wsBugFix.workspaceMode).toBe('in-place')
+    expect(wsBugFix.body).toContain('code-review')
     expect(wsBugFix.source?.ref).toBe('skills/playbooks/bug-fix.md')
-    expect(wsBugFix.steps.find(s => s.id === 'verify')?.onFail).toBe('fix')
 
     const builtinKnowledge = flows.find(f => f.id === 'knowledge-creation')!
     expect(builtinKnowledge.source?.ref).toBe('builtin:knowledge-creation.md')

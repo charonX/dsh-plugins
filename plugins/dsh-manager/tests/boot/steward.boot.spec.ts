@@ -455,6 +455,7 @@ test(
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Fast Track',
       when: 'all tasks',
+      body: '',
       workspaceMode: 'in-place',
       steps: [{ id: 'run', name: 'Worker', skills: [], goal: 'run task' }],
     })

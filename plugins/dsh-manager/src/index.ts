@@ -819,12 +819,7 @@ export class DshManagerBundle extends Service {
     await this.ctx.plugin(DshManagerBoard, this.config.executor?.cwd === undefined ? undefined : { flowsCwd: this.config.executor.cwd })
     // One owner session per ticket: the playbook text is the plan and the
     // owner coordinates subagents. Registered before the steward routes tickets.
-    await this.ctx.plugin(DshManagerOwner, {
-      board: this.ctx.dshManagerBoard,
-      flows: this.ctx.dshManagerFlow,
-      notifications: this.ctx.dshManagerNotifications,
-    } as never)
-    await this.ctx.dshManagerOwner.start()
+    await this.ctx.plugin(DshManagerOwner)
     // The Steward drives evals through the agent runtime; it reads the board's
     // eval store and the sources' trigger facts (both mounted above).
     await this.ctx.plugin(DshManagerSteward, this.config.steward)

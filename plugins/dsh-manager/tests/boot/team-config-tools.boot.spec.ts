@@ -69,6 +69,7 @@ test('global MCP tools inspect and atomically replace Flow IR config while guard
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Dev Line',
       when: 'new feature requests',
+      body: '',
       workspaceMode: 'worktree',
       steps: [
         { id: 'plan', name: 'Plan', skills: ['how'], readOnly: true },
@@ -106,6 +107,7 @@ test('global MCP tools inspect and atomically replace Flow IR config while guard
           id: 'flow-knowledge',
           name: 'Knowledge Writing',
           when: 'essay and docs creation',
+          body: '',
           workspaceMode: 'in-place',
           enabled: true,
           steps: [

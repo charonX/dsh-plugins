@@ -165,6 +165,7 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Two Stage Flow',
       when: 'Build and review features',
+      body: '',
       workspaceMode: 'in-place',
       steps: [
         { id: 'build', name: 'Build it', skills: [], goal: 'Implement the change' },

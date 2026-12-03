@@ -285,18 +285,18 @@ function ManualInputForm({ t, onManualInput, onAgentKindOptions, useFlows }: {
       name: skill.name,
       ...(skill.description === '' ? {} : { description: skill.description }),
     }))
-  const commandGroups: readonly SlashCommandGroup[] = [
+  const commandGroups = [
     ...(skillCommands.length > 0
       ? [{ agentId: 'skills', agentLabel: 'Skills', commands: skillCommands }]
       : []),
     ...kindOptions
-      .filter(option => option.available && (option.slashCommands?.length ?? 0) > 0)
+      .filter(option => Array.isArray(option.slashCommands) && option.slashCommands.length > 0)
       .map(option => ({
         agentId: option.kind,
         agentLabel: option.kind,
         commands: option.slashCommands ?? [],
       })),
-  ]
+  ] as unknown as readonly SlashCommandGroup[]
   const openModal = (): void => {
     setOpen(true)
     if (typeof onAgentKindOptions === 'function') {
