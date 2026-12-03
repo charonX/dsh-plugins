@@ -7,6 +7,15 @@
  */
 type Listener = (ticketId: string) => void
 
+const OWNER_SESSION_PREFIX = 'dsh-manager-owner-'
+
+/** Owner sessions are keyed by ticket id, so the header action needs no lookup. */
+export function ticketIdOfOwnerSession(sessionId: string): string | undefined {
+  if (!sessionId.startsWith(OWNER_SESSION_PREFIX)) return undefined
+  const ticketId = sessionId.slice(OWNER_SESSION_PREFIX.length)
+  return ticketId === '' ? undefined : ticketId
+}
+
 const listeners = new Set<Listener>()
 let pending: string | undefined
 
