@@ -1,16 +1,14 @@
 /**
  * The owner runtime: one durable Agent session per ticket.
  *
- * The owner session is the coordinator the playbook describes. It reads its
+ * The owner session is the coordinator a playbook describes. It reads the
  * playbook prose, spawns subagents for the work, asks the human through
  * `ask_user`, and closes through `finish_ticket`. The runtime owns every
- * state transition (owner-state.json), so a crash never leaves a ticket that
- * claims work it did not do; it never executes a step list, because there is
- * none.
+ * state transition (`owner-state.json`), so a crash never leaves a ticket
+ * that claims work it did not do; it never executes a step list, because
+ * there is none.
  */
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -19,19 +17,17 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
-import { resolveAgentModelOptions } from './agent-model-options.ts'
-import { askAttention, answerAttention, type AttentionStorePort } from './attention/attention-core.ts'
-import type { TicketRecord } from './board-domain.ts'
-import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
-import type { FlowDef } from './flow/flow-ir.ts'
-import { buildOwnerSeed, childFinishedNotice, interruptedNotice } from './owner-prompt.ts'
+import { resolveAgentModelOptions } from '../agent-model-options.ts'
+import { askAttention, answerAttention, type AttentionRecord, type AttentionStorePort } from '../attention/attention-core.ts'
+import type { TicketRecord } from '../board-domain.ts'
+import { resolveTaskScratchDir } from '../dispatch/scratch-artifacts.ts'
+import type { FlowDef } from '../flow/flow-ir.ts'
+import { buildOwnerSeed, interruptedNotice } from './owner-prompt.ts'
 import { ownerRecordOf, putOwnerRecord } from './owner-state.ts'
 import { ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
-import { effectiveClosePolicy } from './review/close-policy.ts'
+import { effectiveClosePolicy } from '../review/close-policy.ts'
 
 const OWNER_PRESET_ID = 'dsh-manager-owner'
-
-const TURN_TIMEOUT_MS = 60 * 60 * 1000
 
 export interface OwnerBoardPort {
   ticketRecord(id: string): TicketRecord | undefined
@@ -105,41 +101,49 @@ export class DshManagerOwner {
     }
   }
 
-  /** Start (or resume) the owner turn for one ticket. */
+  /** Start the owner turn for one ticket (ticket creation calls this). */
   async startTicket(ticketId: string): Promise<OwnerSessionView> {
     const ticket = this.requireTicket(ticketId)
-    const { agent, sessionId, scratchDir } = await this.ensureAgent(ticket)
-    const flow = this.flowOf(ticket)
+    const prepared = await this.ensureAgent(ticket)
     const seed = buildOwnerSeed({
       ticket,
-      flow,
-      cwd: this.workingDirOf(ticket),
-      scratchDir,
+      flow: this.flowOf(ticket),
+      cwd: prepared.cwd,
+      scratchDir: prepared.scratchDir,
       ...(ticket.worktree?.repoRoot === undefined || ticket.worktree.branch === undefined
         ? {}
-        : { worktree: { plan: { repoRoot: ticket.worktree.repoRoot, branch: ticket.worktree.branch, baseBranch: ticket.worktree.baseBranch ?? 'test' }, path: this.workingDirOf(ticket) } }),
+        : {
+            worktree: {
+              plan: {
+                repoRoot: ticket.worktree.repoRoot,
+                branch: ticket.worktree.branch,
+                baseBranch: ticket.worktree.baseBranch ?? 'test',
+              },
+              path: prepared.cwd,
+            },
+          }),
     })
-    await this.writePhase(ticket, scratchDir, 'running')
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: seed.text }], source: { kind: 'user' } }))
-    void this.drive(ticket, agent, sessionId, scratchDir)
-    return { ticketId: ticket.id, sessionId, phase: 'running' }
+    await this.writePhase(ticket, prepared.scratchDir, 'running')
+    prepared.agent.followup(createUserMessage({ content: [{ type: 'text', text: seed.text }], source: { kind: 'user' } }))
+    void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
+    return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
 
-  /** Continue a ticket whose owner turn already exists (child finished, answer arrived). */
-  async continueTicket(ticketId: string, message?: string): Promise<OwnerSessionView> {
+  /** Hand the owner a follow-up message (human answer, child finished). */
+  async continueTicket(ticketId: string, message: string): Promise<OwnerSessionView> {
     const ticket = this.requireTicket(ticketId)
-    const { agent, sessionId, scratchDir } = await this.ensureAgent(ticket)
-    if (message !== undefined && message.trim() !== '') {
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind: 'user' } }))
-      void this.drive(ticket, agent, sessionId, scratchDir)
+    const prepared = await this.ensureAgent(ticket)
+    if (message.trim() !== '') {
+      prepared.agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind: 'user' } }))
+      await this.writePhase(ticket, prepared.scratchDir, 'running')
+      void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
     }
-    return { ticketId: ticket.id, sessionId, phase: (await ownerRecordOf(scratchDir, ticket.id))?.phase ?? 'running' }
+    return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
 
   /** Answer a pending attention and hand the answer to the owner session. */
   async answerTicketAttention(attentionId: string, answer: string): Promise<void> {
-    const store = this.deps.board.attentionStore()
-    const record = await answerAttention(store, attentionId, answer, Date.now())
+    const record = await answerAttention(this.deps.board.attentionStore(), attentionId, answer, Date.now())
     if (record === undefined) return
     const ticket = this.deps.board.ticketRecord(record.ticketId)
     if (ticket === undefined) return
@@ -148,16 +152,17 @@ export class DshManagerOwner {
 
   /** Crash recovery: mark interrupted and hand the owner a resume hint. */
   private async recover(ticket: TicketRecord): Promise<void> {
-    const scratchDir = this.scratchDirOf(ticket)
-    const record = await ownerRecordOf(scratchDir, ticket.id)
-    if (record === undefined) return
-    await this.writePhase(ticket, scratchDir, 'interrupted', '进程重启：owner turn 未完成')
-    const { agent, sessionId } = await this.ensureAgent(ticket)
-    agent.followup(createUserMessage({
-      content: [{ type: 'text', text: interruptedNotice('进程重启，上一次 owner turn 未完成') }],
-      source: { kind: 'user' },
-    }))
-    void this.drive(ticket, agent, sessionId, scratchDir)
+    try {
+      const prepared = await this.ensureAgent(ticket)
+      await this.writePhase(ticket, prepared.scratchDir, 'interrupted', '进程重启：owner turn 未完成')
+      prepared.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: interruptedNotice('进程重启，上一次 owner turn 未完成') }],
+        source: { kind: 'user' },
+      }))
+      void this.drive(ticket, prepared.agent, prepared.sessionId, prepared.scratchDir)
+    } catch (error) {
+      this.ctx.logger?.warn('dsh-manager: owner recovery failed for %s: %s', ticket.id, error instanceof Error ? error.message : String(error))
+    }
   }
 
   private requireTicket(ticketId: string): TicketRecord {
@@ -177,9 +182,10 @@ export class DshManagerOwner {
 
   private scratchDirOf(ticket: TicketRecord): string {
     return resolveTaskScratchDir({
-      ticketId: ticket.id,
-      ...(ticket.scratchDir === undefined ? {} : { ticketScratchDir: ticket.scratchDir }),
-      text: [ticket.mandate?.scope, ticket.acceptanceCriteria].filter((item): item is string => item !== undefined).join('\n'),
+      rootTicketId: ticket.id,
+      ...(ticket.scratchDir === undefined ? {} : { scratchDir: ticket.scratchDir }),
+      ...(ticket.mandate?.scope === undefined ? {} : { scope: ticket.mandate.scope }),
+      ...(ticket.acceptanceCriteria === undefined ? {} : { acceptanceCriteria: ticket.acceptanceCriteria }),
       basePath: this.workingDirOf(ticket),
     })
   }
@@ -191,46 +197,74 @@ export class DshManagerOwner {
     return process.cwd()
   }
 
-  private async ensureAgent(ticket: TicketRecord): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly scratchDir: string }> {
+  private async ensureAgent(ticket: TicketRecord): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly scratchDir: string; readonly cwd: string }> {
     const scratchDir = this.scratchDirOf(ticket)
     const cwd = this.workingDirOf(ticket)
     const sessionId = (ticket.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as SessionId
     const existing = this.live.get(sessionId)
-    if (existing !== undefined) return { agent: existing.agent, sessionId, scratchDir }
+    if (existing !== undefined) return { agent: existing.agent, sessionId, scratchDir, cwd }
     const agentOptions = resolveAgentModelOptions(this.ctx)
-    const setup = this.makeSetup(ticket, scratchDir)
-    const handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+    const setup = this.makeSetup(ticket, sessionId)
+    let handle: AgentHandle
+    try {
+      handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+    } catch {
+      handle = await this.ctx.agents.create({ sessionId, agentOptions, meta: { cwd }, setup })
+    }
     this.live.set(sessionId, handle)
     this.ctx.effect(() => async () => {
       this.live.delete(sessionId)
       await handle.dispose().catch(() => {})
     }, `dsh-manager: dispose owner session ${sessionId}`)
+    const session = this.ctx.sessions.get(sessionId)
+    if (session !== undefined) {
+      setApprovalPolicy(session, 'never')
+      setSandboxMode(session, 'workspace-write')
+      this.grantRoot(sessionId, cwd)
+      this.grantRoot(sessionId, scratchDir)
+    }
+    this.titleSession(session, ticket)
     await this.deps.board.patchTicket(ticket.id, { ownerSessionId: sessionId as string, state: 'running' })
-    return { agent: handle.agent, sessionId, scratchDir }
+    return { agent: handle.agent, sessionId, scratchDir, cwd }
   }
 
-  private makeSetup(ticket: TicketRecord, scratchDir: string): (agentCtx: Context) => Promise<void> {
-    const self = this
-    return async (agentCtx: Context): Promise<void> => {
-      await self.ctx.agentPresets.mount(agentCtx, OWNER_PRESET_ID)
-      const session = agentCtx.sessions.get(agentCtx.agent?.id as SessionId)
-      if (session !== undefined) {
-        setApprovalPolicy(session, 'never')
-        setSandboxMode(session, 'workspace-write')
-        self.sandboxRoot(agentCtx, session, self.workingDirOf(ticket))
-        self.sandboxRoot(agentCtx, session, scratchDir)
-      }
-      agentCtx.tools.register(self.askTool(ticket))
-      agentCtx.tools.register(self.finishTool(ticket, scratchDir))
+  private grantRoot(sessionId: SessionId, dir: string): void {
+    const session = this.ctx.sessions.get(sessionId)
+    if (session === undefined || !existsSync(dir)) return
+    try {
+      const dispose = this.ctx.sandboxPolicy.registerWritableRoot(session, realpathSync(dir))
+      this.ctx.effect(() => dispose, `dsh-manager: owner writable root ${dir}`)
+    } catch {
+      // A denied root is not fatal: the owner still runs, its scratch writes land elsewhere.
     }
   }
 
-  private sandboxRoot(agentCtx: Context, session: unknown, dir: string): void {
+  private titleSession(session: ReturnType<Context['sessions']['get']>, ticket: TicketRecord): void {
+    if (session === undefined) return
+    const title = ownerSessionTitleOf(ticket.id, ticket.title)
+    const sessionTitle = (this.ctx as unknown as { get?(name: string): unknown }).get?.('sessionTitle') as
+      | { rename?(target: unknown, title: string): unknown }
+      | undefined
     try {
-      agentCtx.effect(() => agentCtx.sandboxPolicy.registerWritableRoot(session as never, realpathSync(dir)), `dsh-manager: owner sandbox ${dir}`)
+      if (sessionTitle?.rename !== undefined) sessionTitle.rename(session, title)
+      else (session as unknown as { append(type: string, data: unknown): unknown }).append('session/title', {
+        title,
+        messageSeqs: [],
+        source: { kind: 'user' },
+      })
     } catch {
-      // A non-writable scratch root is not fatal: the ticket still runs, only
-      // its artifacts need the default writable workspace.
+      // Title is cosmetic; a session without one still works.
+    }
+  }
+
+  private makeSetup(ticket: TicketRecord, sessionId: SessionId): (agentCtx: Context) => Promise<void> {
+    const self = this
+    return async (agentCtx: Context): Promise<void> => {
+      await self.ctx.agentPresets.mount(agentCtx, OWNER_PRESET_ID)
+      agentCtx.tools.register(self.askTool(ticket))
+      agentCtx.tools.register(self.finishTool(ticket))
+      // Keep the id in scope for diagnostics.
+      void sessionId
     }
   }
 
@@ -250,25 +284,18 @@ export class DshManagerOwner {
       async execute(args) {
         const attention = await askAttention(self.deps.board.attentionStore(), {
           ticketId: ticket.id,
+          dispatchId: '',
           question: args.question,
           ...(args.details === '' ? {} : { details: args.details }),
         }, Date.now())
-        await self.deps.notifications?.notify({
-          id: attention.id,
-          kind: 'attention',
-          attentionId: attention.id,
-          ticketId: ticket.id,
-          title: attention.question,
-          at: attention.createdAt,
-          ...(attention.details === undefined ? {} : { details: attention.details }),
-        }).catch(() => {})
+        await self.notify(attention)
         await self.writePhase(ticket, self.scratchDirOf(ticket), 'awaiting_human')
         return { attentionId: attention.id }
       },
     })
   }
 
-  private finishTool(ticket: TicketRecord, scratchDir: string) {
+  private finishTool(ticket: TicketRecord) {
     const self = this
     return defineTool({
       name: 'finish_ticket',
@@ -281,52 +308,55 @@ export class DshManagerOwner {
         render: (_args, value) => [{ type: 'text', text: value.closed ? 'ticket closed' : 'ticket awaiting acceptance' }],
       },
       async execute(args) {
-        const policy = effectiveClosePolicy(ticket)
-        const closed = policy === 'auto'
-        await self.writePhase(ticket, scratchDir, 'closed', undefined, args.summary)
+        const closed = effectiveClosePolicy(ticket, undefined) === 'auto'
+        await self.writePhase(ticket, self.scratchDirOf(ticket), 'closed', undefined, args.summary)
         if (!closed) {
           const attention = await askAttention(self.deps.board.attentionStore(), {
             ticketId: ticket.id,
+            dispatchId: '',
             question: 'owner 已完成，验收并关闭工单？',
             details: args.summary,
           }, Date.now())
-          await self.deps.notifications?.notify({
-            id: attention.id,
-            kind: 'attention',
-            attentionId: attention.id,
-            ticketId: ticket.id,
-            title: attention.question,
-            at: attention.createdAt,
-            ...(attention.details === undefined ? {} : { details: attention.details }),
-          }).catch(() => {})
+          await self.notify(attention)
         }
         return { closed }
       },
     })
   }
 
+  private async notify(attention: AttentionRecord): Promise<void> {
+    await this.deps.notifications?.notify({
+      id: attention.id,
+      kind: 'attention',
+      attentionId: attention.id,
+      ticketId: attention.ticketId,
+      title: attention.question,
+      at: attention.createdAt,
+      ...(attention.details === undefined ? {} : { details: attention.details }),
+      ...(attention.kind === undefined ? {} : { attentionKind: attention.kind }),
+    }).catch(() => {})
+  }
+
   private async drive(ticket: TicketRecord, agent: Agent, sessionId: SessionId, scratchDir: string): Promise<void> {
     if (this.disposed) return
-    const running = this.driving.get(ticket.id)
-    if (running !== undefined) await running.catch(() => {})
+    const inflight = this.driving.get(ticket.id)
+    if (inflight !== undefined) {
+      await inflight.catch(() => {})
+      return
+    }
     const task = (async () => {
       await agent.whenIdle()
       if (this.disposed) return
       const session = this.ctx.sessions.get(sessionId)
       const lastTurnEnd = session?.snapshotEvents().findLast((event: SessionEvent) => event.type === 'turn/end')
       const reason = lastTurnEnd?.data.reason
-      if (reason !== undefined && reason.kind !== 'end') {
+      if (reason !== undefined && reason.kind !== 'completed' && reason.kind !== 'forked') {
         const detail = reason.kind === 'error' ? reason.error.message : `owner turn ${reason.kind}`
         await this.writePhase(ticket, scratchDir, 'interrupted', detail)
         return
       }
-      const pending = this.deps.board.attentionStore().listAttentions()
-        .some(att => att.ticketId === ticket.id && att.status === 'pending')
-      if (pending) {
-        await this.writePhase(ticket, scratchDir, 'awaiting_human')
-        return
-      }
-      await this.writePhase(ticket, scratchDir, 'awaiting_children')
+      const pending = this.deps.board.attentionStore().listAttentions().some(att => att.ticketId === ticket.id && att.status === 'pending')
+      await this.writePhase(ticket, scratchDir, pending ? 'awaiting_human' : 'awaiting_children')
     })()
     this.driving.set(ticket.id, task)
     try {
@@ -356,35 +386,14 @@ export class DshManagerOwner {
       ...(error === undefined ? {} : { lastError: error }),
     }
     await putOwnerRecord(scratchDir, record)
-    await this.deps.board.patchTicket(ticket.id, {
-      state: phase === 'closed' ? (effectiveClosePolicy(ticket) === 'auto' ? 'ended' : 'attention') : phase === 'awaiting_human' ? 'attention' : 'running',
-      ...(summary === undefined ? {} : { acceptanceCriteria: ticket.acceptanceCriteria }),
-    }).catch(() => {})
-  }
-
-  /** Title a freshly created owner session; exported for the board's create path. */
-  async titleOf(ticket: TicketRecord): Promise<string> {
-    return ownerSessionTitleOf(ticket.id, ticket.title)
-  }
-
-  childNotice(childName: string, status: string, note?: string): string {
-    return childFinishedNotice(childName, status, note)
-  }
-
-  private async touchScratch(scratchDir: string): Promise<void> {
-    await mkdir(scratchDir, { recursive: true })
-    if (!existsSync(join(scratchDir, 'owner-state.json'))) await this.writePhaseEmpty(scratchDir)
-  }
-
-  private async writePhaseEmpty(scratchDir: string): Promise<void> {
-    await putOwnerRecord(scratchDir, {
-      ticketId: '',
-      sessionId: '',
-      flowId: '',
-      phase: 'idle',
-      startedAt: 0,
-      updatedAt: 0,
-      turnCount: 0,
-    })
+    const state = phase === 'closed'
+      ? (effectiveClosePolicy(ticket, undefined) === 'auto' ? 'ended' : 'attention')
+      : phase === 'awaiting_human' || phase === 'interrupted'
+        ? 'attention'
+        : 'running'
+    await this.deps.board.patchTicket(ticket.id, { state }).catch(() => {})
+    if (summary !== undefined) {
+      this.ctx.logger?.info('dsh-manager: ticket %s finished: %s', ticket.id, summary)
+    }
   }
 }

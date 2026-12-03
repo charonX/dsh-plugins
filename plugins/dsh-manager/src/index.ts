@@ -198,6 +198,21 @@ export class DshManagerBoard extends TypertRemoteService {
     return updated
   }
 
+  /**
+   * Patch the owner-routing fields on a ticket. The owner runtime is the only
+   * writer of `ownerSessionId`/`state`; humans may set `playbookId` earlier.
+   */
+  async patchTicket(
+    id: string,
+    patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state'>>,
+  ): Promise<TicketRecord | undefined> {
+    const record = this.domain!.table('tickets').get(id as never)
+    if (record === undefined) return undefined
+    const updated: TicketRecord = { ...record, ...patch, updatedAt: Date.now() }
+    await this.domain!.table('tickets').put(id as never, updated)
+    return updated
+  }
+
   /** Persist or merge the structured worktree & repository target plan on a ticket. */
   async updateWorktreePlan(id: string, patch: TicketWorktreePlan): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)

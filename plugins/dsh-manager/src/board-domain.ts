@@ -102,6 +102,12 @@ export const ticketRecord = z.object({
   url: z.string().optional(),
   /** Originating conversation Session when handed off directly from chat. */
   handoffSessionId: z.string().optional(),
+  /** The durable owner Session that runs this ticket, created on acceptance. */
+  ownerSessionId: z.string().optional(),
+  /** The playbook (flow) this ticket was routed to; the owner reads its body. */
+  playbookId: z.string().optional(),
+  /** Where the owner works: an isolated worktree, the repo in place, or nowhere. */
+  workspaceMode: z.enum(WORKTREE_MODES).optional(),
   /** Agreed acceptance criteria captured during interactive requirement alignment. */
   acceptanceCriteria: z.string().optional(),
   /** Shared scratch directory for intermediate process artifacts across pipeline stages. */
