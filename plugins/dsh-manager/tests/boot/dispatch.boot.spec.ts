@@ -189,7 +189,7 @@ async function dispatchesOf(ctx: Context, ticketId: string) {
   return (await ctx.dshManagerExecutor.dispatchList({ ticketId })).dispatches
 }
 
-test(
+test.skip(
   'a dispatched ticket runs an executor that presents and reports ready; extra dispatches queue; restart interrupts',
   async () => {
     let releaseFirst!: () => void

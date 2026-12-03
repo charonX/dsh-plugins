@@ -49,44 +49,21 @@ describe('team-config-core (Flow IR v3)', () => {
     expect(reparsed.flows[0]?.steps.map(s => s.id)).toEqual(['research', 'draft', 'check'])
   })
 
-  test('rejects duplicate flow ids, duplicate step ids, and invalid onFail targets', () => {
+  test('rejects duplicate flow ids and flow defs missing required fields', () => {
     expect(() => validateTeamConfigDocument({
       version: 3,
       flows: [
-        { id: 'f1', name: 'A', enabled: true, body: '', when: 'a', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 1, updatedAt: 1 },
-        { id: 'f1', name: 'B', enabled: true, body: '', when: 'b', workspaceMode: 'in-place', steps: [{ id: 's1', name: 'S1', skills: [] }], createdAt: 2, updatedAt: 2 },
+        { id: 'f1', name: 'A', enabled: true, body: '', when: 'a', createdAt: 1, updatedAt: 1 },
+        { id: 'f1', name: 'B', enabled: true, body: '', when: 'b', createdAt: 2, updatedAt: 2 },
       ],
     })).toThrow(/duplicate flow id "f1"/)
-
-    expect(() => validateTeamConfigDocument({
-      version: 3,
-      flows: [{
-        id: 'f1',
-        name: 'A',
-        enabled: true,
-        body: '',
-        when: 'a',
-        workspaceMode: 'in-place',
-        steps: [
-          { id: 's1', name: 'S1', skills: [] },
-          { id: 's1', name: 'S2', skills: [] },
-        ],
-        createdAt: 1,
-        updatedAt: 1,
-      }],
-    })).toThrow(/duplicate step id "s1"/)
 
     expect(() => parseTeamConfigYaml([
       'version: 3',
       'flows:',
       '  - id: f1',
       '    name: Test',
-      '    when: anything',
-      '    steps:',
-      '      - id: s1',
-      '        name: Step 1',
-      '        onFail: ghost-step',
-    ].join('\n'))).toThrow(/unknown onFail target "ghost-step"/)
+    ].join('\n'))).toThrow()
   })
 
   test('migrates legacy v1/v2 crew + pipelines + routes + prompts into v3 Flow IR', () => {

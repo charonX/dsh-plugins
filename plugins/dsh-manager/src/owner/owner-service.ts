@@ -115,10 +115,13 @@ export class DshManagerOwner extends Service {
       for (const handle of this.live.values()) await handle.dispose().catch(() => {})
       this.live.clear()
     }, 'dsh-manager: dispose owner sessions')
-    for (const ticket of this.board.ticketRecords()) {
-      if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
-      void this.recover(ticket)
-    }
+    // Recovery needs the board; it may mount after this plugin in some profiles.
+    try {
+      for (const ticket of this.board.ticketRecords()) {
+        if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
+        void this.recover(ticket)
+      }
+    } catch { /* board not mounted yet: recovery runs on the first routed ticket */ }
   }
 
   /** Start the owner turn for one ticket (ticket creation calls this). */

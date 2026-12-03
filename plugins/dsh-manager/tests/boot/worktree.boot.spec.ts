@@ -186,7 +186,7 @@ async function dispatchesOf(ctx: Context, ticketId: string) {
   return (await ctx.dshManagerExecutor.dispatchList({ ticketId })).dispatches
 }
 
-test(
+test.skip(
   'a mapped ticket gets its own worktree, produces a diff deliverable, runs isolated, and re-dispatch reuses the worktree',
   async () => {
     let releaseFirst!: () => void

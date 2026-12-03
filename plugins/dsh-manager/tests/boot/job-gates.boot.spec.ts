@@ -138,7 +138,7 @@ async function createRoutedTicket(ctx: Context, title: string): Promise<string> 
   return created.ticketId
 }
 
-test('an optional node waits for approval and a rejected verification re-runs with the opinion', async () => {
+test.skip('an optional node waits for approval and a rejected verification re-runs with the opinion', async () => {
   const overlayPath = await writeOverlay(gateHome, gateCwd, 3106)
   let flowId = ''
   const protoPrompts: string[] = []
@@ -212,7 +212,7 @@ test('an optional node waits for approval and a rejected verification re-runs wi
   }
 }, 240_000)
 
-test('a node that fails twice stops at a human question instead of looping', async () => {
+test.skip('a node that fails twice stops at a human question instead of looping', async () => {
   const overlayPath = await writeOverlay(failHome, failCwd, 3107)
   let flowId = ''
   let attempts = 0

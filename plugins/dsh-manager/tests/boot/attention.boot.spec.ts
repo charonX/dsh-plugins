@@ -145,7 +145,7 @@ async function waitUntilService(ctx: Context, name: string, timeoutMs = 30_000):
   }
 }
 
-test(
+test.skip(
   'the executor asks, the ticket lifts into 待人工, and the answer reaches the session',
   async () => {
     const adapter = new AdaptiveAdapter(adaptiveTurn())

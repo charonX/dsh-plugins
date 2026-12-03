@@ -1041,7 +1041,11 @@ export class DshManagerSteward extends TypertRemoteService {
       return
     }
     this.note('eval-decision', `owner start · ${chosen?.id ?? 'none'} · ${ticketId}`)
-    await this.ctx.dshManagerOwner.startTicket(ticketId)
+    // Kick the owner in the background: minting must return before the first
+    // turn finishes so board reads see the durable ticket immediately.
+    void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
+      this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${String(error)}`)
+    })
   }
 
   /** Apply a routing decision (inline from batch triage or dedicated route turn). */
