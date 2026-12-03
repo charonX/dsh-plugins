@@ -26,7 +26,7 @@ import type { ExternalAgentAdapter, ExternalPermissionPolicy } from './adapters/
 import { extractParentTurns, parentContextPathOf, renderParentContext, writeParentContext, type ParentSessionLike } from './parent-context.ts'
 
 /** Prefix the child prompt with a bounded parent-context excerpt plus a file pointer. */
-function withParentContext(request: ResolvedSubagentStartRequest, cwd: string): string {
+export function withParentContext(request: ResolvedSubagentStartRequest, cwd: string): string {
   const base = promptBlocksToText(request.prompt)
   const session = (request.parent as unknown as { session?: ParentSessionLike } | undefined)?.session
   if (session === undefined || typeof session.snapshotEvents !== 'function') return base

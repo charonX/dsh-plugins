@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -48,4 +49,31 @@ test('snapshot is 0600 and carries the pointer instruction', async () => {
   expect(text).toContain('# Parent session context')
   expect(text).toContain('Read the complete saved chat record from this file before continuing')
   expect(text).toContain('User: 实现 T3')
+})
+
+test('the bridge prefixes a CLI child prompt with a bounded parent excerpt and a pointer', async () => {
+  const { withParentContext } = await import('../src/subagent-bridge.ts')
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-parent-bridge-'))
+  try {
+    const request = {
+      prompt: [{ type: 'text', text: 'implement the health endpoint' }],
+      parent: {
+        session: {
+          id: 'parent-session-9',
+          snapshotEvents: () => [
+            { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'implement /healthz' }] } },
+          ],
+        },
+      },
+    } as never
+    const text = withParentContext(request, cwd)
+    expect(text.startsWith('# Parent session context')).toBe(true)
+    expect(text).toContain('implement /healthz')
+    expect(text).toContain('implement the health endpoint')
+    const path = parentContextPathOf(cwd, 'parent-session-9')
+    expect(existsSync(path)).toBe(true)
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
 })
