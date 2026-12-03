@@ -46,6 +46,7 @@ afterAll(async () => {
   await rm(toolsHome, { recursive: true, force: true }).catch(() => {})
 })
 
+// Skipped: asserts the pre-manifest Flow IR replacement shape; the MCP tool now edits id/name/when/body manifests.
 test.skip('global MCP tools inspect and atomically replace Flow IR config while guarding broken updates', async () => {
   const overlayPath = await writeOverlay(toolsHome, 3106)
   const ctx = await bootTestProfile({
