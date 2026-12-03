@@ -5,7 +5,7 @@ import type { TicketRecord } from '../../src/board-domain.ts'
 import { pickPlaybookFor } from '../../src/steward-service.ts'
 
 function flow(id: string, when: string): FlowDef {
-  return { id, name: id, enabled: true, when, body: `${id} body`, createdAt: 0, updatedAt: 0 }
+  return { id, name: id, enabled: true, when, body: `${id} body`, steps: [], workspaceMode: 'auto', createdAt: 0, updatedAt: 0 }
 }
 
 function ticket(fields: { title?: string; scope?: string; acceptance?: string }): TicketRecord {
