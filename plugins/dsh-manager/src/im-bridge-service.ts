@@ -606,7 +606,8 @@ export class DshManagerIm extends TypertRemoteService {
         // Failure is non-fatal: the ticket still mints and routes.
         if (handoffSessionId !== undefined && resolvedScratchDir !== undefined) {
           try {
-            const sourceSession = self.ctx.sessions.get(handoffSessionId as never)
+            const execSession = (exec as { agent?: { session?: Parameters<typeof extractSourceTurns>[0] } } | undefined)?.agent?.session
+            const sourceSession = execSession ?? self.ctx.sessions.get(handoffSessionId as never)
             if (sourceSession !== undefined) {
               writeSourceContext(
                 resolvedScratchDir,
