@@ -136,7 +136,7 @@ export const flowInputSchema = z.object({
   /** @deprecated Transitional: closing policy moving to the ticket. */
   closePolicy: z.string().optional(),
 })
-export type FlowInput = z.infer<typeof flowInputSchema>
+export type FlowInput = z.input<typeof flowInputSchema>
 
 export const flowUpdateInputSchema = z.object({
   flowId: z.string().trim().min(1),

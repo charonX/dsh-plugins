@@ -46,8 +46,7 @@ afterAll(async () => {
   await rm(toolsHome, { recursive: true, force: true }).catch(() => {})
 })
 
-// Skipped: asserts the pre-manifest Flow IR replacement shape; the MCP tool now edits id/name/when/body manifests.
-test.skip('global MCP tools inspect and atomically replace Flow IR config while guarding broken updates', async () => {
+test('global MCP tools inspect and atomically replace manifest playbooks while guarding broken updates', async () => {
   const overlayPath = await writeOverlay(toolsHome, 3106)
   const ctx = await bootTestProfile({
     binName: 'dsh-manager-test',
@@ -66,22 +65,14 @@ test.skip('global MCP tools inspect and atomically replace Flow IR config while 
     const seededIds = ctx.dshManagerFlow.list().map(f => f.id)
     expect(seededIds).toEqual(['code-dev', 'bug-fix', 'knowledge-creation', 'refactoring'])
 
-    // 1. Add a Flow IR entry via service API with third-party agent + skill mounts.
     const { flow } = await ctx.dshManagerFlow.flowAdd({
       name: 'Dev Line',
       when: 'new feature requests',
-      body: '',
-      workspaceMode: 'worktree',
-      steps: [
-        { id: 'plan', name: 'Plan', skills: ['how'], readOnly: true },
-        { id: 'implement', name: 'Implement', skills: ['tdd'], agent: { kind: 'claude-code' } },
-        { id: 'review', name: 'Review', skills: ['code-review'], readOnly: true, onFail: 'implement' },
-      ],
+      body: 'Read the ticket, implement, verify, review, ship.',
     })
-    expect(flow).toMatchObject({ name: 'Dev Line', workspaceMode: 'worktree' })
+    expect(flow).toMatchObject({ name: 'Dev Line', when: 'new feature requests' })
     expect(ctx.dshManagerFlow.list()).toHaveLength(seededIds.length + 1)
 
-    // 2. Replace with broken Flow IR (dangling onFail step id) fails atomically without losing existing valid state.
     const badReplace = await replaceTool!.execute({
       yaml: [
         'version: 3',
@@ -89,38 +80,28 @@ test.skip('global MCP tools inspect and atomically replace Flow IR config while 
         '  - id: broken',
         '    name: Broken',
         '    when: any',
-        '    workspaceMode: in-place',
-        '    steps:',
-        '      - id: s1',
-        '        name: Step 1',
-        '        skills: []',
-        '        onFail: nonexistent',
+        '  - id: broken',
+        '    name: Broken Again',
+        '    when: any',
         '',
       ].join('\n'),
     }, {} as never)
     expect(badReplace).toMatchObject({ ok: false })
     expect(ctx.dshManagerFlow.list().map(f => f.id)).toEqual([...seededIds, flow.id])
 
-    // 3. Replace structurally with valid flows array succeeds and persists to disk.
     const goodReplace = await replaceTool!.execute({
       flows: [
         {
           id: 'flow-knowledge',
           name: 'Knowledge Writing',
           when: 'essay and docs creation',
-          body: '',
-          workspaceMode: 'in-place',
+          body: 'Outline, draft, review, archive.',
           enabled: true,
-          steps: [
-            { id: 'outline', name: 'Outline', skills: ['how'], readOnly: true },
-            { id: 'draft', name: 'Draft', skills: [] },
-          ],
         },
       ],
     }, {} as never)
     expect(goodReplace).toMatchObject({ ok: true, counts: { flows: 1 } })
 
-    // 4. Read back full snapshot + YAML.
     const snapshot = await getTool!.execute({ includeYaml: true }, {} as never) as {
       flows: unknown[]
       yaml: string
@@ -130,7 +111,7 @@ test.skip('global MCP tools inspect and atomically replace Flow IR config while 
 
     const onDisk = await readFile(ctx.dshManagerTeamConfig.status().filePath, 'utf8')
     expect(onDisk).toContain('flow-knowledge')
-    expect(onDisk).toContain('in-place')
+    expect(onDisk).toContain('essay and docs creation')
   } finally {
     await ctx.fiber.dispose()
   }
