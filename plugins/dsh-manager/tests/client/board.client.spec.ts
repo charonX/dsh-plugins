@@ -6,6 +6,7 @@ import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { BoardSummary, TicketView } from '../../src/index.ts'
 import { registerUi, PANEL_ID, UI_INJECT } from '../../src/client/register.ts'
+import { requestOpenTicket } from '../../src/client/open-ticket.ts'
 
 /** The open modal, portal-mounted on document.body; queries must scope here. */
 function dialogEl(): HTMLElement {
@@ -1672,6 +1673,33 @@ describe('ticket detail activity, cancellation, and worktree diff/cleanup', () =
     await vi.waitFor(() => {
       expect(closeTicket).toHaveBeenCalledWith({ ticketId: 'ticket-open' })
     })
+    await runtime.dispose()
+  })
+
+  test('a pending back-to-ticket request opens that ticket detail on mount', async () => {
+    const ticketDetail = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        ticket: ticketOf({ id: 'ticket-back', title: 'Owner session work', state: 'running' }),
+        dispatches: [],
+        deliverables: [],
+        changes: [],
+        followUps: [],
+      },
+    })
+    requestOpenTicket('ticket-back')
+    const { runtime, view } = await mountBoard(
+      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ running: 1 }) }),
+      vi.fn().mockResolvedValue({
+        ok: true,
+        value: { tickets: [ticketOf({ id: 'ticket-back', title: 'Owner session work', state: 'running' })] },
+      }),
+      { ticketDetail },
+    )
+    await vi.waitFor(() => {
+      expect(dialogEl().textContent).toContain('Owner session work')
+    })
+    expect(view.container.textContent).toContain('Owner session work')
     await runtime.dispose()
   })
 })
