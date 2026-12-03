@@ -6,7 +6,10 @@
 import type { TicketRecord, TicketWorktreePlan } from '../board-domain.ts'
 import type { DispatchPromptRecord, DispatchPromptSectionRecord } from '../dispatch/dispatch-core.ts'
 import { formatSkillPromptLines, type DiscoveredSkill } from '../dispatch/workspace-skills.ts'
-import type { FlowDef, FlowStepDef } from '../flow/flow-ir.ts'
+import type { FlowDef } from '../flow/flow-ir.ts'
+
+/** Transitional step shape while the executor still supports step-oriented flows. */
+interface FlowStepDef { readonly id: string; readonly name: string; readonly goal?: string; readonly skills: readonly string[] }
 
 /** Hard character budget for one dispatch prompt (built-in executor and external CLI). */
 export const MAX_DISPATCH_PROMPT_CHARS = 8_000
@@ -232,9 +235,11 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
 
   add('handoff', input.handoffLines ?? [])
 
-  if (input.step !== undefined) {
+  if (input.flow?.body !== undefined && input.flow.body !== '') {
+    add('playbook', [`流程「${input.flow.name}」：`, truncateUtf8Bytes(input.flow.body, 6_000).text])
+  } else if (input.step !== undefined) {
     const idx = (input.stepIndex ?? 0) + 1
-    const total = input.stepCount ?? input.flow?.steps.length ?? 1
+    const total = input.stepCount ?? 1
     const flowLabel = input.flow?.name ?? input.pipelineName ?? '自定义计划'
     add('step', [
       `流程「${flowLabel}」第 ${idx}/${total} 步：「${input.step.name}」`,
