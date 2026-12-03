@@ -17,7 +17,7 @@ import { createDomainTimelineStore } from './timeline/storage-store.ts'
 import { boardDomain, boardSummaryOf, type BoardColumnId, type BoardSummary, type EvalRecord, type TicketFlow, type TicketRecord, type TicketView, type TicketWorktreePlan } from './board-domain.ts'
 import { boardFilterSchema, closeTicketInputSchema, ticketDependenciesInputSchema, type BoardFilter, type CloseTicketInput, type TicketDependenciesInput } from './board/wire-types.ts'
 import { unresolvedDependencies, validateDependencies } from './board/dependency-core.ts'
-import type { AttentionStorePort } from './attention/attention-core.ts'
+import { answerAttention, type AttentionStorePort } from './attention/attention-core.ts'
 import { createDomainAttentionStore } from './attention/storage-store.ts'
 import type { ReviewStorePort } from './review/review-core.ts'
 import { createDomainReviewStore } from './review/storage-store.ts'
@@ -373,6 +373,15 @@ export class DshManagerBoard extends TypertRemoteService {
       if (entry.id === id) mutatedTarget = updated
     }
     if (!anyEnded) return undefined
+    // Pending questions for an ended ticket can never be acted on; leaving
+    // them pending keeps stale rows in the "attention" column and re-emits
+    // their notifications on every page load.
+    for (const entry of targetRecords) {
+      for (const [, attention] of this.domain!.table('attentions').entries()) {
+        if (attention.ticketId !== entry.id || attention.status !== 'pending') continue
+        await answerAttention(this.attentionStore(), attention.id, '工单已关闭，自动关闭该待办', now)
+      }
+    }
     await this.touchFlowMirror(id)
     const reason = options?.reason?.trim()
     await this.appendTicketEvent(id, now, 'finished', reason ?? '', 'system')

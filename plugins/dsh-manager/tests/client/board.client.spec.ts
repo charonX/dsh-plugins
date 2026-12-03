@@ -1111,37 +1111,7 @@ describe('board page', () => {
     await runtime.dispose()
   })
 
-  test('a new notification toasts once and marks seen; the board entry badge shows the unseen count', async () => {
-    const notificationList = vi.fn().mockResolvedValue({
-      ok: true,
-      value: {
-        notifications: [
-          { id: 'ntf-1', kind: 'attention', attentionId: 'att-1', ticketId: 'ticket-1', title: 'Which database?', at: 1 },
-        ],
-      },
-    })
-    const { runtime, view } = await mountBoard(
-      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({}) }),
-      vi.fn().mockResolvedValue({ ok: true, value: { tickets: [] } }),
-      { notificationList },
-    )
-    // The toast appears for the new notification, with its verbatim copy.
-    await vi.waitFor(() => {
-      expect(view.container.textContent).toContain('New pending attention')
-      expect(view.container.textContent).toContain('Which database?')
-    })
-    // The same notification does not toast twice on the next poll.
-    await vi.waitFor(() => {
-      expect(notificationList).toHaveBeenCalledTimes(1)
-    })
-    expect(view.container.querySelectorAll('[role="status"] > div')).toHaveLength(1)
-    // User can dismiss the toast immediately without waiting for timeout.
-    fireEvent.click(view.view.getByRole('button', { name: 'Dismiss notification' }))
-    expect(view.container.querySelectorAll('[role="status"] > div')).toHaveLength(0)
-    await runtime.dispose()
-  })
-
-  test('auto-dismisses toast even when feed updates mid-timeout and shows escalation buttons', async () => {
+  test('shows escalation buttons for an attention card', async () => {
     const answerAttention = vi.fn().mockResolvedValue({ ok: true, value: { id: 'att-esc', status: 'answered' } })
     const escalationTicket = ticketOf({ id: 'ticket-esc', title: 'Repeated failure', state: 'attention' })
     const attentionList = vi.fn().mockResolvedValue({
@@ -1159,27 +1129,14 @@ describe('board page', () => {
         }],
       },
     })
-    const notificationList = vi.fn().mockResolvedValue({
-      ok: true,
-      value: {
-        notifications: [{ id: 'ntf-esc', kind: 'attention', attentionId: 'att-esc', ticketId: 'ticket-esc', title: 'Repeated failure prompt', at: 1 }],
-      },
-    })
     const { runtime, view } = await mountBoard(
       vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ attention: 1 }) }),
       vi.fn().mockResolvedValue({ ok: true, value: { tickets: [escalationTicket] } }),
-      { attentionList, answerAttention, notificationList },
+      { attentionList, answerAttention },
     )
     await vi.waitFor(() => {
       expect(view.container.textContent).toContain('Auto-rework limit reached')
-      expect(view.container.textContent).toContain('Repeated failure prompt')
     })
-
-    // Trigger another poll via connection/reset BEFORE 6s — old timer must NOT be cancelled.
-    runtime.ctx.emit('connection/reset')
-    await vi.waitFor(() => {
-      expect(view.container.querySelectorAll('[role="status"] > div')).toHaveLength(0)
-    }, { timeout: 8000 })
 
     // Escalation button passes and continues cleanly.
     fireEvent.click(view.view.getByRole('button', { name: 'Pass & continue' }))

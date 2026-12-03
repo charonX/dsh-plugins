@@ -1001,61 +1001,6 @@ a.cardTitle:hover {
 
 /* --- Toast feed --------------------------------------------------------- */
 
-.toastStack {
-  position: fixed;
-  top: 16px;
-  right: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 200;
-}
-
-.toast {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 14px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-left: 3px solid var(--dsw-alias-state-business-primary);
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
-  max-width: 320px;
-  font-size: 12px;
-}
-
-.toastHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.toastTitle {
-  font-weight: 600;
-  font-size: 11px;
-}
-
-.toastDismiss {
-  background: transparent;
-  border: none;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  padding: 0 2px;
-}
-
-.toastDismiss:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.toastBody {
-  color: var(--dsw-alias-label-secondary);
-  word-break: break-word;
-}
 
 /* --- Attention (pending-human-input) styling ---------------------------- */
 

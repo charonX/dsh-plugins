@@ -1,5 +1,5 @@
 /** The kanban board page occupying a main panel. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { consumePendingTicket, subscribeOpenTicket } from './open-ticket.ts'
 import type { DragEvent } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -49,55 +49,6 @@ const STATE_COLUMN: Record<TicketView['state'], BoardColumnId> = {
   'ended': 'ended',
 }
 
-/** How long one toast stays on screen. */
-const TOAST_MS = 6000
-const MAX_TOAST_BODY_CHARS = 160
-
-/**
- * The notifications to toast now: each notification toasts once per page
- * visit, auto-dismisses independently (surviving background poll updates to
- * `feed`), and can be manually dismissed at any time.
- */
-function useToastFeed(notifications: NotificationsSnapshot): {
-  readonly toasts: readonly { id: string; title: string }[]
-  readonly dismiss: (id: string) => void
-} {
-  const [toasts, setToasts] = useState<readonly { id: string; title: string }[]>([])
-  const notified = useRef(new Set<string>())
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  const feed = notifications.notifications ?? []
-
-  const dismiss = (id: string): void => {
-    const timer = timers.current.get(id)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      timers.current.delete(id)
-    }
-    setToasts(current => current.filter(toast => toast.id !== id))
-  }
-
-  useEffect(() => {
-    const fresh = feed.filter(notification => !notified.current.has(notification.id))
-    if (fresh.length === 0) return
-    for (const notification of fresh) {
-      notified.current.add(notification.id)
-      const timer = setTimeout(() => {
-        timers.current.delete(notification.id)
-        setToasts(current => current.filter(toast => toast.id !== notification.id))
-      }, TOAST_MS)
-      timers.current.set(notification.id, timer)
-    }
-    setToasts(current => [...current, ...fresh.map(({ id, title }) => ({ id, title }))])
-  }, [feed])
-
-  useEffect(() => () => {
-    for (const timer of timers.current.values()) clearTimeout(timer)
-    timers.current.clear()
-  }, [])
-
-  return { toasts, dismiss }
-}
-
 /** Compact Steward busy/idle status shortcut jumping to the Monitor tab. */
 function BoardStewardChip({ useSteward, onOpenMonitor, t }: {
   useSteward: InjectFace<StewardInjected>['useSteward']
@@ -137,7 +88,6 @@ export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotific
     if (pending !== undefined) setOpenTicketId(pending)
     return subscribeOpenTicket(setOpenTicketId)
   }, [])
-  const { toasts: toastNotifications, dismiss: dismissToast } = useToastFeed(notifications)
   if (snapshot.status === 'error') {
     return (
       <div className={css.empty}>
@@ -226,32 +176,6 @@ export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotific
         onOpenTicket={setOpenTicketId}
         onAnswerAttention={onAnswerAttention}
       />
-      {toastNotifications.length > 0
-        ? (
-          <div className={css.toastStack} role="status">
-            {toastNotifications.map(notification => (
-              <div key={notification.id} className={css.toast}>
-                <div className={css.toastHeader}>
-                  <span className={css.toastTitle}>{t('board.toast.attention')}</span>
-                  <button
-                    type="button"
-                    className={css.toastDismiss}
-                    aria-label={t('board.toast.dismiss')}
-                    onClick={() => { dismissToast(notification.id) }}
-                  >
-                    ×
-                  </button>
-                </div>
-                <span className={css.toastBody}>
-                  {notification.title.length > MAX_TOAST_BODY_CHARS
-                    ? `${notification.title.slice(0, MAX_TOAST_BODY_CHARS)}…`
-                    : notification.title}
-                </span>
-              </div>
-            ))}
-          </div>
-        )
-        : null}
       {openTicketId !== undefined
         ? (
           <TicketDetailPanel
