@@ -1,3 +1,4 @@
+import { extractSourceTurns } from '../../src/dispatch/source-context.ts'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,4 +52,21 @@ describe('source session snapshot', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+})
+
+
+test('extractSourceTurns keeps human and assistant text, drops injected noise', () => {
+  const turns = extractSourceTurns({
+    snapshotEvents: () => [
+      { type: 'user/message', data: { content: [{ type: 'text', text: '把看板改成 owner 会话' }] } },
+      { type: 'user/message', data: { source: { kind: 'runtime' }, content: [{ type: 'text', text: '<injected>' }] } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: 'Time sampled while preparing: x' }] } },
+      { type: 'assistant/message', data: { content: [{ type: 'text', text: '先拆 job 再拆 steward' }] } },
+      { type: 'tool/result', data: {} },
+    ],
+  } as never)
+  expect(turns).toEqual([
+    { role: 'user', text: '把看板改成 owner 会话' },
+    { role: 'assistant', text: '先拆 job 再拆 steward' },
+  ])
 })
