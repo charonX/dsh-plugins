@@ -532,6 +532,20 @@ a.cardTitle:hover {
   flex-shrink: 0;
 }
 
+.ownerMeta {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.ownerMeta[data-owner-phase="running"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.ownerMeta[data-owner-phase="awaiting_human"],
+.ownerMeta[data-owner-phase="interrupted"] {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 .detailOwnerLink {
   border: none;
   background: none;

@@ -354,7 +354,15 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
               <code className={css.detailPath}>{detail?.ticket.externalKey ?? ticketId}</code>
             </div>
             <div className={css.wbMeta}>
-              <span>{t(`crew.agentKind.${activeAgentKind}`)}</span>
+              {detail?.ticket.ownerPhase !== undefined
+                ? (
+                  <span className={css.ownerMeta} data-owner-phase={detail.ticket.ownerPhase}>
+                    {detail.ticket.ownerCurrentStep !== undefined
+                      ? t('board.detail.ownerStep', { step: detail.ticket.ownerCurrentStep })
+                      : t('board.detail.ownerPhase', { phase: detail.ticket.ownerPhase })}
+                  </span>
+                )
+                : <span>{t(`crew.agentKind.${activeAgentKind}`)}</span>}
               {resolvedProjectName !== undefined ? <span>{resolvedProjectName}</span> : null}
               {worktree?.branch !== undefined ? <span className={css.wbBranch}>{worktree.branch}</span> : null}
               <span>{t('board.workbench.turns', { n: turns.length })}</span>
