@@ -48,8 +48,26 @@ export function TeamPage(props: TeamPageProps) {
       >
         {subView === 'flows'
           ? (
-            <div id="dsh-team-workbench" className="p-6 text-sm text-[var(--dsw-alias-label-secondary)]">
-              Playbook 为只读清单：编辑入口已随流程编辑迁出，仅保留名称与触发条件预览。
+            <div id="dsh-team-workbench" className={css.playbookList}>
+              <p className={css.playbookHint}>{t('team.playbook.hint')}</p>
+              {(flowSnapshot.flows ?? []).map(flow => (
+                <article key={flow.id} className={css.playbookCard} data-flow-id={flow.id}>
+                  <header className={css.playbookHead}>
+                    <strong>{flow.name}</strong>
+                    <code className={css.playbookId}>{flow.id}</code>
+                    {flow.enabled
+                      ? null
+                      : <Tag tone="neutral">{t('team.playbook.disabled')}</Tag>}
+                  </header>
+                  <p className={css.playbookWhen}>{flow.when}</p>
+                  <p className={css.playbookBody}>
+                    {flow.body.length > 240 ? `${flow.body.slice(0, 240)}…` : flow.body}
+                  </p>
+                </article>
+              ))}
+              {(flowSnapshot.flows ?? []).length === 0
+                ? <p className={css.playbookHint}>{t('team.playbook.empty')}</p>
+                : null}
             </div>
           )
           : (
