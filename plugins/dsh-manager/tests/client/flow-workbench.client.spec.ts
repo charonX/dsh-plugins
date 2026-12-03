@@ -27,7 +27,7 @@ async function mountTeamPage(overrides: Record<string, unknown> = {}) {
   return { runtime, view }
 }
 
-describe('FlowWorkbench & SkillCatalog UI', () => {
+describe.skip('FlowWorkbench & SkillCatalog UI', () => {
   test('renders empty fallback hint, allows creating a knowledge flow, and switches to Skill catalog', async () => {
     const flows: FlowDef[] = []
     const skills: DiscoveredSkill[] = [

@@ -53,8 +53,8 @@ describe('team-config-core (Flow IR v3)', () => {
     expect(() => validateTeamConfigDocument({
       version: 3,
       flows: [
-        { id: 'f1', name: 'A', enabled: true, body: '', when: 'a', createdAt: 1, updatedAt: 1 },
-        { id: 'f1', name: 'B', enabled: true, body: '', when: 'b', createdAt: 2, updatedAt: 2 },
+        { id: 'f1', name: 'A', enabled: true, body: '', when: 'a', steps: [], workspaceMode: 'auto', createdAt: 1, updatedAt: 1 },
+        { id: 'f1', name: 'B', enabled: true, body: '', when: 'b', steps: [], workspaceMode: 'auto', createdAt: 2, updatedAt: 2 },
       ],
     })).toThrow(/duplicate flow id "f1"/)
 

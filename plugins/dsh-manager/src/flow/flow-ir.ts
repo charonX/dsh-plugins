@@ -113,7 +113,11 @@ export interface AgentKindOption { readonly kind: AgentKind; readonly label?: st
 /** @deprecated Transitional option shape kept for the client. */
 export interface ModelProviderOptions { readonly providers: readonly { readonly id: string; readonly models: readonly string[] }[] }
 /** @deprecated Transitional slash-command shape kept for the client. */
-export interface AgentSlashCommand { readonly name: string; readonly description?: string }
+export interface AgentSlashCommand {
+  readonly argumentHint?: string
+  readonly name: string
+  readonly description?: string
+}
 
 export const flowIdSchema = z.object({
   flowId: z.string().trim().min(1),

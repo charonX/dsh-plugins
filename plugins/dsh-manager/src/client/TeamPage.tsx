@@ -5,7 +5,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import { Button, SegmentedControl, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FlowInjected } from './flow-source.ts'
 import type { TeamConfigInjected } from './team-config-source.ts'
-import { FlowWorkbench } from './FlowWorkbench.tsx'
 import { SkillCatalogSection } from './SkillCatalogSection.tsx'
 import css from './TeamPage.module.css'
 
@@ -49,8 +48,8 @@ export function TeamPage(props: TeamPageProps) {
       >
         {subView === 'flows'
           ? (
-            <div id="dsh-team-workbench">
-              <FlowWorkbench {...props} onGoSkills={() => setSubView('skills')} />
+            <div id="dsh-team-workbench" className="p-6 text-sm text-[var(--dsw-alias-label-secondary)]">
+              Playbook 为只读清单：编辑入口已随流程编辑迁出，仅保留名称与触发条件预览。
             </div>
           )
           : (
