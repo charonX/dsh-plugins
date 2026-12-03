@@ -475,6 +475,46 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                       )
                       : <p className={css.detailStatus}>{t('board.detail.mandate.missing')}</p>}
 
+                    <section className={css.detailSection} aria-label={t('board.detail.owner.title')}>
+                      <h3>{t('board.detail.owner.title')}</h3>
+                      {detail.ticket.ownerSessionId !== undefined
+                        ? (
+                          <>
+                            <div className={css.detailPropGrid}>
+                              <span className={css.detailPropLabel}>{t('board.detail.owner.phase')}</span>
+                              <span className={css.detailPropValue} data-owner-phase={detail.ticket.ownerPhase}>
+                                {detail.ticket.ownerPhase ?? t('board.detail.owner.unknown')}
+                              </span>
+                              {detail.ticket.ownerCurrentStep !== undefined
+                                ? (
+                                  <>
+                                    <span className={css.detailPropLabel}>{t('board.detail.owner.step')}</span>
+                                    <span className={css.detailPropValue}>{detail.ticket.ownerCurrentStep}</span>
+                                  </>
+                                )
+                                : null}
+                              <span className={css.detailPropLabel}>{t('board.detail.owner.session')}</span>
+                              <span className={css.detailPropValue} title={detail.ticket.ownerSessionId}>
+                                <code className={css.detailPath}>{detail.ticket.ownerSessionId}</code>
+                              </span>
+                            </div>
+                            {actions.onOpenSession !== undefined
+                              ? (
+                                <button
+                                  type="button"
+                                  className={css.detailOwnerLink}
+                                  data-dsh-manager-owner-session-cta={detail.ticket.ownerSessionId}
+                                  onClick={() => { actions.onOpenSession?.(detail.ticket.ownerSessionId as string) }}
+                                >
+                                  {t('board.detail.owner.open')}
+                                </button>
+                              )
+                              : null}
+                          </>
+                        )
+                        : <p className={css.detailStatus}>{t('board.detail.owner.empty')}</p>}
+                    </section>
+
                     <section className={css.detailSection}>
                       <h3>{t('board.detail.properties.title')}</h3>
                       <div className={css.detailPropGrid}>
