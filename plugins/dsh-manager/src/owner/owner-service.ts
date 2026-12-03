@@ -356,7 +356,7 @@ export class DshManagerOwner {
         return
       }
       const pending = this.deps.board.attentionStore().listAttentions().some(att => att.ticketId === ticket.id && att.status === 'pending')
-      await this.writePhase(ticket, scratchDir, pending ? 'awaiting_human' : 'awaiting_children')
+      await this.writePhase(ticket, scratchDir, pending ? 'awaiting_human' : 'awaiting_children', undefined, undefined, this.lastChildOf(session))
     })()
     this.driving.set(ticket.id, task)
     try {
@@ -366,12 +366,21 @@ export class DshManagerOwner {
     }
   }
 
+  /** The most recent node the owner dispatched, for the board's current-step line. */
+  private lastChildOf(session: ReturnType<Context['sessions']['get']>): string | undefined {
+    if (session === undefined) return undefined
+    const start = session.snapshotEvents().findLast((event: SessionEvent) => (event.type as string) === 'subagent/catalog')
+    const data = start?.data as { readonly name?: string } | undefined
+    return data?.name
+  }
+
   private async writePhase(
     ticket: TicketRecord,
     scratchDir: string,
     phase: OwnerPhase,
     error?: string,
     summary?: string,
+    currentStep?: string,
   ): Promise<void> {
     const current = await ownerRecordOf(scratchDir, ticket.id)
     const record: OwnerRecord = {
@@ -379,7 +388,7 @@ export class DshManagerOwner {
       sessionId: (current?.sessionId ?? ticket.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as string,
       flowId: ticket.playbookId ?? 'code-dev',
       phase,
-      ...(current?.currentStep === undefined ? {} : { currentStep: current.currentStep }),
+      ...((currentStep ?? current?.currentStep) === undefined ? {} : { currentStep: (currentStep ?? current?.currentStep) as string }),
       startedAt: current?.startedAt ?? Date.now(),
       updatedAt: Date.now(),
       turnCount: (current?.turnCount ?? 0) + (phase === 'running' ? 1 : 0),
