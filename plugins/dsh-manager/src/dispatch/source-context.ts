@@ -24,6 +24,11 @@ export interface SourceContextSnapshot {
   readonly truncated: boolean
 }
 
+/** Prompt lines that point at the snapshot instead of restating the conversation. */
+export function renderHandoffPointer(path: string): readonly string[] {
+  return ['源会话快照：', `${path}（只读，完整记录以该文件为准）`]
+}
+
 export function sourceContextPathOf(scratchDir: string): string {
   return join(scratchDir, 'source-context.md')
 }

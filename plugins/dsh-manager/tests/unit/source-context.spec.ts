@@ -1,4 +1,4 @@
-import { extractSourceTurns } from '../../src/dispatch/source-context.ts'
+import { extractSourceTurns, renderHandoffPointer } from '../../src/dispatch/source-context.ts'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,5 +68,13 @@ test('extractSourceTurns keeps human and assistant text, drops injected noise', 
   expect(turns).toEqual([
     { role: 'user', text: '把看板改成 owner 会话' },
     { role: 'assistant', text: '先拆 job 再拆 steward' },
+  ])
+})
+
+
+test('renderHandoffPointer names the snapshot as the authoritative record', () => {
+  expect(renderHandoffPointer('/tmp/t/source-context.md')).toEqual([
+    '源会话快照：',
+    '/tmp/t/source-context.md（只读，完整记录以该文件为准）',
   ])
 })

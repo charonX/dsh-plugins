@@ -41,7 +41,7 @@ import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBacke
 import type { FlowDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
-import { sourceContextPathOf } from './dispatch/source-context.ts'
+import { renderHandoffPointer, sourceContextPathOf } from './dispatch/source-context.ts'
 
 import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
 import { shouldRemoveWorktree } from './review/close-policy.ts'
@@ -1954,7 +1954,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         ? undefined
         : sourceContextPathOf(ticket.scratchDir)
       if (snapshotPath !== undefined && existsSync(snapshotPath)) {
-        lines.push('源会话快照：', `${snapshotPath}（只读，完整记录以该文件为准）`)
+        lines.push(...renderHandoffPointer(snapshotPath))
       }
       const originSession = this.ctx.sessions.get(ticket.handoffSessionId as SessionId)
       if (originSession !== undefined && snapshotPath !== undefined && !existsSync(snapshotPath)) {
