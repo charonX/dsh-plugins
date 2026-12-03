@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { createElement, type ReactElement } from 'react'
 import { requestOpenTicket } from './open-ticket.ts'
+import boardCss from './BoardPage.module.css'
 import { ManagerPage } from './ManagerPage.tsx'
 import { BoardNavIcon } from './NavIcon.tsx'
 import { createBoardSource } from './board-source.ts'
@@ -332,17 +333,18 @@ export function registerUi(ctx: ClientContext): void {
   // The slot lands in the session header (harness >= 0.2.3); older type
   // packages omit it, hence the widened name.
   const OWNER_SESSION_PREFIX = 'dsh-manager-owner-'
-  const OwnerBackToTicket = ({ ticketId }: { readonly ticketId?: string }): ReactElement | null => {
+  const OwnerBackToTicket = ({ ticketId, t }: { readonly ticketId?: string; readonly t?: (key: string, vars?: Record<string, string>) => string }): ReactElement | null => {
     if (ticketId === undefined) return null
     return createElement('button', {
       type: 'button',
       'data-dsh-manager-back': ticketId,
+      className: boardCss.retry,
       onClick: () => {
         requestOpenTicket(ticketId)
         const layout = ctx.get('layout') as { selectPanel?: (panelId: string) => void } | undefined
         layout?.selectPanel?.(PANEL_ID)
       },
-    }, `← 回到工单 ${ticketId}`)
+    }, `← ${t === undefined ? `回到工单 ${ticketId}` : t('board.detail.backToTicket', { id: ticketId })}`)
   }
   ctx.effect(() => ctx.slots.inject('conversation.session.header.actions' as never, () => ctx.slots.register({
     name: 'conversation.session.header.actions' as never,
