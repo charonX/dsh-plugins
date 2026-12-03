@@ -345,14 +345,28 @@ export function registerUi(ctx: ClientContext): void {
       },
     }, `← ${t === undefined ? `回到工单 ${ticketId}` : t('board.detail.backToTicket', { id: ticketId })}`)
   }
-  ctx.effect(() => ctx.slots.inject('conversation.session.header.actions' as never, () => ctx.slots.register({
-    name: 'conversation.session.header.actions' as never,
-    id: 'dsh-manager-owner-back',
-    inject: (sessionId: unknown): { ticketId?: string } => {
-      const ticketId = ticketIdOfOwnerSession(String(sessionId))
-      return ticketId === undefined ? {} : { ticketId }
-    },
-  } as never, OwnerBackToTicket as never)), 'dsh-manager: owner back-to-ticket action')
+  // Registering an unknown slot key throws in runtimes whose type package predates
+  // the session header slot; degrade to "no back action" instead of failing the
+  // whole client mount.
+  ctx.effect(() => {
+    try {
+      const slots = ctx.slots as unknown as {
+        inject: (key: string, factory: () => unknown) => unknown
+        register: (spec: unknown, component: unknown) => unknown
+      }
+      return slots.inject('conversation.session.header.actions', () => slots.register({
+        name: 'conversation.session.header.actions',
+        id: 'dsh-manager-owner-back',
+        inject: (sessionId: unknown): { ticketId?: string } => {
+          const ticketId = ticketIdOfOwnerSession(String(sessionId))
+          return ticketId === undefined ? {} : { ticketId }
+        },
+      }, OwnerBackToTicket as unknown)) as () => void
+    } catch (error) {
+      console.warn('dsh-manager: owner back action unavailable on this runtime: %s', String(error))
+      return () => {}
+    }
+  }, 'dsh-manager: owner back-to-ticket action')
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,
