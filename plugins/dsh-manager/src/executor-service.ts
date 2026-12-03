@@ -41,6 +41,8 @@ import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBacke
 import type { FlowDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
+import { sourceContextPathOf } from './dispatch/source-context.ts'
+
 import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
 import { shouldRemoveWorktree } from './review/close-policy.ts'
 import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
@@ -1948,8 +1950,14 @@ export class DshManagerExecutor extends TypertRemoteService {
       lines.push(`Acceptance criteria: ${ticket.acceptanceCriteria}`)
     }
     if (ticket.handoffSessionId !== undefined && ticket.handoffSessionId !== '') {
+      const snapshotPath = ticket.scratchDir === undefined
+        ? undefined
+        : sourceContextPathOf(ticket.scratchDir)
+      if (snapshotPath !== undefined && existsSync(snapshotPath)) {
+        lines.push('源会话快照：', `${snapshotPath}（只读，完整记录以该文件为准）`)
+      }
       const originSession = this.ctx.sessions.get(ticket.handoffSessionId as SessionId)
-      if (originSession !== undefined) {
+      if (originSession !== undefined && snapshotPath !== undefined && !existsSync(snapshotPath)) {
         const userTurns: string[] = []
         for (const event of originSession.snapshotEvents()) {
           if (event.type !== 'user/message') continue

@@ -75,3 +75,42 @@ export function writeSourceContext(scratchDir: string, content: string): SourceC
   renameSync(temp, path)
   return { path, bytes: Buffer.byteLength(body, 'utf8'), truncated }
 }
+
+/** Structural view of a session's event log; keeps this module free of harness types. */
+export interface SnapshotSessionLike {
+  snapshotEvents(): readonly {
+    readonly type: string
+    readonly data?: {
+      readonly content?: readonly { readonly type?: string; readonly text?: string }[]
+      readonly source?: { readonly kind?: string }
+    }
+  }[]
+}
+
+function textOf(blocks: readonly { readonly type?: string; readonly text?: string }[] | undefined): string {
+  if (!Array.isArray(blocks)) return ''
+  return blocks
+    .filter(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+    .map(block => block.text!.trim())
+    .join(' ')
+    .replace(/\s+/g, ' ')
+}
+
+/** Collect the human turns and assistant text a snapshot should carry. */
+export function extractSourceTurns(session: SnapshotSessionLike): SourceTurn[] {
+  const turns: SourceTurn[] = []
+  for (const event of session.snapshotEvents()) {
+    if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
+    const data = event.data
+    if (event.type === 'user/message') {
+      if (data?.source?.kind !== undefined && data.source.kind !== 'user') continue
+      const text = textOf(data?.content)
+      if (text === '' || text.startsWith('<') || text.startsWith('Time sampled')) continue
+      turns.push({ role: 'user', text })
+    } else {
+      const text = textOf(data?.content)
+      if (text !== '') turns.push({ role: 'assistant', text })
+    }
+  }
+  return turns
+}
