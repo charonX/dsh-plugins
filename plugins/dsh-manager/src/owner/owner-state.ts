@@ -5,6 +5,7 @@
  * 0600. Concurrent readers always observe either the previous or the next
  * complete file, never a partial one.
  */
+import { readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OWNER_STATE_FILE, type OwnerRecord, type OwnerStateFile } from './owner-types.ts'
@@ -28,6 +29,21 @@ function isOwnerRecord(value: unknown): value is OwnerRecord {
 export async function readOwnerState(scratchDir: string): Promise<OwnerStateFile> {
   try {
     const raw = await readFile(join(scratchDir, OWNER_STATE_FILE), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<OwnerStateFile>
+    const owners = Array.isArray(parsed.owners) ? parsed.owners.filter(isOwnerRecord) : []
+    return { version: 1, owners }
+  } catch {
+    return emptyState()
+  }
+}
+
+/**
+ * Synchronous read for render paths that cannot await (board projections).
+ * Same contract as {@link readOwnerState}: never throws, returns empty state.
+ */
+export function readOwnerStateSync(scratchDir: string): OwnerStateFile {
+  try {
+    const raw = readFileSync(join(scratchDir, OWNER_STATE_FILE), 'utf8')
     const parsed = JSON.parse(raw) as Partial<OwnerStateFile>
     const owners = Array.isArray(parsed.owners) ? parsed.owners.filter(isOwnerRecord) : []
     return { version: 1, owners }
@@ -62,6 +78,11 @@ export async function putOwnerRecord(scratchDir: string, record: OwnerRecord): P
 export async function ownerRecordOf(scratchDir: string, ticketId: string): Promise<OwnerRecord | undefined> {
   const state = await readOwnerState(scratchDir)
   return state.owners.find(item => item.ticketId === ticketId)
+}
+
+/** Sync variant for render paths; see {@link readOwnerStateSync}. */
+export function ownerRecordOfSync(scratchDir: string, ticketId: string): OwnerRecord | undefined {
+  return readOwnerStateSync(scratchDir).owners.find(item => item.ticketId === ticketId)
 }
 
 /** Scratch dirs nest under a single task root; expose the path helper for callers. */

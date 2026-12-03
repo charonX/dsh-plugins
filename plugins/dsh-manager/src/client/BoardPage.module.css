@@ -1055,6 +1055,32 @@ a.cardTitle:hover {
 }
 
 /* The pipeline-stage badge a routed ticket's card carries. */
+.ownerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ownerBadge[data-owner-phase="awaiting_human"],
+.ownerBadge[data-owner-phase="interrupted"] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.ownerBadge[data-owner-phase="running"] {
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .flowBadge {
   padding: 1px 8px;
   border-radius: 999px;

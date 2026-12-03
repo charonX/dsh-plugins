@@ -46,6 +46,7 @@ import type { SessionAttemptStore } from './session/governor.ts'
 import type { DispatchStorePort } from './dispatch/dispatch-core.ts'
 import type { TicketLinkView } from './dispatch/wire-types.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from './flow/flow-core.ts'
+import { ownerRecordOfSync } from './owner/owner-state.ts'
 import { applyTicketRevision, type TicketRevisionPatch, type TicketRevisionResult } from './ticket-revision.ts'
 
 export type { BoardColumn, BoardSummary } from './board-domain.ts'
@@ -704,6 +705,9 @@ export class DshManagerBoard extends TypertRemoteService {
     const projectName = record.projectId === undefined
       ? undefined
       : workspaceRegistry?.get?.(record.projectId)?.title
+    const ownerState = record.ownerSessionId === undefined || record.scratchDir === undefined
+      ? undefined
+      : ownerRecordOfSync(record.scratchDir, record.id)
     const sourceConnectionName = record.sourceConnectionId === undefined
       ? undefined
       : this.ctx.get('dshManagerConnections')?.connectionName(record.sourceConnectionId)
@@ -723,6 +727,8 @@ export class DshManagerBoard extends TypertRemoteService {
       ...(record.worktree === undefined ? {} : { worktree: record.worktree }),
       ...(record.scratchDir === undefined ? {} : { scratchDir: record.scratchDir }),
       ...(record.ownerSessionId === undefined ? {} : { ownerSessionId: record.ownerSessionId }),
+      ...(ownerState === undefined ? {} : { ownerPhase: ownerState.phase }),
+      ...(ownerState?.currentStep === undefined ? {} : { ownerCurrentStep: ownerState.currentStep }),
       ...(record.dependsOn === undefined || record.dependsOn.length === 0 ? {} : { dependsOn: record.dependsOn }),
       ...(waitingOn.length === 0 ? {} : { waitingOn }),
       ...(record.supersededBy === undefined ? {} : { supersededBy: record.supersededBy }),

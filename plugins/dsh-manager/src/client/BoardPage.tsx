@@ -724,7 +724,7 @@ function TicketCard({ ticket, attentions, t, onOpen, onAnswerAttention }: {
   onAnswerAttention: (input: { attentionId: string; answer: string }) => Promise<boolean>
 }) {
   const waitingCount = ticket.waitingOn?.length ?? 0
-  const hasBadges = attentions.length > 0 || ticket.flow !== undefined || waitingCount > 0 || ticket.supersededBy !== undefined
+  const hasBadges = attentions.length > 0 || ticket.flow !== undefined || ticket.ownerPhase !== undefined || waitingCount > 0 || ticket.supersededBy !== undefined
   const hasMeta = (ticket.sourceConnectionId !== undefined && ticket.externalKey !== undefined) || ticket.projectId !== undefined
   return (
     <li
@@ -750,6 +750,15 @@ function TicketCard({ ticket, attentions, t, onOpen, onAnswerAttention }: {
               : null}
             {ticket.flow !== undefined
               ? <span className={css.flowBadge}>{t('board.card.flow', { pipeline: ticket.flow.pipelineName, stage: ticket.flow.stageIndex + 1, count: ticket.flow.stageCount })}</span>
+              : null}
+            {ticket.ownerPhase !== undefined
+              ? (
+                <span className={css.ownerBadge} data-owner-phase={ticket.ownerPhase}>
+                  {ticket.ownerCurrentStep !== undefined
+                    ? t('board.card.ownerStep', { step: ticket.ownerCurrentStep, phase: ticket.ownerPhase })
+                    : t('board.card.ownerPhase', { phase: ticket.ownerPhase })}
+                </span>
+              )
               : null}
           </div>
         )

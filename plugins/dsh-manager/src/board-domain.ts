@@ -223,6 +223,10 @@ export interface TicketView {
   readonly scratchDir?: string
   /** Durable owner session driving this ticket, when one has been started. */
   readonly ownerSessionId?: string
+  /** Owner lifecycle phase, mirrored from `owner-state.json`. */
+  readonly ownerPhase?: 'idle' | 'running' | 'awaiting_children' | 'awaiting_human' | 'interrupted' | 'closed'
+  /** Subagent (or step label) the owner is currently running. */
+  readonly ownerCurrentStep?: string
   /** Prerequisite ticket IDs configured on this ticket. */
   readonly dependsOn?: readonly string[]
   /** Unresolved prerequisite tickets currently blocking dispatch. */
