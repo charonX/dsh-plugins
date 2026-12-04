@@ -10,7 +10,11 @@ import type {} from '@deepseek-ai/dsh-storage-domain'
 import { legacyCrewDomain, legacyPipelineDomain, legacyRouteDomain } from './team-config/legacy-domains.ts'
 import type { HostSkillsPort } from './dispatch/workspace-skills.ts'
 import type { FlowDef } from './flow/flow-ir.ts'
-import { discoverAndCompileDefaultPlaybooks } from './flow/playbook-catalog.ts'
+import {
+  discoverAndCompileDefaultPlaybooks,
+  syncWorkspacePlaybooksToFlows,
+  type SyncPlaybooksResult,
+} from './flow/playbook-catalog.ts'
 import {
   emptyTeamConfig,
   parseTeamConfigYaml,
@@ -99,6 +103,7 @@ export class DshManagerTeamConfig extends TypertRemoteService {
   private watcher: FSWatcher | undefined
   private debounceTimer: ReturnType<typeof setTimeout> | undefined
   private closed = false
+  private workspaceSyncResolved = false
   private readonly listeners = new Set<(status: TeamConfigStatusView) => void>()
 
   constructor(ctx: Context, config: TeamConfigOptions = {}) {
@@ -238,6 +243,9 @@ export class DshManagerTeamConfig extends TypertRemoteService {
 
     if (existingText !== undefined) {
       await this.applyYamlText(existingText)
+      if (this.autoSeedPlaybooks && this.doc.flows.some(f => f.source?.kind === 'file')) {
+        await this.syncWorkspacePlaybooks(this.resolvePlaybookCwd(), { includeAllWorkspace: true })
+      }
       return
     }
 
@@ -253,6 +261,46 @@ export class DshManagerTeamConfig extends TypertRemoteService {
     this.loadedAt = Date.now()
     this.lastError = undefined
     this.lastErrorAt = undefined
+  }
+
+  /** Whether workspace playbooks (`skills/playbooks/*.md`) have been reconciled for this session. */
+  hasSyncedWorkspacePlaybooks(): boolean {
+    return this.workspaceSyncResolved
+  }
+
+  /** Reconcile stored file-backed flows with workspace `skills/playbooks/*.md` on disk. */
+  async syncWorkspacePlaybooks(
+    cwd?: string,
+    options?: {
+      readonly includeAllWorkspace?: boolean
+      readonly forceMissing?: boolean
+    },
+  ): Promise<SyncPlaybooksResult & { readonly status: TeamConfigStatusView }> {
+    return await this.enqueue(async () => {
+      const targetCwd = cwd !== undefined && cwd.trim() !== '' ? cwd : this.resolvePlaybookCwd()
+      const result = await syncWorkspacePlaybooksToFlows(this.doc.flows, {
+        cwd: targetCwd,
+        includeAllWorkspace: options?.includeAllWorkspace ?? true,
+        forceMissing: options?.forceMissing,
+      })
+      if (result.workspaceCount > 0) {
+        this.workspaceSyncResolved = true
+      }
+      if (result.changed) {
+        const next = validateTeamConfigDocument({ version: 3, flows: result.flows })
+        const yamlText = serializeTeamConfigYaml(next)
+        const hash = sha256(yamlText)
+        await writeTextAtomic(this.filePath, yamlText)
+        this.lastWrittenHash = hash
+        this.doc = next
+        this.revision += 1
+        this.loadedAt = Date.now()
+        this.lastError = undefined
+        this.lastErrorAt = undefined
+        this.emitChange()
+      }
+      return { ...result, status: this.status() }
+    })
   }
 
   private resolvePlaybookCwd(): string {

@@ -14,14 +14,46 @@ export type TeamPageProps = PropsRuntime<'main'>
   & PropsLocale<'dshManager'>
 
 export function TeamPage(props: TeamPageProps) {
-  const { useFlows, onSkillCatalogRefresh, onFlowImportPlaybook, t } = props
+  const {
+    useFlows,
+    onSkillCatalogRefresh,
+    onPlaybookCatalogRefresh,
+    onPlaybookSyncWorkspace,
+    onFlowImportPlaybook,
+    t,
+  } = props
   const [subView, setSubView] = useState<TeamSubView>('flows')
+  const [syncingPlaybook, setSyncingPlaybook] = useState<string | undefined>()
   const flowSnapshot = useFlows(s => s)
 
   const handleCompileSkill = async (skillName: string): Promise<void> => {
     const res = await onFlowImportPlaybook({ kind: 'skill', ref: skillName })
     if (res.ok) setSubView('flows')
   }
+
+  const handleSyncAll = async (): Promise<void> => {
+    if (onPlaybookSyncWorkspace !== undefined) {
+      await onPlaybookSyncWorkspace()
+      return
+    }
+    await onPlaybookCatalogRefresh()
+  }
+
+  const handleImportPlaybook = async (ref: string, id: string): Promise<void> => {
+    setSyncingPlaybook(id)
+    try {
+      await onFlowImportPlaybook({ kind: 'file', ref })
+    } finally {
+      setSyncingPlaybook(undefined)
+    }
+  }
+
+  const flows = flowSnapshot.flows ?? []
+  const pendingPlaybooks = (flowSnapshot.playbooks ?? []).filter((playbook) => {
+    const existing = flows.find(flow => flow.id === playbook.id || flow.source?.ref === playbook.ref)
+    if (existing === undefined) return playbook.source === 'workspace'
+    return existing.source?.hash !== playbook.hash
+  })
 
   return (
     <div className={css.page}>
@@ -47,24 +79,69 @@ export function TeamPage(props: TeamPageProps) {
         {subView === 'flows'
           ? (
             <div id="dsh-team-workbench" className={css.playbookList}>
-              <p className={css.playbookHint}>{t('team.playbook.hint')}</p>
-              {(flowSnapshot.flows ?? []).map(flow => (
-                <article key={flow.id} className={css.playbookCard} data-flow-id={flow.id}>
-                  <header className={css.playbookHead}>
-                    <strong>{flow.name}</strong>
-                    <code className={css.playbookId}>{flow.id}</code>
-                    {flow.enabled
-                      ? null
-                      : <Tag tone="neutral">{t('team.playbook.disabled')}</Tag>}
-                  </header>
-                  <p className={css.playbookWhen}>{flow.when}</p>
-                  <p className={css.playbookBody}>
-                    {flow.body.length > 240 ? `${flow.body.slice(0, 240)}…` : flow.body}
-                  </p>
-                </article>
-              ))}
-              {(flowSnapshot.flows ?? []).length === 0
+              <div className={css.workbenchHeader}>
+                <p className={css.playbookHint}>{t('team.playbook.hint')}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={flowSnapshot.busy === true || syncingPlaybook !== undefined}
+                  onClick={() => { void handleSyncAll() }}
+                >
+                  {t('team.playbook.sync')}
+                </Button>
+              </div>
+              {flows.map((flow) => {
+                const bodyText = flow.body.trim() !== ''
+                  ? flow.body
+                  : flow.steps.map(step => step.name).join(' -> ')
+                return (
+                  <article key={flow.id} className={css.playbookCard} data-flow-id={flow.id}>
+                    <header className={css.playbookHead}>
+                      <strong>{flow.name}</strong>
+                      <code className={css.playbookId}>{flow.id}</code>
+                      {flow.enabled
+                        ? null
+                        : <Tag tone="neutral">{t('team.playbook.disabled')}</Tag>}
+                    </header>
+                    <p className={css.playbookWhen}>{flow.when}</p>
+                    <p className={css.playbookBody}>
+                      {bodyText.length > 240 ? `${bodyText.slice(0, 240)}…` : bodyText}
+                    </p>
+                  </article>
+                )
+              })}
+              {flows.length === 0 && pendingPlaybooks.length === 0
                 ? <p className={css.playbookHint}>{t('team.playbook.empty')}</p>
+                : null}
+              {pendingPlaybooks.length > 0
+                ? (
+                  <>
+                    <p className={css.playbookHint}>{t('team.playbook.pendingTitle')}</p>
+                    {pendingPlaybooks.map((playbook) => {
+                      const exists = flows.some(flow => flow.id === playbook.id || flow.source?.ref === playbook.ref)
+                      return (
+                        <article key={playbook.id} className={css.playbookCard} data-playbook-id={playbook.id}>
+                          <header className={css.playbookHead}>
+                            <strong>{playbook.name}</strong>
+                            <code className={css.playbookId}>{playbook.id}</code>
+                            <Tag tone={exists ? 'warning' : 'info'}>
+                              {t(exists ? 'team.playbook.outdated' : 'team.playbook.unimported')}
+                            </Tag>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={flowSnapshot.busy === true || syncingPlaybook !== undefined}
+                              onClick={() => { void handleImportPlaybook(playbook.ref, playbook.id) }}
+                            >
+                              {t('team.playbook.import')}
+                            </Button>
+                          </header>
+                          <p className={css.playbookWhen}>{playbook.when}</p>
+                        </article>
+                      )
+                    })}
+                  </>
+                )
                 : null}
             </div>
           )

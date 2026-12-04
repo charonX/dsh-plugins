@@ -109,6 +109,12 @@ export class DshManagerFlow extends TypertRemoteService {
 
   @Remote
   async flowList(): Promise<{ readonly flows: readonly FlowDef[] }> {
+    if (
+      !this.ctx.dshManagerTeamConfig.hasSyncedWorkspacePlaybooks()
+      && this.list().some(flow => flow.source?.kind === 'file')
+    ) {
+      await this.ctx.dshManagerTeamConfig.syncWorkspacePlaybooks(this.defaultCwd(), { includeAllWorkspace: true })
+    }
     return { flows: this.list() }
   }
 
@@ -301,8 +307,35 @@ export class DshManagerFlow extends TypertRemoteService {
   @Remote
   async playbookCatalog(rawInput?: { readonly cwd?: string }): Promise<{ readonly playbooks: readonly DiscoveredPlaybook[] }> {
     const cwd = rawInput?.cwd !== undefined && rawInput.cwd !== '' ? rawInput.cwd : this.defaultCwd()
+    if (
+      !this.ctx.dshManagerTeamConfig.hasSyncedWorkspacePlaybooks()
+      && this.list().some(flow => flow.source?.kind === 'file')
+    ) {
+      await this.ctx.dshManagerTeamConfig.syncWorkspacePlaybooks(cwd, { includeAllWorkspace: true })
+    }
     const entries = await discoverPlaybooks(cwd)
     return { playbooks: entries.map(toDiscoveredPlaybookView) }
+  }
+
+  /** Synchronize workspace `skills/playbooks/*.md` manifests into `team-config.yaml`. */
+  @Remote
+  async flowSyncWorkspace(rawInput?: { readonly cwd?: string }): Promise<{
+    readonly flows: readonly FlowDef[]
+    readonly added: number
+    readonly updated: number
+    readonly status: TeamConfigStatusView
+  }> {
+    const cwd = rawInput?.cwd !== undefined && rawInput.cwd !== '' ? rawInput.cwd : this.defaultCwd()
+    const result = await this.ctx.dshManagerTeamConfig.syncWorkspacePlaybooks(cwd, {
+      includeAllWorkspace: true,
+      forceMissing: true,
+    })
+    return {
+      flows: result.flows,
+      added: result.added,
+      updated: result.updated,
+      status: result.status,
+    }
   }
 
   /** List all discovered Skills across workspace roots and host `ctx.skills` (including skills-manager). */

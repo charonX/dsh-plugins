@@ -40,6 +40,7 @@ export interface FlowInjected {
   readonly onFlowSyncPlaybook: (flowId: string) => Promise<PlaybookCompileOutcome>
   readonly onSkillCatalogRefresh: () => Promise<void>
   readonly onPlaybookCatalogRefresh: () => Promise<void>
+  readonly onPlaybookSyncWorkspace?: () => Promise<{ readonly ok: boolean; readonly added?: number; readonly updated?: number; readonly error?: string }>
   readonly onAgentKindOptions: (refresh?: boolean) => Promise<readonly AgentKindOption[]>
   readonly onModelOptions: () => Promise<readonly ModelProviderOptions[]>
   readonly onTeamConfigExportYaml: () => Promise<string | undefined>
@@ -64,6 +65,7 @@ export interface FlowSourceDependencies {
   }>
   readonly skillCatalog?: () => Promise<{ ok: boolean; value?: { readonly skills: readonly DiscoveredSkill[] } }>
   readonly playbookCatalog?: () => Promise<{ ok: boolean; value?: { readonly playbooks: readonly DiscoveredPlaybook[] } }>
+  readonly syncWorkspace?: () => Promise<{ ok: boolean; value?: { readonly flows: readonly FlowDef[]; readonly added: number; readonly updated: number }; error?: unknown }>
   readonly agentKindOptions?: (input?: { readonly refresh?: boolean }) => Promise<{ ok: boolean; value?: { readonly kinds: readonly AgentKindOption[] } }>
   readonly modelOptions?: () => Promise<{ ok: boolean; value?: { readonly providers: readonly ModelProviderOptions[] } }>
   readonly exportYaml?: () => Promise<{ ok: boolean; value?: { readonly yaml: string } }>
@@ -179,6 +181,28 @@ export function createFlowSource(
           publish({ ...snapshot, playbooks: res.value.playbooks })
         }
       } catch {
+      }
+    },
+    async onPlaybookSyncWorkspace() {
+      if (deps.syncWorkspace === undefined) {
+        await read()
+        return { ok: true }
+      }
+      publish({ ...snapshot, busy: true })
+      try {
+        const res = await deps.syncWorkspace()
+        if (!res.ok || res.value === undefined) {
+          const error = errorText(res.error ?? 'workspace playbook sync failed')
+          publish({ ...snapshot, busy: false, actionError: error })
+          return { ok: false, error }
+        }
+        await read()
+        deps.onMutated?.()
+        return { ok: true, added: res.value.added, updated: res.value.updated }
+      } catch (error) {
+        const msg = errorText(error)
+        publish({ ...snapshot, busy: false, actionError: msg })
+        return { ok: false, error: msg }
       }
     },
     async onFlowAdd(input) {

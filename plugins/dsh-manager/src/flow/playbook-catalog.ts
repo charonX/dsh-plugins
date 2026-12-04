@@ -292,3 +292,100 @@ export async function discoverAndCompileDefaultPlaybooks(options?: {
   }
   return compiled
 }
+
+export interface SyncPlaybooksResult {
+  readonly flows: readonly FlowDef[]
+  readonly updated: number
+  readonly added: number
+  readonly changed: boolean
+  readonly workspaceCount: number
+}
+
+/**
+ * Reconcile existing file-backed flows with discovered Playbooks (`skills/playbooks/*.md`),
+ * refreshing stale hashes or legacy step-only records and optionally importing new workspace Playbooks.
+ */
+export async function syncWorkspacePlaybooksToFlows(
+  existingFlows: readonly FlowDef[],
+  options?: {
+    readonly cwd?: string | undefined
+    readonly includeAllWorkspace?: boolean | undefined
+    readonly forceMissing?: boolean | undefined
+    readonly now?: number | undefined
+  },
+): Promise<SyncPlaybooksResult> {
+  const now = options?.now ?? Date.now()
+  const catalog = await discoverPlaybooks(options?.cwd)
+  const workspaceEntries = catalog.filter(entry => entry.source === 'workspace')
+  const workspaceCount = workspaceEntries.length
+  const hasFileBackedFlow = existingFlows.some(flow => flow.source?.kind === 'file')
+
+  if (existingFlows.length === 0 && options?.forceMissing !== true) {
+    return { flows: existingFlows, updated: 0, added: 0, changed: false, workspaceCount }
+  }
+
+  const byId = new Map(catalog.map(entry => [entry.id, entry]))
+  const byRef = new Map(catalog.map(entry => [entry.ref, entry]))
+  const nextFlows: FlowDef[] = []
+  let updated = 0
+  let added = 0
+
+  for (let i = 0; i < existingFlows.length; i += 1) {
+    const flow = existingFlows[i]!
+    if (flow.source?.kind !== 'file') {
+      nextFlows.push(flow)
+      continue
+    }
+    const entry = byId.get(flow.id) ?? byRef.get(flow.source.ref)
+    if (entry === undefined) {
+      nextFlows.push(flow)
+      continue
+    }
+    const needsRefresh = entry.hash !== flow.source.hash || flow.body.trim() === '' || flow.steps.length > 0
+    if (!needsRefresh) {
+      nextFlows.push(flow)
+      continue
+    }
+    const compiled = await compilePlaybookToFlow({
+      kind: 'file',
+      ref: entry.ref,
+      content: entry.content,
+      flowId: flow.id,
+      now: now + i,
+    })
+    nextFlows.push({
+      ...compiled.flow,
+      enabled: flow.enabled,
+      createdAt: flow.createdAt,
+    })
+    updated += 1
+  }
+
+  const shouldAppendWorkspace = options?.forceMissing === true
+    || (options?.includeAllWorkspace === true && hasFileBackedFlow)
+  if (shouldAppendWorkspace) {
+    const presentIds = new Set(nextFlows.map(flow => flow.id))
+    for (let i = 0; i < workspaceEntries.length; i += 1) {
+      const entry = workspaceEntries[i]!
+      if (presentIds.has(entry.id)) continue
+      const compiled = await compilePlaybookToFlow({
+        kind: 'file',
+        ref: entry.ref,
+        content: entry.content,
+        flowId: entry.id,
+        now: now + existingFlows.length + added,
+      })
+      nextFlows.push(compiled.flow)
+      presentIds.add(entry.id)
+      added += 1
+    }
+  }
+
+  return {
+    flows: nextFlows,
+    updated,
+    added,
+    changed: updated > 0 || added > 0,
+    workspaceCount,
+  }
+}
