@@ -1,9 +1,3 @@
-/**
- * Wi-Fi disconnect monitor and automatic power-cycle + reconnect watchdog.
- *
- * @module @charonx/dsh-system-dashboard/wifi/monitor
- */
-
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import type {
@@ -186,7 +180,6 @@ export class WifiMonitor {
     const iface = await this.resolveInterface()
     if (!iface) throw new Error('No Wi-Fi hardware interface detected')
 
-    // Ensure power is on first
     const pre = await this.driver.probeStatus(iface)
     if (pre.power === 'off') {
       await this.driver.setPower(iface, true)
@@ -248,7 +241,6 @@ export class WifiMonitor {
         this.cooldownUntil = null
       }
 
-      // Determine whether link is unhealthy
       const powerBlocked = probe.power === 'off' && !this.settings.recoverIfPowerOff
       const pingFailed = this.settings.pingCheckEnabled && probe.connected && probe.pingOk === false
       const unhealthy = !powerBlocked && (!probe.connected || pingFailed)
@@ -260,7 +252,6 @@ export class WifiMonitor {
         return
       }
 
-      // Disconnected or ping-blackholed
       this.consecutiveFailures += 1
       if (this.consecutiveFailures === 1) {
         const reason = probe.power === 'off'
@@ -316,19 +307,16 @@ export class WifiMonitor {
         `Started ${trigger} Wi-Fi recovery cycle on ${iface}`,
       )
 
-      // Step 1: Turn Wi-Fi OFF
       await this.driver.setPower(iface, false)
       this.appendEvent('power_off', `Turned Wi-Fi off on ${iface}`)
       this.persist()
 
       await this.sleepFn(this.settings.powerCycleDelayMs, signal)
 
-      // Step 2: Turn Wi-Fi ON
       await this.driver.setPower(iface, true)
       this.appendEvent('power_on', `Turned Wi-Fi back on on ${iface}`)
       this.persist()
 
-      // Step 3: Wait briefly for macOS to re-associate automatically (unless explicit SSID requested)
       let connectedProbe: WifiProbeResult | undefined
       if (!explicitSsid) {
         const stepMs = 1000
@@ -346,7 +334,6 @@ export class WifiMonitor {
         await this.sleepFn(Math.min(1500, this.settings.reconnectWaitMs), signal)
       }
 
-      // Step 4: Explicitly join target/preferred saved networks if not yet connected
       if (!connectedProbe) {
         const preferred = await this.driver.listPreferredNetworks(iface)
         const candidates = buildCandidateSsids(explicitSsid ?? this.settings.targetSsid, preferred)

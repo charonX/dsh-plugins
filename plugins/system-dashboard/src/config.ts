@@ -1,9 +1,3 @@
-/**
- * Configuration schema for the System Dashboard plugin.
- *
- * @module @charonx/dsh-system-dashboard/config
- */
-
 import Schema from '@deepseek-ai/schemastery'
 
 export interface Config {

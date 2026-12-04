@@ -1,9 +1,3 @@
-/**
- * Pure Flow IR topology layout: lays out `entry` ("收到任务") on the far left,
- * enabled `flow` cards (`when` + `workspaceMode`) in column 1, and each flow's
- * ordered `step` cards (`skills[]`, `readOnly`, `humanConfirm`) extending rightward,
- * with arched `onFail` rework feedback edges below the step chain.
- */
 import type { FlowDef } from '../flow/flow-ir.ts'
 
 export type RouteMapNodeKind = 'entry' | 'flow' | 'step'
@@ -66,7 +60,6 @@ export interface FlowMapInput {
   readonly flows: readonly FlowDef[]
 }
 
-/** Build left-to-right flow topology coordinates for all enabled flows. */
 export function layoutFlowMap(input: FlowMapInput): RouteMapLayout {
   const nodes: RouteMapNode[] = []
   const edges: RouteMapEdge[] = []
@@ -147,7 +140,6 @@ export function layoutFlowMap(input: FlowMapInput): RouteMapLayout {
       prevX = stepX
     }
 
-    // Add `onFail` rework feedback arcs beneath the step row.
     for (let sIdx = 0; sIdx < flow.steps.length; sIdx += 1) {
       const step = flow.steps[sIdx]!
       if (step.onFail === undefined) continue
@@ -199,8 +191,6 @@ export function layoutFlowMap(input: FlowMapInput): RouteMapLayout {
   const entryMidY = entryY + NODE_H / 2
   for (const flowNode of flowNodes) {
     const flowMidY = flowNode.y + NODE_H / 2
-    // Leave the entry horizontally, drop between the columns, then enter the
-    // flow row horizontally: a diagonal straight line reads as a stray stroke.
     const elbowX = entryRight + Math.max(24, (flowNode.x - entryRight) / 2)
     edges.push({
       id: `edge-entry-${flowNode.id}`,
@@ -225,7 +215,6 @@ export function layoutFlowMap(input: FlowMapInput): RouteMapLayout {
   return { nodes, edges, width, height }
 }
 
-/** Orthogonal polyline SVG path with rounded corners. */
 export function roundedOrthogonalPath(
   points: readonly { readonly x: number; readonly y: number }[],
   radius = 8,
@@ -260,7 +249,6 @@ export function roundedOrthogonalPath(
   return parts.join(' ')
 }
 
-/** Return connected node ids for hover/selection highlighting. */
 export function connectedNodeIds(nodeId: string, edges: readonly RouteMapEdge[]): ReadonlySet<string> {
   const connected = new Set<string>([nodeId])
   for (const edge of edges) {

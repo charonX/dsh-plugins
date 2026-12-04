@@ -1,10 +1,3 @@
-/**
- * The dispatch domain core: one Executor Session per dispatched ticket,
- * independent of the ticket's own lifecycle (spec §8) — a dispatch's state
- * never mutates its ticket. Pure state machine over the
- * {@link DispatchStorePort} — persistence is a thin adapter, so tests drive
- * this core in memory (ADR-0003).
- */
 import { z } from 'zod'
 import { AGENT_KINDS, type AgentKind } from '../flow/flow-ir.ts'
 
@@ -20,19 +13,15 @@ export type ReportKind = (typeof REPORT_KINDS)[number]
 export const DISPATCH_OUTCOMES = ['ready', 'failed', 'not-needed', 'interrupted'] as const
 export type DispatchOutcome = (typeof DISPATCH_OUTCOMES)[number]
 
-/** The report kinds that end a dispatch. */
 const TERMINAL_KINDS: readonly ReportKind[] = ['ready', 'failed', 'not-needed']
 
-/** Whether one report kind ends its dispatch. */
 function isTerminalKind(kind: ReportKind): kind is 'ready' | 'failed' | 'not-needed' {
   return TERMINAL_KINDS.includes(kind)
 }
 
-/** Structured activity category captured from external CLI streams. */
 export const REPORT_ACTIVITY_CATEGORIES = ['tool', 'command', 'file', 'message', 'error'] as const
 export type ReportActivityCategory = (typeof REPORT_ACTIVITY_CATEGORIES)[number]
 
-/** Structured metadata attached to a progress/terminal report when available. */
 export const reportActivity = z.object({
   category: z.enum(REPORT_ACTIVITY_CATEGORIES),
   toolName: z.string().optional(),
@@ -41,20 +30,16 @@ export const reportActivity = z.object({
 
 export type ReportActivity = z.infer<typeof reportActivity>
 
-/** One executor report. */
 export const reportRecord = z.object({
   id: z.string(),
   kind: z.enum(REPORT_KINDS),
-  /** What happened or what is needed, verbatim from the executor. */
   message: z.string(),
-  /** Optional structured activity breakdown emitted by external CLIs. */
   activity: reportActivity.optional(),
   at: z.number(),
 })
 
 export type ReportRecord = z.infer<typeof reportRecord>
 
-/** Provenance of one rendered prompt section stored on a dispatch record. */
 export const dispatchPromptSectionRecord = z.object({
   id: z.string(),
   text: z.string(),
@@ -64,7 +49,6 @@ export const dispatchPromptSectionRecord = z.object({
 
 export type DispatchPromptSectionRecord = z.infer<typeof dispatchPromptSectionRecord>
 
-/** Full rendered prompt snapshot persisted on a dispatch record. */
 export const dispatchPromptRecord = z.object({
   turnId: z.string(),
   text: z.string(),
@@ -76,27 +60,18 @@ export const dispatchPromptRecord = z.object({
 
 export type DispatchPromptRecord = z.infer<typeof dispatchPromptRecord>
 
-/** One dispatch of a ticket to an Executor Session. */
 export const dispatchRecord = z.object({
   id: z.string(),
-  /** The ticket being worked on. */
   ticketId: z.string(),
   state: z.enum(DISPATCH_STATES).default('queued'),
   /** Set exactly when the state is `ended`. */
   outcome: z.enum(DISPATCH_OUTCOMES).optional(),
-  /** The Executor Session id, set once the session starts. */
   sessionId: z.string().optional(),
-  /** The ended dispatch this one continues; marks a resume into its session. */
   resumeOf: z.string().optional(),
-  /** Execution backend kind (`builtin`, `claude-code`, `codex`, `agy`). */
   agentKind: z.enum(AGENT_KINDS).optional(),
-  /** Sticky external CLI session id captured from stream-json for rework `--resume`. */
   externalSessionId: z.string().optional(),
-  /** User continuation instruction supplied when enqueuing this dispatch via continueTicket. */
   instruction: z.string().optional(),
-  /** Rendered prompt snapshot actually dispatched to the executor. */
   prompt: dispatchPromptRecord.optional(),
-  /** Every report the executor submitted, in order. */
   reports: z.array(reportRecord).default([]),
   createdAt: z.number(),
   updatedAt: z.number().default(0),
@@ -104,14 +79,12 @@ export const dispatchRecord = z.object({
 
 export type DispatchRecord = z.infer<typeof dispatchRecord>
 
-/** Durable dispatch storage the scheduler drives; synchronous reads. */
 export interface DispatchStorePort {
   getDispatch(id: string): DispatchRecord | undefined
   putDispatch(record: DispatchRecord): Promise<void>
   listDispatches(): readonly DispatchRecord[]
 }
 
-/** Create one queued dispatch for a ticket, optionally continuing a prior session. */
 export async function enqueueDispatch(
   store: DispatchStorePort,
   ticketId: string,
@@ -266,7 +239,6 @@ export async function recordExternalSession(
   return updated
 }
 
-/** Find the newest sticky external session id recorded for `(ticketId, agentKind)`. */
 export function latestExternalSession(
   store: DispatchStorePort,
   ticketId: string,
@@ -277,7 +249,6 @@ export function latestExternalSession(
     .sort((left, right) => right.createdAt - left.createdAt)[0]?.externalSessionId
 }
 
-/** Persist the exact rendered prompt snapshot on a dispatch record before execution begins. */
 export async function recordDispatchPrompt(
   store: DispatchStorePort,
   id: string,

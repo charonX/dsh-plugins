@@ -1,8 +1,3 @@
-/**
- * Declarative YAML single-source-of-truth (SSOT) store for Flow IR (`team-config.yaml`)
- * with atomic writes, one-time migration from legacy storage-domain tables and v1/v2 YAML,
- * anti-echo file watching, and all-or-nothing validation on hot reload.
- */
 import { createHash, randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -30,16 +25,13 @@ import { teamConfigImportYamlInputSchema, type TeamConfigImportYamlInput } from 
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Unified hot-reloading YAML configuration store for Flow IR. */
     dshManagerTeamConfig: DshManagerTeamConfig
   }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
-    /** Config import or validation failed. */
     'dshManager/prompt-invalid': { readonly reason: string }
-    /** Flow config validation failed. */
     'dshManager/team-config-invalid': { readonly reason: string }
   }
 }
@@ -150,7 +142,6 @@ export class DshManagerTeamConfig extends TypertRemoteService {
     return this.doc
   }
 
-  /** Current file path, revision counter, and last validation error (if any). */
   status(): TeamConfigStatusView {
     return {
       filePath: this.filePath,
@@ -385,7 +376,6 @@ export class DshManagerTeamConfig extends TypertRemoteService {
       try {
         listener(current)
       } catch {
-        // Listener errors never break the config store.
       }
     }
   }

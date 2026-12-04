@@ -1,14 +1,9 @@
-/**
- * Wire-level types and input schemas of the executor dispatch API — shared
- * by the Host service and the client contribution.
- */
 import { z as zod } from 'zod'
 import { DISPATCH_OUTCOMES, DISPATCH_STATES, REPORT_KINDS, type DispatchOutcome, type DispatchPromptRecord, type DispatchState, type ReportActivity, type ReportActivityCategory, type ReportKind } from './dispatch-core.ts'
 import type { AgentKind } from '../flow/flow-ir.ts'
 import type { TicketView } from '../board-domain.ts'
 import type { TimelineEvent } from '../timeline/timeline-core.ts'
 
-/** One executor report as the wire sees it. */
 export interface ReportView {
   readonly id: string
   readonly kind: ReportKind
@@ -17,7 +12,6 @@ export interface ReportView {
   readonly at: number
 }
 
-/** Unified readable message / activity item across both built-in DSH Sessions and external CLIs. */
 export interface DispatchMessageView {
   readonly id: string
   readonly role: 'assistant' | 'tool' | 'report'
@@ -29,25 +23,18 @@ export interface DispatchMessageView {
 
 export type DispatchPromptView = DispatchPromptRecord
 
-/** One dispatch as the wire sees it. */
 export interface DispatchView {
   readonly id: string
   readonly ticketId: string
   readonly state: DispatchState
   /** Set exactly when the state is `ended`. */
   readonly outcome?: DispatchOutcome
-  /** The Executor Session id, set once the session starts. */
   readonly sessionId?: string
-  /** Human-readable session or stage-runner label for display instead of raw UUIDs. */
   readonly sessionTitle?: string
-  /** Execution backend kind when recorded. */
   readonly agentKind?: AgentKind
-  /** Sticky external CLI session id when executed by an external CLI. */
   readonly externalSessionId?: string
-  /** Actual rendered prompt dispatched to this executor run (absent on legacy pre-template records). */
   readonly prompt?: DispatchPromptView
   readonly reports: readonly ReportView[]
-  /** Chronological conversation & tool stream assembled from Session events or external CLI reports. */
   readonly messages?: readonly DispatchMessageView[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -60,7 +47,6 @@ export interface DispatchView {
 export interface DeliverableRef {
   readonly sessionId: string
   readonly turn: number
-  /** The file's position inside that turn's present call. */
   readonly index: number
   readonly path: string
   readonly description?: string
@@ -72,22 +58,17 @@ export interface DeliverableRef {
  */
 export interface ChangesRef {
   readonly sessionId: string
-  /** The session log sequence of the `workspace/changes` event. */
   readonly seq: number
-  /** The turn whose workspace changes these are. */
   readonly turn: number
-  /** How many files that turn changed. */
   readonly files: number
 }
 
-/** One linked ticket as the detail view's chain shows it. */
 export interface TicketLinkView {
   readonly id: string
   readonly title: string
   readonly state: TicketView['state']
 }
 
-/** One node in a ticket's steward plan. */
 export interface JobNodeView {
   readonly id: string
   readonly title: string
@@ -101,18 +82,13 @@ export interface JobNodeView {
   readonly summary?: string | undefined
 }
 
-/** One ticket's whole detail: card, dispatch history, and deliverable refs. */
 export interface TicketDetailView {
   readonly ticket: TicketView
   readonly dispatches: readonly DispatchView[]
   readonly deliverables: readonly DeliverableRef[]
-  /** The executor sessions' workspace changes, per turn with actual edits. */
   readonly changes: readonly ChangesRef[]
-  /** The ticket's ledger, oldest first; independent of any Executor Session. */
   readonly events: readonly TimelineEvent[]
-  /** The ticket this one follows up, when it is a follow-up itself. */
   readonly followUpOf?: TicketLinkView
-  /** The follow-up tickets minted after this one, oldest first. */
   readonly followUps: readonly TicketLinkView[]
 }
 
@@ -122,10 +98,8 @@ export const dispatchTicketInputSchema = zod.object({
 
 export type DispatchTicketInput = zod.infer<typeof dispatchTicketInputSchema>
 
-/** How a continued instruction reached the ticket's current turn. */
 export type ContinueTicketMode = 'delivered' | 'queued' | 'started' | 'resumed' | 'new-session'
 
-/** One continuation outcome as the wire sees it. */
 export interface ContinueTicketResult {
   readonly ok: boolean
   readonly mode: ContinueTicketMode
@@ -135,7 +109,6 @@ export interface ContinueTicketResult {
 export const continueTicketInputSchema = zod.object({
   ticketId: zod.string().min(1),
   text: zod.string().min(1),
-  /** Start a fresh Executor Session instead of resuming the ticket's last one. */
   newSession: zod.boolean().optional(),
 })
 
@@ -153,7 +126,6 @@ export const ticketDetailInputSchema = zod.object({
 
 export type TicketDetailInput = zod.infer<typeof ticketDetailInputSchema>
 
-/** One hunk of a served file comparison, the harness diff view's shape. */
 export interface DiffHunkView {
   readonly oldStart: number
   readonly oldLines: number
@@ -163,18 +135,14 @@ export interface DiffHunkView {
   readonly lines: readonly string[]
 }
 
-/** One changed file's comparison as the wire sees it — the harness diff view's own contract. */
 export type FileDiffView =
   | {
     readonly kind: 'text'
     readonly path: string
     readonly display: string
-    /** Whether the file existed at turn start. */
     readonly before: boolean
-    /** Whether the file existed at turn end. */
     readonly after: boolean
     readonly hunks: readonly DiffHunkView[]
-    /** True when the line comparison degraded and every line shows as replaced. */
     readonly coarse: boolean
   }
   | { readonly kind: 'binary'; readonly path: string; readonly display: string }
@@ -182,9 +150,7 @@ export type FileDiffView =
 
 export const ticketChangeDiffInputSchema = zod.object({
   sessionId: zod.string().min(1),
-  /** The session log sequence of the `workspace/changes` event. */
   seq: zod.number().int(),
-  /** The file's index in that summary. */
   index: zod.number().int().min(0),
 })
 
@@ -196,7 +162,6 @@ export const dispatchCancelInputSchema = zod.object({
 
 export type DispatchCancelInput = zod.infer<typeof dispatchCancelInputSchema>
 
-/** Git worktree inspection for a ticket mapped to a repository project. */
 export interface WorktreeInspectionView {
   readonly exists: boolean
   readonly path: string

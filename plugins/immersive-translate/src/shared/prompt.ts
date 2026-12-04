@@ -1,9 +1,3 @@
-/**
- * Prompt templates and instruction builder for model-backed translation.
- *
- * @module dsh-immersive-translate/shared/prompt
- */
-
 import { languageLabel } from './api.js'
 
 /**

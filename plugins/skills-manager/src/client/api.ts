@@ -1,12 +1,3 @@
-/**
- * Browser client of the skills manager HTTP API.
- *
- * Paths resolve against `document.baseURI` so the page also works behind a
- * reverse proxy that mounts dsh under a prefix.
- *
- * @module dsh-skills-manager/client/api
- */
-
 import type {
   AgentTargetView,
   ApiErrorBody,
@@ -25,13 +16,7 @@ import type {
 } from '../shared/api.ts'
 import { DEFAULT_ROUTE_PREFIX } from '../shared/api.ts'
 
-/** Failure reported by the Host, carrying the machine-readable code. */
 export class ApiFailure extends Error {
-  /**
-   * @param status - HTTP status.
-   * @param code - machine-readable failure code.
-   * @param message - human-readable message.
-   */
   constructor(
     readonly status: number,
     readonly code: string,
@@ -42,11 +27,6 @@ export class ApiFailure extends Error {
   }
 }
 
-/**
- * Resolve a route against the page the UI is served from.
- * @param path - route without the plugin prefix.
- * @returns the document-relative pathname.
- */
 export function apiPath(path: string): string {
   const relative = `${DEFAULT_ROUTE_PREFIX.replace(/^\/+/u, '')}${path}`
   if (typeof document === 'undefined') return `/${relative}`
@@ -81,10 +61,6 @@ function safeJson(text: string): unknown {
   }
 }
 
-/**
- * Read the library snapshot.
- * @returns the current sources, skills, and manager state.
- */
 export async function loadLibrary(): Promise<LibrarySnapshot> {
   return await request<LibrarySnapshot>('/api/library')
 }
@@ -112,21 +88,10 @@ export async function updateSource(slug: string): Promise<string> {
   return accepted.jobId
 }
 
-/**
- * Remove one source.
- * @param slug - source slug.
- * @returns the refreshed snapshot.
- */
 export async function removeSource(slug: string): Promise<LibrarySnapshot> {
   return await request<LibrarySnapshot>(`/api/sources/${encodeURIComponent(slug)}`, { method: 'DELETE' })
 }
 
-/**
- * Patch source state.
- * @param slug - source slug.
- * @param patch - fields to set.
- * @returns the refreshed snapshot.
- */
 export async function patchSource(slug: string, patch: SourcePatch): Promise<LibrarySnapshot> {
   return await request<LibrarySnapshot>(`/api/sources/${encodeURIComponent(slug)}`, {
     method: 'PUT',
@@ -134,12 +99,6 @@ export async function patchSource(slug: string, patch: SourcePatch): Promise<Lib
   })
 }
 
-/**
- * Patch one skill's state.
- * @param slug - source slug.
- * @param skillName - skill directory name.
- * @param patch - fields to set.
- */
 export async function patchSkill(slug: string, skillName: string, patch: SkillPatch): Promise<void> {
   await request<unknown>(`/api/sources/${encodeURIComponent(slug)}/skills/${encodeURIComponent(skillName)}`, {
     method: 'PUT',
@@ -165,47 +124,24 @@ export async function waitForJob(jobId: string, onLog?: (log: string | null) => 
   }
 }
 
-/**
- * Read the pinned agent-directory registry.
- * @returns one row per agent convention.
- */
 export async function loadAgents(): Promise<readonly AgentTargetView[]> {
   const body = await request<{ agents: readonly AgentTargetView[] }>('/api/agents')
   return body.agents
 }
 
-/**
- * Read every recorded project with its refreshed link state.
- * @returns one view per project.
- */
 export async function loadLinks(): Promise<readonly ProjectLinkView[]> {
   const body = await request<{ projects: readonly ProjectLinkView[] }>('/api/links')
   return body.projects
 }
 
-/**
- * Link a source (or one of its skills) into a project.
- * @param body - project, source, optional skill, and agent targets.
- * @returns the refreshed project report.
- */
 export async function linkSource(body: LinkRequestBody): Promise<LinkReport> {
   return await request<LinkReport>('/api/links', { method: 'POST', body: JSON.stringify(body) })
 }
 
-/**
- * Remove links of a source (or one of its skills) from a project.
- * @param body - project, source, optional skill, and agent targets.
- * @returns the refreshed project report.
- */
 export async function unlinkSource(body: LinkRequestBody): Promise<LinkReport> {
   return await request<LinkReport>('/api/links', { method: 'DELETE', body: JSON.stringify(body) })
 }
 
-/**
- * Rebuild every recorded link of one project.
- * @param project - absolute project directory.
- * @returns the refreshed project report.
- */
 export async function resyncProject(project: string): Promise<LinkReport> {
   return await request<LinkReport>('/api/links/resync', { method: 'POST', body: JSON.stringify({ project }) })
 }
@@ -220,28 +156,15 @@ export async function checkSource(slug: string): Promise<UpdateCheck> {
   return body.check
 }
 
-/**
- * Read the DSH workspaces offered as link targets.
- * @returns workspace paths with their titles.
- */
 export async function loadWorkspaces(): Promise<readonly WorkspaceOptionView[]> {
   const body = await request<{ projects: readonly WorkspaceOptionView[] }>('/api/projects')
   return body.projects
 }
 
-/**
- * Turn this project's distribution of one skill (or a whole source) on or off.
- * @param body - project, source, optional skill, and the desired switch.
- * @returns the refreshed project report.
- */
 export async function setLinkEnabled(body: LinkRequestBody & { readonly enabled: boolean }): Promise<LinkReport> {
   return await request<LinkReport>('/api/links', { method: 'PUT', body: JSON.stringify(body) })
 }
 
-/**
- * Scan global skill roots offered for import.
- * @returns roots plus one row per discovered skill, with its import status.
- */
 export async function loadScan(): Promise<ScanResponse> {
   return await request<ScanResponse>('/api/scan')
 }

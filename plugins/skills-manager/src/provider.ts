@@ -1,13 +1,3 @@
-/**
- * `ctx.skills` provider backed by the managed library.
- *
- * The provider reads the library on every observation: the registry caches a
- * completed catalog until the manager invalidates it, and external edits become
- * visible on the next invalidation or restart.
- *
- * @module dsh-skills-manager/provider
- */
-
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
@@ -22,39 +12,25 @@ import { parseSkillMarkdown } from './frontmatter.js'
 import { scanLibrary, type ScannedSource, type WarnLogger } from './library.js'
 import { isSkillVisible, type StateFile } from './state.js'
 
-/** Origin bucket reported for every skill this provider owns. */
 export const MANAGED_SKILL_SOURCE: SkillSource = 'skills-manager'
 
-/** Provider options resolved by the plugin. */
 export interface ProviderOptions {
-  /** Absolute library root. */
   readonly libraryDir: string
-  /** Provider name registered on `ctx.skills`. */
   readonly providerName: string
   /** Precedence rank among providers; lower wins. */
   readonly rank: number
-  /** Reads the current manager state. */
   readonly readState: () => StateFile
-  /** Receives warnings for invalid or duplicate skills. */
   readonly logger: WarnLogger
 }
 
-/** Locator handed back to {@link LibrarySkillProvider.get}. */
 interface SkillLocator {
   readonly dir: string
   readonly name: string
 }
 
-/**
- * Provider that maps library sources into `ctx.skills`.
- */
 export class LibrarySkillProvider implements SkillProvider {
   readonly name: string
 
-  /**
-   * @param options - resolved provider options.
-   * @param control - registration-scoped invalidation capability.
-   */
   constructor(
     private readonly options: ProviderOptions,
     private readonly control: SkillProviderControl,
@@ -62,11 +38,6 @@ export class LibrarySkillProvider implements SkillProvider {
     this.name = options.providerName
   }
 
-  /**
-   * List enabled, valid skills from every source.
-   * @param lookup - caller context; unused beyond cancellation.
-   * @returns provider candidates.
-   */
   async list(lookup: SkillLookupOptions): Promise<readonly SkillCandidate[]> {
     lookup.signal?.throwIfAborted()
     const state = this.options.readState()
@@ -79,12 +50,6 @@ export class LibrarySkillProvider implements SkillProvider {
     return candidates
   }
 
-  /**
-   * Load one skill body by rereading its `SKILL.md`.
-   * @param candidate - winning candidate returned by {@link list}.
-   * @param lookup - caller context; unused beyond cancellation.
-   * @returns the complete definition, or undefined when the skill is gone or invalid.
-   */
   async get(candidate: SkillCandidate, lookup: SkillLookupOptions): Promise<SkillDefinition | undefined> {
     lookup.signal?.throwIfAborted()
     const locator = readLocator(candidate.locator)
@@ -111,9 +76,6 @@ export class LibrarySkillProvider implements SkillProvider {
     }
   }
 
-  /**
-   * Invalidate the registry's completed catalog for this provider.
-   */
   invalidate(): void {
     this.control.invalidate()
   }

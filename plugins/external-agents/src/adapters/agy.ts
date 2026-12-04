@@ -1,7 +1,3 @@
-/**
- * Antigravity (`agy`) adapter over ACP stdio (`agy acp --stdio`), built on top
- * of the shared `AcpSessionBase` transport/pooling layer.
- */
 import { homedir } from 'node:os'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { AgentCommandOption, AgentModelOption, AgentQuotaSnapshot, AgentReasoning } from '../types.ts'
@@ -143,7 +139,6 @@ export class AgyAdapter extends AcpSessionBase {
           commands: [],
         }
       }
-      // Fall back cleanly to defaults if ACP catalog query cannot connect offline.
     }
     const merged = normalizeModelList([
       ...configured,

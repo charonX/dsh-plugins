@@ -427,6 +427,8 @@ function ExternalModelPicker({
   )
 }
 
+const MAX_CONTROL_ROW_DEPTH = 4
+
 export function ExternalModelControl(props: ExternalModelControlProps) {
   const {
     useProjection,
@@ -462,19 +464,19 @@ export function ExternalModelControl(props: ExternalModelControlProps) {
     }
   }, [fetchSessionState, getAgentId, subscribeAgent, preset])
 
-  // Hide the adjacent native ModelSelect seat inside composer `.standardControls`
-  // whenever this session is bound to an external CLI so native sessions retain
-  // unmodified `ModelSelect` + child slot rendering (`label` / `options` / `pane`).
+  // Host contract (dsh 0.2.x): no public API suppresses the composer's native
+  // ModelSelect seat, so a hidden marker toggles it through `.standardControls`.
+  // Native sessions keep the untouched `ModelSelect` + child slot rendering.
   useLayoutEffect(() => {
     const marker = markerRef.current
     if (marker === null) return
 
     const findStandardControls = (): HTMLElement | null => {
       let cur: HTMLElement | null = marker.parentElement
-      for (let depth = 0; cur !== null && depth < 4; depth += 1) {
+      for (let depth = 0; cur !== null && depth < MAX_CONTROL_ROW_DEPTH; depth += 1) {
         if (cur.querySelector('[data-ext-agent-control]') !== null && cur.parentElement !== null) {
-          // Stop at the first ancestor that holds multiple slot controls (i.e. `.standardControls`),
-          // ensuring we don't walk all the way up to `.row` where `.modes` / `PermissionControl` sits.
+          // `.standardControls` is the first ancestor holding other slot controls;
+          // `.row` above it also holds `.modes` and `PermissionControl`.
           const hasNonExtMenu = Array.from(cur.querySelectorAll('button[aria-haspopup="menu"]'))
             .some(btn => btn.closest('[data-ext-agent-control]') === null)
           if (hasNonExtMenu) return cur

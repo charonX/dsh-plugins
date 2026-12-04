@@ -1,9 +1,3 @@
-/**
- * System & DSH Dashboard main-panel page.
- *
- * @module @charonx/dsh-system-dashboard/client/DashboardPage
- */
-
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
@@ -152,7 +146,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
   const [livePoll, setLivePoll] = useState(true)
   const [tab, setTab] = useState<TabKey>('overview')
 
-  // Wi-Fi action states
   const [wifiBusy, setWifiBusy] = useState(false)
   const [wifiNotice, setWifiNotice] = useState<string | null>(null)
   const [draftSettings, setDraftSettings] = useState<WifiSettings | null>(null)
@@ -320,7 +313,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
       }}
     >
       <div style={{ maxWidth: '1280px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {/* Header */}
         <div
           style={{
             display: 'flex',
@@ -383,7 +375,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
           </div>
         </div>
 
-        {/* Navigation Tabs */}
         <div
           style={{
             display: 'flex',
@@ -443,7 +434,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
           </div>
         ) : snapshot && (
           <>
-            {/* Top 4 KPI Cards (always visible on Overview, also concise summary) */}
             {tab === 'overview' && (
               <>
                 <div
@@ -453,7 +443,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     gap: '12px',
                   }}
                 >
-                  {/* CPU KPI */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span style={{ fontSize: '12px', fontWeight: 500, color: COLORS.secondary }}>{t('cpuTitle')}</span>
@@ -481,7 +470,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     </div>
                   </div>
 
-                  {/* Memory KPI */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span style={{ fontSize: '12px', fontWeight: 500, color: COLORS.secondary }}>{t('memTitle')}</span>
@@ -512,7 +500,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     </div>
                   </div>
 
-                  {/* Network KPI */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span style={{ fontSize: '12px', fontWeight: 500, color: COLORS.secondary }}>{t('netTitle')}</span>
@@ -540,7 +527,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     </div>
                   </div>
 
-                  {/* Wi-Fi Guard KPI */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                       <span style={{ fontSize: '12px', fontWeight: 500, color: COLORS.secondary }}>{t('wifiTitle')}</span>
@@ -568,7 +554,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Live Telemetry Charts */}
                 <div
                   style={{
                     display: 'grid',
@@ -606,7 +591,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Overview Bottom Row: Wi-Fi Guard Quick Panel & DSH Runtime Quick Panel */}
                 <div
                   style={{
                     display: 'grid',
@@ -614,7 +598,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     gap: '12px',
                   }}
                 >
-                  {/* Wi-Fi Quick Card */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '14px', fontWeight: 600 }}>{t('wifiTitle')}</span>
@@ -695,7 +678,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     </div>
                   </div>
 
-                  {/* DSH Quick Card */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <span style={{ fontSize: '14px', fontWeight: 600 }}>{t('dshTitle')}</span>
@@ -755,7 +737,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
               </>
             )}
 
-            {/* Wi-Fi Guard Tab */}
             {tab === 'wifi' && wifiStatus && wifiSettings && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {wifiNotice && (
@@ -773,7 +754,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 )}
 
-                {/* Status & Controls Card */}
                 <div style={cardStyle}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -873,7 +853,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Saved Networks + Policy Settings */}
                 <div
                   style={{
                     display: 'grid',
@@ -881,7 +860,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     gap: '12px',
                   }}
                 >
-                  {/* Saved Wi-Fi Networks */}
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span style={{ fontSize: '14px', fontWeight: 600 }}>{t('wifiSavedTitle')}</span>
@@ -944,7 +922,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                     )}
                   </div>
 
-                  {/* Policy Form */}
                   <div style={cardStyle}>
                     <div style={{ fontSize: '14px', fontWeight: 600 }}>{t('wifiSettingsTitle')}</div>
 
@@ -1067,7 +1044,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Event Log */}
                 <div style={cardStyle}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span style={{ fontSize: '14px', fontWeight: 600 }}>{t('wifiEventsTitle')}</span>
@@ -1121,10 +1097,8 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
               </div>
             )}
 
-            {/* DSH Runtime Tab */}
             {tab === 'dsh' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {/* Process & Services KPIs */}
                 <div
                   style={{
                     display: 'grid',
@@ -1176,7 +1150,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   ))}
                 </div>
 
-                {/* Providers & MCP */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '12px' }}>
                   <div style={cardStyle}>
                     <div style={{ fontSize: '14px', fontWeight: 600 }}>{t('dshProviders')} ({snapshot.dsh.providers.length})</div>
@@ -1227,7 +1200,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Live Agents & Sessions */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '12px' }}>
                   <div style={cardStyle}>
                     <div style={{ fontSize: '14px', fontWeight: 600 }}>
@@ -1294,7 +1266,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Workspaces */}
                 <div style={cardStyle}>
                   <div style={{ fontSize: '14px', fontWeight: 600 }}>
                     {t('dshWorkspaces')} ({snapshot.dsh.workspaces.total})
@@ -1322,10 +1293,8 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
               </div>
             )}
 
-            {/* CPU & Network Details Tab */}
             {tab === 'system' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {/* Per-Core CPU + Memory Breakdown */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '12px' }}>
                   <div style={cardStyle}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1366,7 +1335,6 @@ export function DashboardPage({ t, onOpenSession }: DashboardPageProps): ReactEl
                   </div>
                 </div>
 
-                {/* Network Interfaces Table */}
                 <div style={cardStyle}>
                   <div style={{ fontSize: '14px', fontWeight: 600 }}>{t('dshInterfacesTitle')}</div>
                   <div style={{ overflowX: 'auto' }}>

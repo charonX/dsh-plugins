@@ -1,18 +1,8 @@
-/**
- * Thin delegation bridge from `dsh-manager` to `@charonx/dsh-external-agents`
- * via optional `ctx.get('externalAgents')` discovery.
- *
- * Keeps `dsh-manager` decoupled from third-party CLI spawning and stream parsing:
- * when `external-agents` is absent, `builtin` flows continue unaffected and
- * external kinds report unavailable cleanly without blocking startup or dispatch.
- */
 import { AGENT_KINDS, type AgentKind, type AgentKindOption, type AgentSlashCommand } from '../flow/flow-ir.ts'
 import type { ReportActivity, ReportActivityCategory } from './dispatch-core.ts'
 
-/** External CLI backends (every `AgentKind` except the harness `builtin` session). */
 export type ExternalAgentKind = Exclude<AgentKind, 'builtin'>
 
-/** Normalized dispatch stream event consumed by `DshManagerExecutor`. */
 export type CliStreamEvent =
   | { readonly type: 'init'; readonly externalSessionId: string }
   | { readonly type: 'progress'; readonly message: string; readonly activity?: ReportActivity }
@@ -20,7 +10,6 @@ export type CliStreamEvent =
   | { readonly type: 'text_delta'; readonly delta: string }
   | { readonly type: 'result'; readonly ok: boolean; readonly output: string; readonly externalSessionId?: string }
 
-/** Minimal structural view of one catalog entry exposed by `external-agents`. */
 export interface ExternalAgentCatalogEntry {
   readonly id: string
   readonly command?: string
@@ -35,7 +24,6 @@ export interface ExternalAgentCatalogEntry {
   }[]
 }
 
-/** Minimal structural view of `ExternalTurnEvent` from `external-agents`. */
 export type ExternalDelegatedEvent =
   | { readonly type: 'session'; readonly externalSessionId: string }
   | { readonly type: 'text_delta'; readonly delta: string }
@@ -53,7 +41,6 @@ export type ExternalDelegatedEvent =
   | { readonly type: 'tool_result'; readonly callId: string; readonly content: string; readonly isError: boolean }
   | { readonly type: string }
 
-/** Request forwarded to `externalAgents.runHeadlessTurn`. */
 export interface ExternalHeadlessTurnRequest {
   readonly agentId: ExternalAgentKind
   readonly prompt: string
@@ -66,7 +53,6 @@ export interface ExternalHeadlessTurnRequest {
   readonly onEvent?: (event: ExternalDelegatedEvent) => void | Promise<void>
 }
 
-/** Result returned by `externalAgents.runHeadlessTurn`. */
 export interface ExternalHeadlessTurnOutcome {
   readonly externalSessionId?: string
   readonly finalText: string
@@ -75,7 +61,6 @@ export interface ExternalHeadlessTurnOutcome {
   readonly resumeRejected?: boolean
 }
 
-/** Optional `ctx.get('externalAgents')` service surface (zero hard dependency). */
 export interface ExternalAgentsPort {
   readonly listAgentCatalog?: (options?: {
     readonly refresh?: boolean
@@ -85,7 +70,6 @@ export interface ExternalAgentsPort {
   readonly runHeadlessTurn?: (request: ExternalHeadlessTurnRequest) => Promise<ExternalHeadlessTurnOutcome>
 }
 
-/** Inputs to {@link runDelegatedCliBackend}. */
 export interface DelegatedCliOptions {
   readonly kind: ExternalAgentKind
   readonly cwd: string
@@ -99,7 +83,6 @@ export interface DelegatedCliOptions {
   readonly onActivity?: () => void | Promise<void>
 }
 
-/** Settled outcome of one delegated external CLI run. */
 export interface DelegatedCliOutcome {
   readonly ok: boolean
   readonly output: string
@@ -110,7 +93,6 @@ const EXTERNAL_KINDS: readonly ExternalAgentKind[] = AGENT_KINDS.filter(
   (kind): kind is ExternalAgentKind => kind !== 'builtin',
 )
 
-/** Safely resolve the optional `externalAgents` service from Cordis context. */
 export function resolveExternalAgentsPort(ctx: unknown): ExternalAgentsPort | undefined {
   const getter = (ctx as { readonly get?: (key: string) => unknown } | undefined)?.get
   if (typeof getter !== 'function') return undefined
@@ -198,10 +180,6 @@ export async function queryAgentKindOptions(
 
 const SLASH_COMMAND_LINE_RE = /^\s*(\/[A-Za-z0-9][A-Za-z0-9:_-]*(?=\s|$)[^\r\n]*)(?:\r?\n([\s\S]*))?$/
 
-/**
- * Extract a leading CLI `/command ...` line if `text` starts with one. Paths such
- * as `/Users/foo` contain `/` inside the first token and do not match.
- */
 export function extractLeadingSlashCommand(text: string | undefined): {
   readonly commandLine: string
   readonly remainder?: string
@@ -240,7 +218,6 @@ export function buildExternalCliPrompt(input: {
   return cleanBody.join('\n')
 }
 
-/** Categorize a tool name into a coarse activity bucket for UI rendering. */
 function toolActivityCategory(name: string): ReportActivityCategory {
   const lower = name.toLowerCase()
   if (lower.includes('bash') || lower.includes('exec') || lower.includes('command') || lower.includes('shell')) return 'command'
@@ -258,7 +235,6 @@ function parseJsonArgs(rawArgs: string): unknown {
   }
 }
 
-/** Summarize one tool_start event into a compact line + structured activity. */
 function summarizeToolStart(
   name: string,
   rawArgs: string,

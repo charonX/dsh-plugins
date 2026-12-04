@@ -1,7 +1,3 @@
-/**
- * Cursor Agent (`agent` / `cursor-agent`) adapter over ACP stdio (`agent acp`),
- * built on top of the shared `AcpSessionBase` transport/pooling layer.
- */
 import { homedir } from 'node:os'
 import { methods, type RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'

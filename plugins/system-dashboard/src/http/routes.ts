@@ -1,9 +1,3 @@
-/**
- * HTTP routes for the System Dashboard plugin.
- *
- * @module @charonx/dsh-system-dashboard/http/routes
- */
-
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { collectDshSnapshot } from '../collectors/dsh.js'

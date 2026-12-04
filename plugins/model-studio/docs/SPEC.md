@@ -192,6 +192,7 @@ reasoning, reasoning_options, release_date, temperature, tool_call`。
 - `candidateFormats(profile)` → 有序候选（effort 型先试 effort 方言，toggle 型先试开关方言）
 - `compatSuggestion(profile)` → 首候选 + 预算标志
 - `reasoningEffortsOf(profile)` → `{ off: null, ...档位 }`
+- `switchFormatOf(profile)` → 声明用的开关方言（`DEFAULT_SWITCH_FORMAT`）；`off` 的线上拼写只由开关族提供，effort 方言发不出 `off`，非推理模型返回 undefined
 
 **继续用它**，不要另起一套。
 

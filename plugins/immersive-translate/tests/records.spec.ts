@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { batchKey, itemKey, ItemArchive, isValidTranslation, type BatchIdentity } from '../src/records.ts'
 
@@ -163,6 +163,51 @@ describe('ItemArchive', () => {
       // Clear language
       expect(archive.clear('zh-CN')).toBe(3)
       expect(archive.size()).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('migrates legacy string entries to the current schema and drops implausible ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-legacy-'))
+    const file = join(dir, 'items.json')
+    try {
+      const computerKey = itemKey('zh-CN', 'computer')
+      writeFileSync(file, JSON.stringify({
+        [computerKey]: '计算机',
+        [itemKey('zh-CN', 'arena')]: 'arena',
+      }))
+
+      const archive = new ItemArchive(file, { warn: () => {} })
+      expect(archive.size()).toBe(1)
+
+      const persisted = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>
+      expect(persisted[itemKey('zh-CN', 'arena')]).toBeUndefined()
+      expect(persisted[computerKey]).toMatchObject({
+        key: computerKey,
+        targetLanguage: 'zh-CN',
+        sourceText: null,
+        translation: '计算机',
+      })
+      expect(persisted[computerKey]!.updatedAt).toEqual(expect.any(Number))
+      expect(archive.get('zh-CN', 'computer')).toBe('计算机')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('backfills a missing legacy source text so search can find it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-backfill-'))
+    const file = join(dir, 'items.json')
+    try {
+      writeFileSync(file, JSON.stringify({ [itemKey('zh-CN', 'Hello world')]: '你好，世界' }))
+      const archive = new ItemArchive(file, { warn: () => {} })
+
+      expect(archive.list({ search: 'hello' }).total).toBe(0)
+      expect(archive.get('zh-CN', '  Hello   world ')).toBe('你好，世界')
+      const found = archive.list({ search: 'hello' })
+      expect(found.total).toBe(1)
+      expect(found.items[0]!.sourceText).toBe('Hello world')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

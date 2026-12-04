@@ -1,8 +1,3 @@
-/**
- * Shared ACP (Agent Client Protocol) transport, connection pool, session
- * lifecycle, usage normalization, interim narration isolation, permission
- * routing, and resume-rejection detection for ACP-backed CLI adapters.
- */
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { Readable as NodeReadable, Writable as NodeWritable } from 'node:stream'
@@ -143,17 +138,11 @@ const ACP_SESSION_UNUSABLE_RE = new RegExp(
 )
 
 export interface AcpSessionBaseOptions {
-  /** Idle TTL before closing a pooled ACP subprocess when no background tasks remain. */
   readonly idleTtlMs?: number
-  /** Idle TTL after a background wakeup turn settles with no open tasks. */
   readonly postBgIdleTtlMs?: number
-  /** How long to wait after all background tools finish for ACP reactive wakeup text before falling back. */
   readonly wakeupGraceMs?: number
-  /** Quiet window after wakeup output chunks before marking a reactive wakeup turn complete. */
   readonly wakeupQuiescenceMs?: number
-  /** Timeout for `probeAcpCatalog` (`initialize` + `session/new`). */
   readonly probeTimeoutMs?: number
-  /** Quiet window waiting for `available_commands_update` after `session/new` during probe. */
   readonly probeCommandsWaitMs?: number
   /** ACP client name reported in `initialize` (defaults to `dsh-external-agents`). */
   readonly clientName?: string
@@ -249,7 +238,6 @@ export function extractModelsFromSessionResponse(response: unknown): readonly Ag
   return discovered
 }
 
-/** Extract ACP `session/new` `configOptions` thinking levels when advertised. */
 export function extractReasoningFromSessionResponse(response: unknown): AgentReasoning | undefined {
   if (typeof response !== 'object' || response === null) return undefined
   const rec = response as Record<string, unknown>
@@ -328,7 +316,6 @@ function parseUsageObject(usageObj: Record<string, unknown>): Extract<ExternalTu
   }
 }
 
-/** Extract ACP `usage_update` / `state_update.usage` / `PromptResponse.usage` / `_meta.usage` into a usage event. */
 export function extractAcpUsageEvent(
   payload: unknown,
 ): Extract<ExternalTurnEvent, { readonly type: 'usage' }> | undefined {
@@ -414,7 +401,6 @@ export class AcpUsageAccumulator {
   }
 }
 
-/** Build ACP `session/prompt` content blocks with text and optional images. */
 export function buildAcpPromptBlocks(
   prompt: string,
   images: readonly ExternalImageInput[] = [],
@@ -444,7 +430,6 @@ export function buildAcpPromptBlocks(
   return blocks
 }
 
-/** Extract ACP `available_commands_update` command descriptors. */
 export function extractAcpAvailableCommands(update: unknown): readonly AgentCommandOption[] {
   if (typeof update !== 'object' || update === null) return []
   const rec = update as Record<string, unknown>
@@ -473,7 +458,6 @@ export async function closeSubprocess(handle: SubprocessHandle): Promise<void> {
   try {
     handle.stdin?.end()
   } catch {
-    // Ignore close errors.
   }
   const settled = await Promise.race([
     handle.done.then(() => true, () => true),
@@ -483,7 +467,6 @@ export async function closeSubprocess(handle: SubprocessHandle): Promise<void> {
     try {
       await handle.terminate()
     } catch {
-      // Ignore termination failures.
     }
   }
 }
@@ -500,7 +483,6 @@ export function formatAcpError(error: unknown): string {
       try {
         parts.push(JSON.stringify(rec.data))
       } catch {
-        // Ignore unserializable data.
       }
     }
     if (parts.length > 0) return parts.join(' ')
@@ -534,7 +516,6 @@ function extractAcpErrorText(error: unknown): { readonly code?: number; readonly
         try {
           parts.push(JSON.stringify(rec.data))
         } catch {
-          // Ignore unserializable error data.
         }
       }
     } else {
@@ -614,10 +595,6 @@ function isLikelyReadOnlyToolName(bareToolName: string): boolean {
   return tokens.some(t => READ_ONLY_TOOL_TOKENS.has(t)) && !tokens.some(t => MUTATING_TOOL_TOKENS.has(t))
 }
 
-/**
- * Match an ACP `session/request_permission` tool call dynamically against the
- * session's active `mcpServers` without hardcoding server-specific prefixes.
- */
 export function classifyAcpMcpPermission(
   toolCall: RequestPermissionRequest['toolCall'],
   mcpServers: readonly ExternalMcpServerConfig[],
@@ -897,7 +874,6 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       try {
         listener(event)
       } catch {
-        // Ignore subscriber errors inside notification dispatch.
       }
     }
   }
@@ -1472,6 +1448,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     }
 
     let deliverableText = ''
+    let lastToolBoundaryAt = 0
     let sawOutputText = false
     let sawThinking = false
     let sawToolOrPermission = false
@@ -1482,7 +1459,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       sawToolOrPermission = true
     }
     session.onUnknownUpdate = () => {
-      deliverableText = ''
+      lastToolBoundaryAt = deliverableText.length
     }
     session.activeSink = async (evt) => {
       if (evt.type === 'text_delta') {
@@ -1494,8 +1471,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       } else if (evt.type === 'thinking_delta') {
         sawThinking = true
       } else if (evt.type === 'tool_start') {
-        // Clear interim pre-tool narration so it can never be mistaken for the final answer.
-        deliverableText = ''
+        lastToolBoundaryAt = deliverableText.length
         sawToolOrPermission = true
       } else if (evt.type === 'tool_result') {
         sawToolOrPermission = true
@@ -1559,8 +1535,9 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       }
 
       const pendingToolCallIds = isPersistent ? [...session.inFlightTools] : undefined
+      const finalText = deliverableText.slice(lastToolBoundaryAt)
       const hasEmptyCompletion =
-        deliverableText.trim() === ''
+        finalText.trim() === ''
         && !sawOutputText
         && !sawToolOrPermission
         && session.inFlightTools.size === 0
@@ -1572,7 +1549,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
 
       return {
         externalSessionId: session.externalSessionId,
-        finalText: deliverableText,
+        finalText,
         terminalConfirmed: true,
         ...(pendingToolCallIds !== undefined && pendingToolCallIds.length > 0 ? { pendingToolCallIds } : {}),
       }

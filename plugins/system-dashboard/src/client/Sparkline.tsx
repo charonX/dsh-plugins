@@ -1,9 +1,3 @@
-/**
- * Lightweight pure-SVG dual-series telemetry chart using DSH design tokens.
- *
- * @module @charonx/dsh-system-dashboard/client/Sparkline
- */
-
 import type { ReactElement } from 'react'
 import { COLORS, monoStyle } from './tokens.ts'
 

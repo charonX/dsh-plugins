@@ -1,34 +1,19 @@
-/**
- * The watchdog's session audit: reads the governor's durable ledger and asks a
- * human when one entity or one turn kind is creating sessions faster than any
- * legitimate work schedule. It is the backstop that survives a restart — the
- * governor's rate window is process-local, the ledger is not.
- */
 import type { SessionLedgerRecord } from './session-domain.ts'
 
-/** One session storm the audit found. */
 export interface SessionStormFinding {
-  /** Dedupe key; carried verbatim as the attention details. */
   readonly key: string
-  /** Turn kind that stormed. */
   readonly kind: string
   /** The entity that stormed, or `''` for a kind-wide storm. */
   readonly entityId: string
-  /** Session starts inside the window. */
   readonly count: number
-  /** The question a human sees on the board. */
   readonly question: string
 }
 
-/** Audit thresholds over one sliding window. */
 export interface SessionAuditOptions {
   readonly ledger: readonly SessionLedgerRecord[]
   readonly now: number
-  /** How far back a start still counts. */
   readonly windowMs: number
-  /** Starts of one `(kind, entity)` inside the window that count as a storm. */
   readonly perEntityThreshold: number
-  /** Starts of one kind inside the window that count as a storm. */
   readonly perKindThreshold: number
 }
 
@@ -41,7 +26,6 @@ export interface SessionAuditOptions {
  */
 export function sessionStormFindings(options: SessionAuditOptions): readonly SessionStormFinding[] {
   const horizon = options.now - options.windowMs
-  // Only start lines are counted: an end line carries the same startedAt.
   const starts = options.ledger.filter(line => line.endedAt === undefined && line.startedAt > horizon)
   const perEntity = new Map<string, number>()
   const perKind = new Map<string, number>()
@@ -63,7 +47,6 @@ export function sessionStormFindings(options: SessionAuditOptions): readonly Ses
   }
   for (const [kind, count] of perKind) {
     if (count < options.perKindThreshold) continue
-    // A kind storm already covered by an entity storm is not repeated.
     if (findings.some(finding => finding.kind === kind)) continue
     findings.push({
       key: `watchdog:sessions:kind:${kind}`,

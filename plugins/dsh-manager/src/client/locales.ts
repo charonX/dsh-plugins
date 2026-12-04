@@ -1,5 +1,3 @@
-/** Client-side dictionaries for the Dsh Manager pages. */
-
 export const NS = 'dshManager'
 
 export type DshManagerKey = keyof typeof zh
@@ -758,7 +756,6 @@ export const zh = {
   'board.composer.placeholder.ended': '接着上次的进度说点什么…',
   'board.composer.placeholder.attention': '先回答上面的问题…',
 }
-
 
 export const en: Record<DshManagerKey, string> = {
   'app.title': 'Control Center',

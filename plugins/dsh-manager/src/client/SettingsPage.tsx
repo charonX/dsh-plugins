@@ -1,4 +1,3 @@
-/** The settings page: 2-column DSH card layout for general, IM bridge, connections, mappings, and triggers. */
 import { useEffect, useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -14,11 +13,8 @@ import type { UiSettingsInjected } from './ui-settings-source.ts'
 import { DshSelect } from './DshSelect.tsx'
 import css from './SettingsPage.module.css'
 
-
-/** Settings page props: the merged injection the tabbed panel already holds. */
 export type SettingsPageProps = PropsRuntime<'main'> & InjectFace<ConnectionsInjected & MappingsInjected & TriggersInjected & UiSettingsInjected & ImSettingsInjected> & PropsLocale<'dshManager'>
 
-/** Render the 2-column config cards; every add/edit runs in a modal. */
 export function SettingsPage(props: SettingsPageProps) {
   const { t } = props
   return (
@@ -45,7 +41,6 @@ export function SettingsPage(props: SettingsPageProps) {
   )
 }
 
-/** The general section: the panel's custom display name, Steward batch limit, and save paths. */
 function GeneralSettingsSection({ useUiSettings, onTitleSave, onEvalBatchSizeSave, onSessionGuardSave, t }: SettingsPageProps) {
   const settings = useUiSettings(snapshot => snapshot)
   const [title, setTitle] = useState('')

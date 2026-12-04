@@ -1,19 +1,7 @@
-/**
- * Promisified `execFile` with a captured stdout/stderr pair.
- *
- * The install and update paths never use a shell, so this is the only child
- * process helper they need outside the streaming clone.
- *
- * @module dsh-skills-manager/process
- */
-
 import { execFile } from 'node:child_process'
 
-/** Result of one finished child process. */
 export interface ExecResult {
-  /** Decoded standard output. */
   readonly stdout: string
-  /** Decoded standard error. */
   readonly stderr: string
 }
 

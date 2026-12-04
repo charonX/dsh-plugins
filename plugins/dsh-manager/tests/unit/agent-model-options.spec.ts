@@ -41,4 +41,15 @@ describe('resolveAgentModelOptions', () => {
     })
     expect(resolveAgentModelOptions(ctx, {})).toEqual({})
   })
+
+  test('propagates a throwing currentSelection instead of treating the service as absent', () => {
+    const ctx = new Context()
+    ctx.provide('agentDefaultModel' as never, {
+      currentSelection: () => {
+        throw new Error('selection failed')
+      },
+    } as never)
+
+    expect(() => resolveAgentModelOptions(ctx, {})).toThrow('selection failed')
+  })
 })

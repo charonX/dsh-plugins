@@ -1,33 +1,15 @@
-/**
- * SKILL.md frontmatter parsing with the harness's skill-name and invocation
- * rules.
- *
- * Parsing never throws: a malformed file yields a `problem` so the manager UI
- * can show it, while the skill provider skips it.
- *
- * @module dsh-skills-manager/frontmatter
- */
-
 import { parse as parseYaml } from 'yaml'
 import type { SkillInvocationPolicy } from './shared/api.js'
 
-/** Parsed result of one SKILL.md file. */
 export interface ParsedSkillFile {
-  /** Catalog name from frontmatter, absent when the file is invalid. */
   readonly name?: string
-  /** Routing description from frontmatter. */
   readonly description?: string
-  /** Optional extra routing guidance from frontmatter. */
   readonly whenToUse?: string
-  /** Resolved invocation controls; defaults permit both surfaces. */
   readonly invocation: SkillInvocationPolicy
-  /** Instruction body with the frontmatter block removed. */
   readonly content: string
-  /** Why the file cannot contribute a skill; absent when it is valid. */
   readonly problem?: string
 }
 
-/** Frontmatter block: `---` line, YAML, closing `---` line, then the body. */
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/u
 
 const DEFAULT_INVOCATION: SkillInvocationPolicy = { modelInvocable: true, userInvocable: true }
@@ -35,20 +17,10 @@ const DEFAULT_INVOCATION: SkillInvocationPolicy = { modelInvocable: true, userIn
 /** Harness skill-name grammar (kebab-case). */
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-/**
- * Whether a name is a valid skill name.
- * @param name - candidate catalog name.
- * @returns whether the name matches the harness grammar.
- */
 export function isSkillName(name: string): boolean {
   return SKILL_NAME.test(name)
 }
 
-/**
- * Parse one SKILL.md text.
- * @param text - raw file contents.
- * @returns the parsed skill, or the reason it cannot be used.
- */
 export function parseSkillMarkdown(text: string): ParsedSkillFile {
   const match = FRONTMATTER.exec(text)
   if (match === null) {

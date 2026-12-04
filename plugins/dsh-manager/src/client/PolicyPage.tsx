@@ -1,4 +1,3 @@
-/** The Policy page: standing decision records, approval categories, and version history. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -9,10 +8,8 @@ import type { PolicyInjected } from './policy-source.ts'
 import { DshSelect } from './DshSelect.tsx'
 import css from './PolicyPage.module.css'
 
-/** Policy page props derived from the framework and the injected policy source. */
 export type PolicyPageProps = PropsRuntime<'main'> & InjectFace<PolicyInjected> & PropsLocale<'dshManager'>
 
-/** Render the active Policy version, decision rules, approval gates, and version history. */
 export function PolicyPage(props: PolicyPageProps) {
   const { usePolicy, onPolicyAddEntry, onPolicyRemoveEntry, onPolicyToggleCategory, onPolicyRetry, t } = props
   const snapshot = usePolicy(state => state)

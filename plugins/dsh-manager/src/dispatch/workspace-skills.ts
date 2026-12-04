@@ -1,18 +1,9 @@
-/**
- * Unified Skill discovery for Dsh Manager:
- * 1. Scans workspace & ancestor skill directories (`.dsh/skills`, `.agents/skills`,
- *    `.claude/skills`, ancestor `skills/`) for `SKILL.md` manifests.
- * 2. Merges host-registered skills from `ctx.skills.list({ cwd })` (automatically
- *    including `@charonx/dsh-skills-manager` and user-level skill providers).
- * 3. Provides on-demand `loadSkillContent()` for Playbook compilation & display.
- */
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { DiscoveredSkill } from '../flow/flow-ir.ts'
 
 export type { DiscoveredSkill }
 
-/** Minimal slice of DSH `ctx.skills` consumed without hard-requiring the service. */
 export interface HostSkillsPort {
   list?(options?: { readonly cwd?: string }): Promise<readonly {
     readonly name: string
@@ -33,7 +24,6 @@ const ANCESTOR_SKILL_ROOTS = ['.dsh/skills', '.agents/skills', '.claude/skills',
 const MAX_SKILLS = 64
 const MAX_ANCESTOR_HOPS = 4
 
-/** Parse `name:` and `description:` from optional YAML frontmatter at the top of `SKILL.md`. */
 function parseSkillFrontmatter(text: string, fallbackName: string): { readonly name: string; readonly description: string } {
   const lines = text.split(/\r?\n/, 40)
   if (lines[0]?.trim() !== '---') {
@@ -136,14 +126,12 @@ export async function discoverWorkspaceSkills(
         })
       }
     } catch {
-      // Host skill discovery failure must never break dispatch.
     }
   }
 
   return discovered
 }
 
-/** Resolve the full Markdown content of one skill or playbook by name or path. */
 export async function loadSkillMarkdown(
   kind: 'skill' | 'file',
   ref: string,

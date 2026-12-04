@@ -1,27 +1,19 @@
-/**
- * Wire-level types and input schemas of the sources and triggers API —
- * shared by the Host service and the client contribution.
- */
 import { z as zod } from 'zod'
 
-/** The Source kinds the client can add. */
 export const SOURCE_KINDS = ['jira', 'gitlab-mr', 'gitlab-pipeline'] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
 
 /** The connector families a Thread can carry (`manual` = the user's own input). */
 export type ThreadConnector = 'jira' | 'gitlab' | 'manual'
 
-/** The accept modes a Source instance can run under. */
 export const ACCEPT_MODES = ['off', 'observe', 'auto'] as const
 export type AcceptModeSetting = (typeof ACCEPT_MODES)[number]
 
-/** One Source instance as the wire sees it. */
 export interface SourceView {
   readonly id: string
   readonly connectionId: string
   readonly kind: SourceKind | 'manual'
   readonly enabled: boolean
-  /** The accept mode of this instance's evals. */
   readonly acceptMode: AcceptModeSetting
   /** The watch query; Jira instances carry a JQL, GitLab watches use defaults. */
   readonly jql?: string
@@ -32,7 +24,6 @@ export interface SourceView {
   readonly lastError?: string
 }
 
-/** Input of adding one Source instance on a connection. */
 export interface SourceAddInput {
   readonly connectionId: string
   /** Which Source kind to instantiate; defaults to `jira`. */
@@ -47,22 +38,18 @@ export interface SourceAddInput {
   readonly pollIntervalMs?: number
 }
 
-/** Input of editing one Source instance. */
 export interface SourceUpdateInput {
   readonly id: string
   readonly enabled?: boolean
-  /** The accept mode of this instance's evals. */
   readonly acceptMode?: AcceptModeSetting
   readonly jql?: string
   readonly pollIntervalMs?: number
 }
 
-/** Input addressing one Source instance. */
 export interface SourceIdInput {
   readonly id: string
 }
 
-/** One Thread as the wire sees it. */
 export interface ThreadView {
   readonly id: string
   readonly connectionId: string
@@ -74,7 +61,6 @@ export interface ThreadView {
   readonly url: string
 }
 
-/** One trigger as the wire sees it. */
 export interface TriggerView {
   readonly id: string
   readonly threadId: string
@@ -109,21 +95,15 @@ export const triggerListInputSchema = zod.object({
   threadId: zod.string().min(1),
 })
 
-/** The outcome of one poll, reported back to the caller. */
 export interface PollOutcome {
   readonly added: number
   readonly duplicates: number
-  /** The failure detail when the poll did not succeed. */
   readonly error?: string
 }
 
-/** Input of one manual entry from the user. */
 export interface ManualInput {
-  /** What the user wants done; the trigger's title. */
   readonly title: string
-  /** The description carried on the trigger payload. */
   readonly description: string
-  /** The DSH project the resulting ticket belongs to, when chosen. */
   readonly projectId?: string
 }
 

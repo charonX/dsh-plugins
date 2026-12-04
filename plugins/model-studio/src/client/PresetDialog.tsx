@@ -1,15 +1,3 @@
-/**
- * The preset catalogue as a dialog.
- *
- * The catalogue is no longer injected into the official Models page: this
- * dialog opens from the model-studio settings page, which owns adding a route
- * from a snapshot preset. The dialog is deliberately dumb about the Host — it
- * receives the catalogue, the route ids the page already knows, and one async
- * writer — so the render stays testable without a browser.
- *
- * @module dsh-model-studio/client/PresetDialog
- */
-
 import { useMemo, useState, type ReactNode } from 'react'
 import type { Preset, PresetCatalog } from '../shared/preset.ts'
 import { compatSummary } from './ops.ts'
@@ -32,44 +20,24 @@ import {
   valueStyle,
 } from './tokens.ts'
 
-/** Props of {@link PresetDialog}. */
 export interface PresetDialogProps {
-  /** Localizer bound to this plugin's namespace. */
   t: Translate
-  /** Snapshot catalogue. */
   catalog: PresetCatalog
-  /** Route ids the page already knows (stored profiles). */
   knownRouteIds: ReadonlySet<string>
-  /** Whether the owning settings document accepts writes. */
   writable: boolean
-  /** Set when the provider directory could not be read, so conflicts are unknown. */
   unavailable?: boolean
-  /** Writer supplied by the seat; performs the settings mutation. */
   onApply(preset: Preset): Promise<PresetApplyResult>
-  /** Close the dialog without writing. */
   onClose(): void
 }
 
-/** Rows rendered before the dialog asks the user to narrow the search. */
 const MAX_ROWS = 30
 
-/**
- * Whether a preset matches the search box.
- * @param preset - candidate preset.
- * @param query - lowercased search text.
- * @returns true when any identifying field contains the query.
- */
 function matches(preset: Preset, query: string): boolean {
   if (query.length === 0) return true
   return [preset.id, preset.name, preset.baseURL, preset.apiKeyEnv]
     .some(field => field.toLowerCase().includes(query))
 }
 
-/**
- * Render the preset catalogue.
- * @param props - catalogue, known routes, writer, and dismissal.
- * @returns the dialog layer.
- */
 export function PresetDialog({ t, catalog, knownRouteIds, writable, unavailable = false, onApply, onClose }: PresetDialogProps): ReactNode {
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
@@ -209,11 +177,6 @@ export function PresetDialog({ t, catalog, knownRouteIds, writable, unavailable 
   )
 }
 
-/**
- * Render an unexpected failure for the status line.
- * @param failure - thrown value.
- * @returns operator-facing text.
- */
 function describe(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure)
 }

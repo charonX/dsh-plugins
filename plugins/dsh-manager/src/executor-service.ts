@@ -1,14 +1,3 @@
-/**
- * The Executor: dispatches accepted tickets into per-ticket Executor
- * Sessions (spec §8). A dispatch starts through the durable effects queue,
- * runs under the concurrency ceiling (default 3), works inside a dedicated
- * agent preset with its own model, and reports through the `submit_report`
- * tool — the ticket's state never follows the dispatch's. Deliverables stay
- * in the executor's session log (the `present` tool's
- * `deliverables/presented` events) and are served as "Session id + turn"
- * references, never copied. The boot sweep marks interrupted runs so a crash
- * mid-dispatch never makes work silently disappear.
- */
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -38,7 +27,7 @@ import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
 import { cancelDispatch, enqueueDispatch, latestExternalSession, rebindDispatchSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
 import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
-import type { FlowDef } from './flow/flow-ir.ts'
+import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
 import { renderHandoffPointer, sourceContextPathOf } from './dispatch/source-context.ts'
@@ -69,7 +58,6 @@ import { unresolvedDependencies } from './board/dependency-core.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** The executor dispatch API served to the Dsh Manager client. */
     dshManagerExecutor: DshManagerExecutor
   }
 }
@@ -93,7 +81,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Executor facet configuration. */
 export interface ExecutorConfig {
   /** The LLM provider route executor Sessions use; defaults to the profile default. */
   provider?: string
@@ -118,33 +105,14 @@ export const ExecutorConfig: z<ExecutorConfig> = z.object({
   tickMs: z.natural(),
 })
 
-/** The dispatch effect kind: starting one Executor Session. */
 const DISPATCH_EFFECT_KIND = 'dispatch-start'
 
-/** The effect kind that delivers one answered attention into its Executor Session. */
 const ANSWER_EFFECT_KIND = 'attention-answer'
-
-/** The dedicated executor agent preset this service registers. */
-/**
- * Transitional shims for the owner migration: the owner model has no step
- * list, so these types survive only until the prompt layer drops them.
- */
-type AgentKind = 'builtin' | 'claude-code' | 'codex' | 'agy' | 'cursor' | 'pi'
-interface FlowStepDef {
-  readonly id: string
-  readonly name: string
-  readonly skills: readonly string[]
-  readonly goal?: string
-  readonly readOnly?: boolean
-  readonly agent?: { readonly kind: AgentKind; readonly provider?: string; readonly model?: string }
-}
 
 const EXECUTOR_PRESET_ID = 'dsh-manager-executor'
 
-/** The scheduler tick while idle. */
 const DEFAULT_TICK_MS = 5_000
 
-/** Build a recognizable DSH sidebar session title for an executor dispatch. */
 function formatExecutorSessionTitle(ticket: TicketRecord): string {
   const externalKey = ticket.externalKey?.trim()
   const hasRealKey = externalKey !== undefined
@@ -159,11 +127,6 @@ function isSessionAlreadyOwnedError(error: unknown): boolean {
   return error instanceof Error && error.name === 'SessionAlreadyOwnedError'
 }
 
-/**
- * The human-facing approval line. Merge approvals name the exact target branch
- * so the answer is an informed "merge into test?" decision, not a generic tool
- * prompt.
- */
 function approvalQuestion(category: string, toolName: string, payload: unknown): string {
   if (category === 'merge-mr' && typeof payload === 'object' && payload !== null) {
     const target = (payload as { targetBranch?: unknown }).targetBranch
@@ -187,23 +150,19 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
   return events[boundary]?.seq === boundary ? boundary : undefined
 }
 
-/** The concurrency ceiling when unconfigured. */
 const DEFAULT_MAX_CONCURRENT = 3
 
 export class DshManagerExecutor extends TypertRemoteService {
-  /** Host services the executor reads. */
   static inject = ['agents', 'agentPresets', 'sessions', 'subprocess', 'workspaceRegistry', 'sandboxPolicy', 'workspaceChanges', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerMappings', 'dshManagerEffects', 'dshManagerNotifications', 'dshManagerChannel', 'dshManagerPolicy', 'dshManagerFlow']
 
   static Config: z<ExecutorConfig> = ExecutorConfig
 
-  /** The gate every dispatch session passes before it is created or resumed. */
   private governor!: SessionGovernor
 
   private config: ExecutorConfig
   private pumping = false
   private disposed = false
 
-  /** True once service teardown or its Cordis fiber unloading/disposal has begun. */
   private isDisposing(): boolean {
     const fiber = (this.ctx as unknown as { fiber?: { state?: number; uid?: number | null } }).fiber
     // Cordis FiberState: DISPOSED = 4, UNLOADING = 5 (const enum, not exported at runtime).
@@ -211,20 +170,14 @@ export class DshManagerExecutor extends TypertRemoteService {
   }
   private readonly activeRuns = new Set<Promise<void>>()
   private ticker?: ReturnType<typeof setInterval>
-  /** The live executor agents by dispatch id; answer delivery follows up here. */
-  /** Last assistant sentence mirrored per dispatch; re-emissions of it are not new speech. */
   private readonly lastAssistantBody = new Map<string, string>()
   private readonly sessionEventUnsubs = new Map<string, () => void>()
   private readonly nudgedMissingReportDispatches = new Set<string>()
   private readonly activeSettlers = new Map<string, Promise<void>>()
   private liveAgents = new Map<string, Agent>()
-  /** The owning handles keyed by session id so prior writers always release before re-resume. */
   private liveHandlesBySession = new Map<string, { readonly dispatchId: string; readonly handle: AgentHandle }>()
-  /** In-flight handle disposals keyed by session id so reopen/resume awaits lock release. */
   private disposingSessions = new Map<string, Promise<void>>()
-  /** Abort controllers for active dispatches (external CLIs and built-in turns). */
   private activeControllers = new Map<string, AbortController>()
-  /** The parked approval decisions by attention id; the board's answer resolves them. */
   private parkedApprovals = new Map<string, (answer: string) => void>()
 
   constructor(ctx: Context, config: ExecutorConfig) {
@@ -244,9 +197,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         this.ctx.get('dshManagerSteward')?.pause(breach.message)
       },
     })
-    // A crash mid-run left `running` dispatches behind; this process owns
-    // none of them, so every leftover is marked interrupted — queryable on
-    // the ticket detail, never silently gone.
     const store = this.ctx.dshManagerBoard.dispatchStore()
     for (const record of store.listDispatches()) {
       if (record.state === 'running') await interruptDispatch(store, record.id, Date.now())
@@ -269,10 +219,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       ],
     })
     this.ctx.effect(() => unregisterPreset, 'dsh-manager: unregister executor preset')
-    // The durable intent to start: the queue's delivery pumps the scheduler,
-    // and the tick keeps it live between deliveries.
     this.ctx.dshManagerEffects.register(DISPATCH_EFFECT_KIND, async () => { void this.pump() })
-    // An answered attention rides the same durable queue into its session.
     this.ctx.dshManagerEffects.register(ANSWER_EFFECT_KIND, async delivery => {
       const attentionId = (delivery.payload as { attentionId?: string }).attentionId
       if (typeof attentionId === 'string') await this.deliverAnswer(attentionId)
@@ -302,7 +249,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }, 'dsh-manager: stop executor tick')
   }
 
-  /** Queue one ticket's dispatch; the effects queue starts its Executor Session. */
   @Remote
   async dispatchTicket(rawInput: DispatchTicketInput): Promise<DispatchView> {
     const input = dispatchTicketInputSchema.parse(rawInput)
@@ -337,11 +283,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return this.viewOf(record)
   }
 
-  /**
-   * Continue one ticket from the board: deliver the instruction into a running
-   * turn, queue it behind a busy turn, or reopen an ended ticket and resume its
-   * Executor Session. The ticket's timeline records the instruction either way.
-   */
   @Remote
   async continueTicket(rawInput: ContinueTicketInput): Promise<ContinueTicketResult> {
     const input = continueTicketInputSchema.parse(rawInput)
@@ -368,8 +309,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       .filter(record => record.ticketId === ticket.id)
       .sort((left, right) => right.createdAt - left.createdAt)
     const running = dispatches.filter(record => record.state === 'running')
-    // A live built-in executor takes the instruction mid-turn; the harness
-    // queues it into the current loop when it cannot interrupt.
     const live = running
       .map(record => [record, this.liveAgents.get(record.id)] as const)
       .find(([, agent]) => agent !== undefined)
@@ -391,8 +330,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         return { ok: true, mode: 'delivered', dispatchId: prior.id }
       }
     }
-    // A running external CLI (or a built-in turn without a live agent) cannot
-    // take text now: queue one turn that resumes the same session when it ends.
     if (running.length > 0) {
       const prior = running[0]!
       const queued = await enqueueDispatch(store, ticket.id, now, {
@@ -435,7 +372,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { ok: true, mode: resume ? 'resumed' : 'started', dispatchId: record.id }
   }
 
-  /** Append one ticket-ledger event, best effort so a ledger hiccup never blocks work. */
   private async appendEvent(
     ticketId: string,
     kind: 'instruction' | 'system' | 'attention' | 'artifact',
@@ -474,21 +410,14 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** The dispatch store the executor drives; the board owns the domain. */
   private attentionStore(): AttentionStorePort {
     return this.ctx.dshManagerBoard.attentionStore()
   }
 
-  /** The review store the acceptance answers write; the board owns the domain. */
   private reviewStore(): ReviewStorePort {
     return this.ctx.dshManagerBoard.reviewStore()
   }
 
-  /**
-   * Answer one attention through the durable effects queue: the record is
-   * marked answered first, then the delivery follows the answer up into the
-   * Executor Session as a new user message.
-   */
   @Remote
   async answerAttention(rawInput: AttentionAnswerInput): Promise<AttentionView> {
     return await this.answerAttentionWithOrigin(rawInput, 'web')
@@ -514,8 +443,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       at: now,
       origin,
     })
-    // A job-level gate (optional node, human verify, failure, close) is the
-    // steward's state machine: hand the answer over before legacy handling.
     const steward = this.ctx.get('dshManagerSteward') as
       {
         handleJobAttention?: (attention: AttentionRecord) => Promise<boolean>
@@ -523,9 +450,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         routeDirectTicket?: (ticketId: string) => Promise<boolean>
       } | undefined
     if (await steward?.handleJobAttention?.(answered) === true) return this.attentionViewOf(answered)
-    // A non-skip Steward ask_human (whether kind='question' or kind='review'
-    // without a `job-*` ref) belongs to the Steward plan runtime when a job
-    // exists, rather than legacy flow-acceptance auto-close/rework.
     if ((answered.kind === 'question' || answered.kind === 'review') && answered.dispatchId === 'steward' && !answered.question.startsWith('[skip]')) {
       const verdict = classifyConfirmationAnswer(input.answer)
       if (answered.kind === 'question' && verdict === 'reroute') {
@@ -542,17 +466,12 @@ export class DshManagerExecutor extends TypertRemoteService {
         return this.attentionViewOf(answered)
       }
     }
-    // An approval's answer resolves the parked tool call in place: approved
-    // lets the body run, a rejection denies with the opinion as the reason.
     const parked = this.parkedApprovals.get(answered.id)
     if (answered.kind === 'approval' && parked !== undefined) {
       parked(input.answer)
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'review') {
-      // An acceptance's answer closes the flow chain (when at/past the last stage)
-      // or advances an intermediate manually-passed stage; returning re-dispatches
-      // (onto the preceding execution stage when reviewing a read-only review stage).
       if (input.answer.startsWith('approved')) {
         const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
         if (ticket?.flow !== undefined) {
@@ -583,9 +502,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'policy') {
-      // A policy proposal: only the user's confirmation mints the next
-      // version, exactly as proposed; a rejection leaves the Policy
-      // untouched. The Steward has no direct-write path at all.
       if (input.answer.startsWith('approved')) {
         const payload = answered.action?.payload as { readonly change: string; readonly statement: string } | undefined
         const change = payload?.change
@@ -596,16 +512,12 @@ export class DshManagerExecutor extends TypertRemoteService {
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'suggest-end') {
-      // A suggested close: the human's confirmation is the ending authority
-      // on its own (spec story 66); ignoring just answers the suggestion —
-      // the ticket stays open and no session follows up.
       if (classifyConfirmationAnswer(input.answer) === 'confirm') {
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
       }
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'question' && answered.dispatchId === 'steward' && answered.question.startsWith('[skip]')) {
-      // A steward skip proposal: accept both button `'confirmed'` and natural affirmative replies.
       const decisionKind = classifyConfirmationAnswer(input.answer)
       await this.ctx.dshManagerEffects.enqueue('flow-advance', {
         ticketId: answered.ticketId,
@@ -639,8 +551,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'approval' && answered.action?.category === 'mandate-expansion') {
-      // A follow-up's widened mandate was approved: mint the ticket and hand it
-      // to Steward routing / Executor so approved follow-ups execute automatically.
       if (input.answer.startsWith('approved')) {
         const payload = answered.action.payload as { readonly parentTicketId: string; readonly title: string; readonly scope: string }
         const minted = await this.ctx.dshManagerBoard.mintFollowUp({
@@ -660,8 +570,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'approval') {
-      // Orphaned approval answered after a host restart (`parked === undefined`):
-      // if approved and the ticket has no live runner, resume via dispatch.
       if (input.answer.startsWith('approved')) {
         await this.dispatchIfIdleAndUnblocked(answered.ticketId)
       }
@@ -733,7 +641,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       .sort((left, right) => right.createdAt - left.createdAt)[0]?.id
   }
 
-  /** When rejecting a step with `onFail`, return to its configured target step ticket if present. */
   private reworkTargetTicketIdOf(ticket: TicketRecord | undefined): string {
     if (ticket?.flow === undefined) return ticket?.id ?? ''
     try {
@@ -743,7 +650,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Enqueue a dispatch when `ticketId` is open, unblocked, and has no running/queued dispatch. */
   private async dispatchIfIdleAndUnblocked(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined || ticket.state === 'ended') return
@@ -767,27 +673,21 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { attentions }
   }
 
-  /** The pending attention views, for the board's 待人工 projection. */
   pendingAttentionTicketIds(): ReadonlySet<string> {
     return new Set(this.attentionStore().listAttentions()
       .filter(record => record.status === 'pending')
       .map(record => record.ticketId))
   }
 
-  /** Follow one answered attention up inside its Executor Session (or resume via dispatch when ended). */
   private async deliverAnswer(attentionId: string): Promise<void> {
     const attention = this.attentionStore().getAttention(attentionId)
     if (attention === undefined) return
-    // An approval's outcome already reaches the model in-turn: the approved
-    // action's body result, or the denial reason carrying the opinion.
     if (attention.kind === 'approval') return
     const dispatch = this.ctx.dshManagerBoard.dispatchStore().getDispatch(attention.dispatchId)
     const agent = dispatch?.state === 'running' ? this.liveAgents.get(attention.dispatchId) : undefined
     if (agent !== undefined && dispatch !== undefined) {
       const sessionId = (dispatch.sessionId ?? `dsh-manager-exec-${dispatch.id}`) as SessionId
       this.ensureSessionEventListener(dispatch, sessionId)
-      // Send exactly what the human typed: the question is already in this
-      // session, and any wrapper would make the answer read as new work.
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: attention.answer ?? '' }],
         source: { kind: 'user' },
@@ -804,9 +704,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       }
       return
     }
-    // Session ended, headless CLI stopped, or host restarted before the user
-    // replied. Resume the same Executor Session with just the answer; never
-    // replay the full dispatch prompt.
     const answer = attention.answer ?? ''
     const store = this.ctx.dshManagerBoard.dispatchStore()
     const dispatches = store.listDispatches()
@@ -814,8 +711,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       .sort((left, right) => right.createdAt - left.createdAt)
     const last = dispatches.find(record => record.sessionId !== undefined && record.sessionId !== '')
     if (dispatch?.state === 'running' && last !== undefined) {
-      // The old dispatch lost its live agent (host restart): park it so the
-      // resumed dispatch is the only runnable turn for this node.
       await interruptDispatch(store, dispatch.id, Date.now())
     }
     if (last?.sessionId !== undefined) {
@@ -833,7 +728,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     await this.dispatchIfIdleAndUnblocked(attention.ticketId)
   }
 
-  /** One attention as the wire sees it. */
   private attentionViewOf(record: AttentionRecord): AttentionView {
     return record
   }
@@ -849,7 +743,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { dispatches }
   }
 
-  /** Cancel a queued or running dispatch and terminate its active runner if any. */
   @Remote
   async dispatchCancel(rawInput: DispatchCancelInput): Promise<{ readonly cancelled: boolean; readonly dispatch: DispatchView }> {
     const input = dispatchCancelInputSchema.parse(rawInput)
@@ -871,7 +764,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { cancelled: updated !== undefined, dispatch: this.viewOf(updated ?? current) }
   }
 
-  /** One ticket's whole detail: card, dispatch history, and deliverable refs. */
   @Remote
   async ticketDetail(rawInput: TicketDetailInput): Promise<TicketDetailView> {
     const input = ticketDetailInputSchema.parse(rawInput)
@@ -933,12 +825,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * The ticket's ledger in chronological order. A ticket created before the
-   * ledger existed has its history folded in from dispatches and attentions on
-   * first read — deterministic ids keep the fold idempotent, and later appends
-   * continue the same sequence.
-   */
   private async eventsOfTicket(ticketId: string, dispatches: readonly DispatchRecord[]): Promise<readonly TimelineEvent[]> {
     const store = this.ctx.dshManagerBoard.timelineStore()
     const existing = store.getTimeline(ticketId)
@@ -950,12 +836,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return folded.events
   }
 
-  /**
-   * Fold deliverables from persisted Session logs into the ledger once, so a
-   * drawer opened after a restart still lists them. A terminal marker keeps a
-   * ticket with no deliverables from rescanning on every open; diffs are not
-   * recovered because the host computes them from live workspace state.
-   */
   private async backfillArtifacts(ticketId: string, dispatches: readonly DispatchRecord[]): Promise<void> {
     const query = this.ctx.get('sessionQuery') as {
       inspectSession<T>(sessionId: SessionId, read: (session: Session) => T, signal?: AbortSignal): Promise<T>
@@ -986,7 +866,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     await this.appendEvent(ticketId, 'system', 'system', 'artifacts-scanned', String(scanned), Date.now(), undefined, { backfilled: true })
   }
 
-  /** The follow-up chain of one ticket, for the detail view. */
   private followUpLinks(ticketId: string): { followUpOf?: TicketLinkView; followUps: readonly TicketLinkView[] } {
     const links = this.ctx.dshManagerBoard.ticketLinks(ticketId)
     return {
@@ -1046,7 +925,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { ...(diff === undefined ? {} : { diff: diff as FileDiffView }) }
   }
 
-  /** Inspect the ticket's mapped git worktree (`status`, `--stat`, and unified diff). */
   @Remote
   async ticketWorktree(rawInput: TicketDetailInput): Promise<{ readonly worktree?: WorktreeInspectionView }> {
     const input = ticketDetailInputSchema.parse(rawInput)
@@ -1065,7 +943,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { worktree }
   }
 
-  /** Remove the ticket's per-ticket git worktree when no dispatch is actively running. */
   @Remote
   async ticketWorktreeRemove(rawInput: TicketDetailInput): Promise<{ readonly removed: boolean }> {
     const input = ticketDetailInputSchema.parse(rawInput)
@@ -1140,7 +1017,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       const dispatches = store.listDispatches()
       const ticketsWithDispatches = new Set(dispatches.map(record => record.ticketId))
       const pendingAttentions = this.ctx.dshManagerBoard.pendingAttentionTicketIds()
-      // Wake tickets (both flow stages and single-step fallbacks) whose prerequisite dependencies have all ended.
       for (const candidate of tickets) {
         if (candidate.state !== 'todo' || candidate.flow?.pendingSkip !== undefined) continue
         if (candidate.dependsOn === undefined || candidate.dependsOn.length === 0) continue
@@ -1158,8 +1034,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         if (slots <= 0 || this.isDisposing()) break
         const targetTicket = byTicket.get(next.ticketId)
         if (targetTicket !== undefined && unresolvedDependencies(tickets, targetTicket).length > 0) continue
-        // A resumed turn reuses the predecessor's session; never start it while
-        // that session still has a running dispatch (one live agent per session).
         if (next.resumeOf !== undefined) {
           const prior = records.find(record => record.id === next.resumeOf)
           if (prior !== undefined && prior.state !== 'ended') continue
@@ -1181,7 +1055,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Drive one executor turn for one started dispatch — either built-in DSH Session or Multica-style local CLI backend. */
   private async runExecutor(record: DispatchRecord): Promise<void> {
     const store = this.ctx.dshManagerBoard.dispatchStore()
     const ticket = this.ctx.dshManagerBoard.ticketRecord(record.ticketId)
@@ -1189,9 +1062,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       await recordReport(store, record.id, 'failed', 'the ticket no longer exists', Date.now())
       return
     }
-    // A mapped ticket works inside its planned (or fallback) git worktree;
-    // Steward can also designate `mode: 'none'` for read-only work or point
-    // `repoRoot` to a nested sub-repo inside an aggregate workspace.
     const projectId = this.projectOfTicket(ticket)
     let cwd = this.config.cwd ?? process.cwd()
     let scratchBase = cwd
@@ -1246,7 +1116,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     const readOnly = step?.readOnly === true
     const repoRoot = worktreeSpec.repoRoot ?? (projectId === undefined ? cwd : scratchBase)
     const isGitRepo = existsSync(join(cwd, '.git')) || (worktreeSpec.repoRoot !== undefined && existsSync(join(worktreeSpec.repoRoot, '.git')))
-    // The align card holds scope, behaviours and slices; the prompt only points at it.
     const alignCardPath = taskScratchDir !== undefined && existsSync(join(taskScratchDir, 'align-card.md'))
       ? join(taskScratchDir, 'align-card.md')
       : undefined
@@ -1308,13 +1177,10 @@ export class DshManagerExecutor extends TypertRemoteService {
         this.cleanupDispatchLiveState(record.id, true)
         return
       }
-      // A crashed prompt render leaves the dispatch running with its history;
-      // the watchdog and the boot sweep account for it.
       this.ctx.logger?.error(error)
     }
   }
 
-  /** Keep mirroring session events and heartbeats across all turns of a live dispatch. */
   private ensureSessionEventListener(record: DispatchRecord, executorSessionId: SessionId): void {
     if (this.sessionEventUnsubs.has(record.id)) return
     const store = this.ctx.dshManagerBoard.dispatchStore()
@@ -1330,7 +1196,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     this.sessionEventUnsubs.set(record.id, offSessionEvent)
   }
 
-  /** Release any live handle owned by `dsh-manager` for `sessionId` and await its close. */
   private async releaseSessionHandle(sessionId: string): Promise<void> {
     const entry = this.liveHandlesBySession.get(sessionId)
     if (entry !== undefined) {
@@ -1355,7 +1220,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Dispose live session mirroring and per-dispatch turn tracking once a dispatch settles or is replaced. */
   private cleanupDispatchLiveState(dispatchId: string, clearAgent = false): void {
     const unsub = this.sessionEventUnsubs.get(dispatchId)
     if (unsub !== undefined) {
@@ -1370,14 +1234,12 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Notify the Steward that a dispatch has reached a terminal state. */
   private async notifyStewardDispatchSettled(ticketId: string, dispatchId: string): Promise<void> {
     const steward = this.ctx.get('dshManagerSteward') as
       { onDispatchSettled?: (ticketId: string, dispatchId: string) => Promise<void> } | undefined
     await steward?.onDispatchSettled?.(ticketId, dispatchId)
   }
 
-  /** Record a terminal failure report, settle stall attentions, clean live state, and wake Steward. */
   private async failDispatchAndSettle(
     store: DispatchStorePort,
     record: DispatchRecord,
@@ -1397,7 +1259,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     await this.notifyStewardDispatchSettled(record.ticketId, record.id)
   }
 
-  /** Run one live executor turn under the abort controller and turn timeout budget. */
   private async runTrackedTurn(
     record: DispatchRecord,
     agent: Agent,
@@ -1425,12 +1286,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * Wait for the current turn to go idle and handle post-turn settlement:
-   * - Clean up live listeners when the dispatch already ended.
-   * - Fail-closed when the session recorded an error/abort/interrupted turn end.
-   * - Nudge once when a turn completed with zero reports and no pending attention.
-   */
   private async awaitAndSettleBuiltinTurn(
     record: DispatchRecord,
     agent: Agent,
@@ -1476,11 +1331,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * Mirror one builtin Session event into the ticket ledger. Ids derive from
-   * `(session, seq)`, so a cold resume that replays nothing and a live turn
-   * that emits once both land one row per event.
-   */
   private captureSessionEvent(record: DispatchRecord, event: SessionEvent): void {
     try {
       const at = event.time
@@ -1577,12 +1427,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * Headless external CLI execution (`claude-code`, `codex`, `agy`, `cursor`, `pi`):
-   * delegates execution to `ctx.get('externalAgents').runHeadlessTurn`, streams
-   * normalized progress into dispatch reports, persists sticky external session
-   * ids for rework resume, and settles as `ready` or `failed`.
-   */
   private async runExternalCliExecutor(
     store: DispatchStorePort,
     record: DispatchRecord,
@@ -1734,7 +1578,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('skills') as HostSkillsPort | undefined
   }
 
-  /** Resolve the Flow IR definition and current step/job-node behind the ticket, if any. */
   private stepMetaOf(ticket: TicketRecord): {
     readonly flow?: FlowDef
     readonly pipelineName?: string
@@ -1759,20 +1602,11 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * Resolve the ticket id whose git worktree this dispatch operates in.
-   * All stages of one pipeline walk share their root ticket's worktree.
-   */
   private worktreeTicketIdOf(ticket: TicketRecord): string {
     if (ticket.flow === undefined) return ticket.id
     return flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)?.root.id ?? ticket.id
   }
 
-  /**
-   * Resolve effective git repository root, base branch, feature branch, and
-   * merge target from Steward's ticket plan (falling back cleanly to legacy
-   * workspace/ticket defaults).
-   */
   private resolveWorktreeSpec(ticket: TicketRecord, fallbackRepoRoot?: string): {
     readonly rootTicketId: string
     readonly mode: 'worktree' | 'in-place' | 'none'
@@ -1793,9 +1627,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       return pid === undefined ? undefined : this.ctx.workspaceRegistry.get(pid as WorkspaceId)?.path
     })()
     const { flow } = this.stepMetaOf(ticket)
-    // The ticket text wins over a plan/workspace root: only the sub-repo that
-    // holds the code can commit it, while the aggregate workspace keeps it as
-    // an untracked directory.
     const detection = detectTicketTargetRepo(
       { title: ticket.title, mandateScope: ticket.mandate?.scope, acceptanceCriteria: ticket.acceptanceCriteria },
       [mappedRoot, fallbackRepoRoot],
@@ -1818,8 +1649,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
     const branch = worktreeBranchFor(rootTicketId, plan?.branch)
     const baseBranch = plan?.baseBranch?.trim() || 'main'
-    // A planned worktree path that sits in a different root (the stale
-    // aggregate-workspace plan) is recomputed under the corrected root.
     const plannedPath = plan?.path !== undefined && plan.path.trim() !== '' ? plan.path.trim() : undefined
     const plannedPathInsideRoot = plannedPath !== undefined && repoRoot !== undefined
       && resolve(plannedPath).startsWith(`${resolve(repoRoot)}/`)
@@ -1839,7 +1668,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Format worktree plan lines so Executor and Delivery stages stay aligned. */
   private worktreePlanPromptLines(spec: ReturnType<DshManagerExecutor['resolveWorktreeSpec']> | undefined): readonly string[] {
     if (spec === undefined) return []
     if (spec.mode === 'none') {
@@ -1855,7 +1683,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return [`Worktree plan: ${parts.join(', ')}.`]
   }
 
-  /** Resolve the shared scratch task directory for a ticket or flow walk. */
   private taskScratchDirOf(ticket: TicketRecord, basePath: string): string {
     const root = ticket.flow === undefined
       ? undefined
@@ -1872,7 +1699,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Compact summaries of completed upstream stages in the same pipeline walk. */
   private upstreamStageLines(ticket: TicketRecord): readonly string[] {
     if (ticket.flow === undefined) return []
     const chain = flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)
@@ -1903,7 +1729,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return lines.length === 0 ? [] : ['Upstream stage outputs:', ...lines]
   }
 
-  /** Recent human answers & confirmations on `ticketId` so resumed/CLI dispatches continue cleanly. */
   private answeredAttentionLines(ticketId: string): readonly string[] {
     const answered = this.attentionStore().listAttentions()
       .filter(att => att.ticketId === ticketId && att.status === 'answered' && att.answer !== undefined && att.answer.trim() !== '')
@@ -1916,12 +1741,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     ]
   }
 
-  /**
-   * Structured hand-off metadata plus the user's recent direction from the
-   * originating discussion. Only human turns are carried: assistant replies are
-   * re-derivable from the mandate and align-card, and quoting them back turned
-   * the prompt into a transcript. Budget: last 3 user turns, <=200 chars each.
-   */
   private handoffContextLines(ticket: TicketRecord): readonly string[] {
     const lines: string[] = []
     if (ticket.acceptanceCriteria !== undefined && ticket.acceptanceCriteria !== '') {
@@ -1943,8 +1762,6 @@ export class DshManagerExecutor extends TypertRemoteService {
             readonly content?: readonly { readonly type?: string; readonly text?: string }[]
             readonly source?: { readonly kind?: string }
           }
-          // Runtime injections (system-reminders, time samples) also arrive as
-          // user/message; carrying them here made the prompt a transcript.
           if (data.source?.kind !== undefined && data.source.kind !== 'user') continue
           const blocks = data.content
           if (!Array.isArray(blocks)) continue
@@ -1965,11 +1782,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return lines
   }
 
-  /**
-   * Fail a dispatch whose rendered prompt exceeds the budget: no session is
-   * started, the dispatch reports failed, and one attention records the
-   * over-budget sections so the ticket data itself gets fixed.
-   */
   private async escalatePromptBudget(
     store: DispatchStorePort,
     record: DispatchRecord,
@@ -1988,11 +1800,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     await this.notifyStewardDispatchSettled(ticket.id, record.id)
   }
 
-  /**
-   * Refuse a dispatch whose ticket names a sub-repo that cannot be resolved:
-   * creating the worktree in the aggregate workspace only yields an
-   * uncommittable untracked directory, discovered after the work is done.
-   */
   private async escalateTargetRepo(
     store: DispatchStorePort,
     record: DispatchRecord,
@@ -2016,7 +1823,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return svc?.status?.().revision ?? 1
   }
 
-  /** Build prompt context from Flow step + Skills + locked contracts for executor/external-cli dispatches. */
   private renderDispatchTurnPrompt(
     turnId: 'executor' | 'external-cli',
     ticket: TicketRecord,
@@ -2080,7 +1886,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** Render the built-in executor prompt and capture its persisted prompt snapshot. */
   private renderExecutorPrompt(
     ticket: TicketRecord,
     projectId: string | undefined,
@@ -2130,7 +1935,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { text: rendered.text, record: rendered.record }
   }
 
-  /** Render the external CLI prompt (including leading `/command` extraction) and its snapshot. */
   private renderExternalCliPrompt(
     ticket: TicketRecord,
     projectId: string | undefined,
@@ -2242,14 +2046,12 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /** The project one ticket is mapped to, through its record or its external mapping. */
   private projectOfTicket(ticket: TicketRecord): string | undefined {
     if (ticket.projectId !== undefined) return ticket.projectId
     if (ticket.sourceConnectionId === undefined || ticket.externalKey === undefined) return undefined
     return this.ctx.dshManagerMappings.projectOf(ticket.sourceConnectionId, ticket.externalKey)
   }
 
-  /** Whether the current dispatch should receive dynamic repository landing discovery context. */
   private isLandingStep(
     ticket: TicketRecord,
     step: FlowStepDef | undefined,
@@ -2261,7 +2063,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return /(?:pr|mr|ship|land|release|ship-pr|交付|合并|发布)/i.test(stepText)
   }
 
-  /** Create or resume one Executor Session under the dedicated preset, forking if another writer owns `sessionId`. */
   private async createExecutorAgent(
     record: DispatchRecord,
     ticket: TicketRecord,
@@ -2326,11 +2127,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       ? workspace.path
       : cwd
     const priorDispatchId = record.resumeOf
-    // Refuses before anything is created when the dispatch session would burn
-    // past the attempt/rate budget; the caller records the dispatch as failed.
     this.governor.admit('dispatch.exec', record.id)
-    // Ensure any handle `dsh-manager` previously owned for `sessionId` is fully
-    // released before attempting `resume` (or `create`), even across intermediate failures.
     await this.releaseSessionHandle(sessionId)
 
     let effectiveSessionId = sessionId
@@ -2446,7 +2243,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { agent: handle.agent, sessionId: effectiveSessionId, hasHistory }
   }
 
-  /** Read a session's event log read-only from memory or `sessionQuery` for fork recovery. */
   private async readSessionEventsReadOnly(
     sessionId: SessionId,
     sessionQuery?: {
@@ -2474,14 +2270,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
   }
 
-  /**
-   * The interception seam (ADR-0002): external-write tool calls park inside
-   * the harness `tools/pre-execute` waterfall until the board's Approval is
-   * answered — approved lets the body run, a rejection denies with the user's
-   * opinion as the model-facing reason. Prompt text cannot bypass this; the
-   * decision lives at the tool-call layer. Read, analyze, edit, test, and
-   * draft tools are not categories and flow untouched.
-   */
   private installApprovalGate(agentCtx: Context, record: DispatchRecord): void {
     agentCtx.on('tools/pre-execute', async (exec, next) => {
       const category = categorizeTool(exec.name)
@@ -2490,7 +2278,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Raise one approval attention, publish its notification, and hold the call until the board answers. */
   private async raiseApproval(
     record: DispatchRecord,
     toolName: string,
@@ -2530,7 +2317,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return decision
   }
 
-  /** The approved MR-comment write, replayed through the Channel. */
   private commentTool(record: DispatchRecord) {
     const self = this
     return defineTool({
@@ -2554,7 +2340,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** The approved Jira status transition, replayed through the Channel. */
   private jiraStatusTool(record: DispatchRecord) {
     const self = this
     return defineTool({
@@ -2577,7 +2362,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Non-destructive rebase/conflict probe against a base branch. */
   private checkBranchRebaseTool(cwd: string) {
     const self = this
     return defineTool({
@@ -2620,7 +2404,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Approved local git landing tool serialized per project. */
   private localMergeBranchTool(
     ticket: TicketRecord,
     cwd: string,
@@ -2683,7 +2466,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Approved remote branch push tool serialized per project (never raw `--force`). */
   private pushBranchTool(cwd: string, projectId: string | undefined) {
     const self = this
     return defineTool({
@@ -2723,7 +2505,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Approved PR / MR creation tool (`gh pr create` / `glab mr create`). */
   private createMrOrPrTool(cwd: string) {
     const self = this
     return defineTool({
@@ -2769,7 +2550,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** Register or update an executor-created worktree path/branch on the root ticket and grant sandbox write access. */
   private registerWorktreeTool(sessionId: SessionId, ticket: TicketRecord) {
     const self = this
     const rootTicketId = this.worktreeTicketIdOf(ticket)
@@ -2816,7 +2596,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** The one tool the executor Session mounts: reports into the dispatch core. */
   private reportTool(record: DispatchRecord) {
     const self = this
     return defineTool({
@@ -2846,11 +2625,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /**
-   * The structured ask tool: the only way into the user's attention — the
-   * system never infers "waiting on a human" from free text (story 77).
-   * Asking publishes an attention notification to every outlet.
-   */
   private askTool(record: DispatchRecord) {
     const self = this
     return defineTool({
@@ -2886,7 +2660,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /** The deliverable refs one executor Session log holds. */
   private presentedOf(sessionId: string, session: Session): readonly DeliverableRef[] {
     const refs: DeliverableRef[] = []
     for (const event of session.snapshotEvents()) {
@@ -2905,14 +2678,11 @@ export class DshManagerExecutor extends TypertRemoteService {
     return refs
   }
 
-  /** The workspace-change refs one executor Session log holds, live edits only. */
   private changesOf(sessionId: string, session: Session): readonly ChangesRef[] {
     const refs: ChangesRef[] = []
     for (const event of session.snapshotEvents()) {
       if (event.type !== 'workspace/changes') continue
       const data = event.data as { readonly turn: number }
-      // The diff summary lives in the host's live view; turns without actual
-      // edits (total 0) are not deliverables.
       const summary = this.ctx.workspaceChanges.summary(sessionId as SessionId, event.seq)
       if (summary === undefined || summary.total === 0) continue
       refs.push({ sessionId, seq: event.seq, turn: data.turn, files: summary.total })
@@ -2920,7 +2690,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return refs
   }
 
-  /** Extract readable assistant replies and tool calls from a built-in DSH Executor Session log. */
   private sessionMessagesOf(session: Session): readonly DispatchMessageView[] {
     const items: DispatchMessageView[] = []
     for (const event of session.snapshotEvents()) {
@@ -2948,7 +2717,6 @@ export class DshManagerExecutor extends TypertRemoteService {
             const candidate = parsed.file_path ?? parsed.path ?? parsed.command ?? parsed.pattern ?? parsed.question
             if (typeof candidate === 'string') target = candidate.trim().slice(0, 80)
           } catch {
-            // Partial or unparsed arguments degrade to tool name alone.
           }
         }
         const lower = name.toLowerCase()
@@ -2970,7 +2738,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return items
   }
 
-  /** Merge Session messages/tool calls and dispatch reports into one readable timeline. */
   private messagesOf(record: DispatchRecord, session?: Session): readonly DispatchMessageView[] {
     const items: DispatchMessageView[] = session === undefined ? [] : [...this.sessionMessagesOf(session)]
     for (const report of record.reports) {
@@ -2980,8 +2747,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         : (cat === 'tool' || cat === 'command' || cat === 'file')
           ? 'tool'
           : 'report'
-      // Collapse superseded streaming prefix snapshots so a partial delta never
-      // lingers right above the full reply it grew into.
       if (role === 'assistant' || report.kind === 'ready' || report.kind === 'failed') {
         const lastAssistantIdx = items.findLastIndex(item => item.role === 'assistant')
         if (lastAssistantIdx !== -1) {

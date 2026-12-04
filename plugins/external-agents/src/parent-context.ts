@@ -1,12 +1,3 @@
-/**
- * Parent-session handoff for external subagents.
- *
- * An external CLI child starts a fresh process: it cannot see the parent
- * conversation, and the prompt alone starves it of the decisions and negative
- * results that produced the task. Mirror the owner-session contract: write a
- * bounded excerpt plus a complete, owner-readable snapshot next to the worktree
- * and point the child at the file.
- */
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 

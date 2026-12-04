@@ -1,7 +1,3 @@
-/**
- * Claude Code CLI (`claude -p --output-format stream-json --input-format stream-json`)
- * bidirectional adapter hardened against Multica-documented failure modes.
- */
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -71,7 +67,6 @@ export interface ClaudeModelUsageEntry {
 }
 
 export interface ClaudeCodeAdapterOptions {
-  /** How long to wait after an error `result` before terminating a lingering process (e.g. background tasks). */
   readonly errorResultGraceMs?: number
 }
 
@@ -79,6 +74,7 @@ export interface ClaudeParseState {
   externalSessionId?: string
   sawStreamDeltas: boolean
   lastText: string
+  lastTextBoundary?: number
   resultText?: string
   errorText?: string
   sawResult?: boolean
@@ -93,6 +89,10 @@ export interface ClaudeParseState {
     cacheWriteTokens: number
   }
   seenUsageMessageIds?: Set<string>
+}
+
+export function deliverableText(state: ClaudeParseState): string {
+  return state.lastText.slice(state.lastTextBoundary ?? 0)
 }
 
 function parseAnthropicUsage(
@@ -285,7 +285,6 @@ export function captureClaudeUsageBaseline(
           if (map !== undefined) return map
         }
       } catch {
-        // Ignore partial first chunk line or malformed entry.
       }
     }
   } catch {
@@ -342,7 +341,6 @@ export function buildClaudeControlResponse(
   })
 }
 
-/** Parse one Claude Code `--output-format stream-json` record. */
 export function parseClaudeLine(rawLine: string, state: ClaudeParseState): readonly ExternalTurnEvent[] {
   let parsed: unknown
   try {
@@ -480,12 +478,13 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
       return events
     }
     if (Array.isArray(content)) {
-      let hasToolOrUnknownBlock = false
+      let sawToolUse = false
+      let sawUnknownBlock = false
       for (const item of content) {
         if (typeof item !== 'object' || item === null) continue
         const block = item as Record<string, unknown>
         if (block.type === 'tool_use' && typeof block.name === 'string') {
-          hasToolOrUnknownBlock = true
+          sawToolUse = true
           const callId = typeof block.id === 'string' && block.id !== '' ? block.id : `claude-tool-${Date.now()}`
           events.push({
             type: 'tool_start',
@@ -499,12 +498,11 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
           state.lastText += block.text
           events.push({ type: 'text', text: block.text })
         } else if (block.type !== 'text' && block.type !== 'thinking') {
-          hasToolOrUnknownBlock = true
+          sawUnknownBlock = true
         }
       }
-      if (hasToolOrUnknownBlock) {
-        // Clear pre-tool transitional narration so it cannot leak as finalText if the turn ends without final text.
-        state.lastText = ''
+      if (sawToolUse || sawUnknownBlock) {
+        state.lastTextBoundary = state.lastText.length
       }
     }
     const usageEvt = parseAnthropicUsage(msg.usage)
@@ -605,7 +603,6 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
   return events
 }
 
-/** Parse Claude Code `control_response` (`subtype: "initialize"`) into commands + live models. */
 export function parseClaudeInitResponse(payload: unknown): {
   readonly commands: readonly AgentCommandOption[]
   readonly models: readonly AgentModelOption[]
@@ -657,7 +654,6 @@ export function parseClaudeInitResponse(payload: unknown): {
   }
 }
 
-/** Build one NDJSON `user` message carrying text + base64 image blocks for `--input-format stream-json`. */
 export function buildClaudeStreamUserMessage(prompt: string, images: readonly ExternalImageInput[]): string {
   const content: Array<Record<string, unknown>> = []
   if (prompt.trim() !== '') {
@@ -690,7 +686,6 @@ const CLAUDE_READONLY_BRIDGED_TOOLS = [
   'schedule_view',
 ] as const
 
-/** Compute `--allowedTools` entries for bridged DSH MCP servers under the active permission mode. */
 export function resolveClaudeAllowedMcpTools(
   permissionMode: string,
   permissionPolicy: ExternalTurnRequest['permissionPolicy'],
@@ -705,7 +700,6 @@ export function resolveClaudeAllowedMcpTools(
   )
 }
 
-/** Build the `claude -p` argv for one turn using bidirectional `stream-json` I/O. */
 export function buildClaudeRunArgs(
   request: Pick<ExternalTurnRequest, 'model' | 'reasoningEffort' | 'externalSessionId'>,
   permissionMode: string,
@@ -798,6 +792,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       defaultPermissionMode: this.defaultPermissionMode,
       permissionModes: this.permissionModes,
       commands: initCatalog.commands,
+      ...(initCatalog.error === undefined ? {} : { probeError: initCatalog.error }),
       ...(authStatus === undefined ? {} : { authStatus }),
     }
   }
@@ -850,7 +845,11 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     executablePath: string,
     cwd: string = homedir(),
     signal?: AbortSignal,
-  ): Promise<{ readonly commands: readonly AgentCommandOption[]; readonly models: readonly AgentModelOption[] }> {
+  ): Promise<{
+    readonly commands: readonly AgentCommandOption[]
+    readonly models: readonly AgentModelOption[]
+    readonly error?: string
+  }> {
     const controller = new AbortController()
     const onAbort = (): void => { controller.abort(signal?.reason) }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -883,6 +882,8 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         commands: [],
         models: [],
       }
+      let terminateRequested = false
+      let readError: string | undefined
       try {
         await readNdjsonLines(handle, async (line) => {
           let parsed: unknown
@@ -894,17 +895,24 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           const extracted = parseClaudeInitResponse(parsed)
           if (extracted.commands.length > 0 || extracted.models.length > 0) {
             catalog = extracted
+            terminateRequested = true
             try { handle.stdin?.end() } catch { /* ignore */ }
             try { handle.terminate() } catch { /* ignore */ }
           }
         })
-      } catch {
-        // Probe termination aborts stdout read cleanly.
+      } catch (error) {
+        if (!terminateRequested) {
+          readError = error instanceof Error ? error.message : String(error)
+        }
       }
       await handle.done.catch(() => {})
-      return catalog
-    } catch {
-      return { commands: [], models: [] }
+      return readError === undefined ? catalog : { ...catalog, error: readError }
+    } catch (error) {
+      return {
+        commands: [],
+        models: [],
+        error: error instanceof Error ? error.message : String(error),
+      }
     } finally {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', onAbort)
@@ -1068,7 +1076,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
 
       return {
         ...(state.externalSessionId === undefined ? {} : { externalSessionId: state.externalSessionId }),
-        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : state.lastText,
+        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : deliverableText(state),
       }
     } finally {
       if (errorLingerTimer !== undefined) {

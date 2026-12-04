@@ -1,12 +1,3 @@
-/**
- * Install, update, and remove library sources.
- *
- * Every child process is started with an argument array — never a shell — and
- * git identifiers are restricted to transports that cannot execute commands.
- *
- * @module dsh-skills-manager/installer
- */
-
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -17,28 +8,20 @@ import { discoverSkillDirs, readGitRemote } from './library.js'
 import { canonicalPath, isInsideOrEqual, sanitizeDirectoryName } from './paths.js'
 import { execFileAsync } from './process.js'
 
-/** Inputs an install or update run needs. */
 export interface InstallerOptions {
-  /** Absolute library root. */
   readonly libraryDir: string
-  /** Whether a `file://` git identifier is accepted. */
   readonly allowFileProtocol: boolean
 }
 
 /** Git transports that cannot execute arbitrary commands. */
 const ALLOWED_GIT_IDENTIFIER = /^(?:https:\/\/\S+|ssh:\/\/\S+|file:\/\/\S+|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\S+)$/u
 
-/** Git transports accepted regardless of `allowFileProtocol`. */
 const NETWORK_GIT_IDENTIFIER = /^(?:https:\/\/\S+|ssh:\/\/\S+|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\S+)$/u
 
-/** Bytes of command output kept per job. */
 const MAX_LOG_CHARS = 256 * 1024
 
-/** Normalized git target details. */
 export interface GitSourceTarget {
-  /** The validated git transport or URL to clone from. */
   readonly url: string
-  /** Optional branch, tag, or commit ref. */
   readonly ref?: string
 }
 
@@ -70,7 +53,6 @@ export function normalizeGitSource(input: string): GitSourceTarget {
     return { url: '' }
   }
 
-  // 1. GitHub web URL with tree: https://github.com/owner/repo/tree/branch/...
   const treeMatch = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/tree\/([^/]+)(?:\/.*)?$/iu.exec(cleaned)
   if (treeMatch) {
     const [, owner, repo, ref] = treeMatch
@@ -80,7 +62,6 @@ export function normalizeGitSource(input: string): GitSourceTarget {
     }
   }
 
-  // 2. GitHub web URL without tree: https://github.com/owner/repo or https://github.com/owner/repo.git or https://github.com/owner/repo@ref
   const webMatch = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:@([A-Za-z0-9._/-]+))?$/iu.exec(cleaned)
   if (webMatch) {
     const [, owner, repo, ref] = webMatch
@@ -90,8 +71,6 @@ export function normalizeGitSource(input: string): GitSourceTarget {
     }
   }
 
-  // 3. GitHub shorthand: owner/repo or owner/repo@ref
-  // Exclude scp syntax (user@host:path), URLs (proto://...), or local paths (/..., ~..., ....)
   if (!cleaned.includes(':') && !cleaned.startsWith('/') && !cleaned.startsWith('~') && !cleaned.startsWith('.')) {
     const shorthandMatch = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:@([A-Za-z0-9._/-]+))?$/u.exec(cleaned)
     if (shorthandMatch) {
@@ -103,7 +82,6 @@ export function normalizeGitSource(input: string): GitSourceTarget {
     }
   }
 
-  // 4. Raw git URL or transport
   return { url: cleaned }
 }
 
@@ -148,6 +126,19 @@ export function resolveGitSource(identifier: string, allowFile: boolean): GitSou
  */
 export function assertGitIdentifier(identifier: string, allowFile: boolean): string {
   return resolveGitSource(identifier, allowFile).url
+}
+
+/**
+ * Read a clone's origin and validate its transport.
+ * The remote is external mutable state, so every network operation revalidates it.
+ * @param sourceDir - absolute git clone directory.
+ * @param allowFile - whether a `file://` remote is allowed.
+ * @returns the resolved remote, or undefined when the clone has no origin.
+ * @throws {SkillManagerError} with `SKILL_SOURCE_INVALID` when the transport is not allowed.
+ */
+export function readAllowedGitRemote(sourceDir: string, allowFile: boolean): string | undefined {
+  const remote = readGitRemote(sourceDir)
+  return remote === undefined ? undefined : assertGitIdentifier(remote, allowFile)
 }
 
 /**
@@ -257,7 +248,6 @@ export async function installLocalSource(
     cpSync(sourceDir, target, {
       recursive: true,
       dereference: false,
-      // A copied source is local-type; never bring a nested repository along.
       filter: (path: string) => basename(path) !== '.git',
     })
     assertSourceContents(target)
@@ -290,10 +280,7 @@ export async function updateGitSource(
       'Local skill sources cannot be updated automatically; reinstall the source with overwrite enabled',
     )
   }
-  // The remote lives in a file inside the library and could have been rewritten
-  // to an executable transport; revalidate before any fetch.
-  const remote = readGitRemote(sourceDir)
-  if (remote !== undefined) assertGitIdentifier(remote, options.allowFileProtocol)
+  readAllowedGitRemote(sourceDir, options.allowFileProtocol)
   await ensureGitAvailable()
   try {
     const { stdout, stderr } = await execFileAsync('git', ['-C', sourceDir, 'pull', '--ff-only'], { timeout: 120_000 })
@@ -311,10 +298,6 @@ export async function updateGitSource(
   }
 }
 
-/**
- * Delete one source directory.
- * @param sourceDir - absolute source directory inside the library.
- */
 export function removeSourceDirectory(sourceDir: string): void {
   rmSync(sourceDir, { recursive: true, force: true })
 }

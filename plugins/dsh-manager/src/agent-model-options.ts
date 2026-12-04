@@ -1,13 +1,8 @@
-/**
- * Resolve `AgentOptions` model fields for Manager's built-in Steward and
- * Executor agents: starts from the host's `agentDefaultModel` (when mounted),
- * then applies explicit bundle config and per-member overrides in order.
- */
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { getOptionalService } from './optional-service.ts'
 
-/** Sparse model selection layer (`provider`, `model`, optional `reasoningEffort`). */
 export interface ModelOptionLayer {
   readonly provider?: string
   readonly model?: string
@@ -22,23 +17,18 @@ interface DefaultModelLike {
   }
 }
 
-/** Read the host's configured default model without adding a hard inject edge. */
 function hostDefaultSelection(ctx: Context): ModelOptionLayer {
-  try {
-    const service = (ctx as unknown as { get(key: string): unknown }).get('agentDefaultModel') as DefaultModelLike | undefined
-    const selection = service?.currentSelection?.()
-    if (selection !== undefined && typeof selection.provider === 'string' && selection.provider !== ''
-      && typeof selection.model === 'string' && selection.model !== '') {
-      return {
-        provider: selection.provider,
-        model: selection.model,
-        ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== ''
-          ? { reasoningEffort: selection.reasoningEffort }
-          : {}),
-      }
+  const service = getOptionalService<DefaultModelLike>(ctx, 'agentDefaultModel')
+  const selection = service?.currentSelection?.()
+  if (selection !== undefined && typeof selection.provider === 'string' && selection.provider !== ''
+    && typeof selection.model === 'string' && selection.model !== '') {
+    return {
+      provider: selection.provider,
+      model: selection.model,
+      ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== ''
+        ? { reasoningEffort: selection.reasoningEffort }
+        : {}),
     }
-  } catch {
-    // Minimal test profiles without `agentDefaultModel` rely on bundle config.
   }
   return {}
 }

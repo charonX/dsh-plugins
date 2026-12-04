@@ -1,4 +1,3 @@
-/** The connections config section: the card list plus the add/edit modal. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -10,23 +9,18 @@ import type { ConnectionsInjected } from './connections-source.ts'
 import { DshSelect } from './DshSelect.tsx'
 import css from './ConnectionsPage.module.css'
 
-
-/** Connections page props derived from the framework and the injected source. */
 export type ConnectionsPageProps = PropsRuntime<'main'> & InjectFace<ConnectionsInjected> & PropsLocale<'dshManager'> & {
   /** `embedded` drops the page padding so the settings page can stack sections. */
   readonly variant?: 'page' | 'embedded'
 }
 
-/** The connector choices the add form offers. */
 const CONNECTOR_OPTIONS = ['jira', 'gitlab'] as const satisfies readonly ConnectorKind[]
 
 /** The auth methods the form offers; identity applies to Basic only. */
 const AUTH_METHOD_OPTIONS = ['pat', 'basic'] as const satisfies readonly AuthMethod[]
 
-/** The deployment choices, paired with their localized titles. */
 const DEPLOYMENT_OPTIONS = ['server-dc', 'cloud'] as const
 
-/** Reason keys for a failed connectivity verdict. */
 const REASON_KEYS = {
   'dependency-missing': 'connections.test.dependency-missing',
   'unreachable': 'connections.test.unreachable',
@@ -62,7 +56,6 @@ const EMPTY_FORM: FormState = {
   secret: '',
 }
 
-/** Render the connection cards; add and edit run in a modal. */
 export function ConnectionsPage(props: ConnectionsPageProps) {
   const { useConnections, onAdd, onUpdate, onTest, onDeleteInfo, onConnectionRemove, onConnectionsRetry, t, variant = 'page' } = props
   const snapshot = useConnections(snapshot => snapshot)
@@ -310,7 +303,6 @@ export function ConnectionsPage(props: ConnectionsPageProps) {
   )
 }
 
-/** The per-card test verdict line: the last test of this connection, if any. */
 function TestLine({ connection, snapshot, t }: {
   connection: ConnectionView
   snapshot: { readonly lastTest?: { readonly id: string; readonly result: ConnectivityResult } }
@@ -330,7 +322,6 @@ function TestLine({ connection, snapshot, t }: {
   )
 }
 
-/** The `glab` install guidance: one copyable command, no shell required. */
 function InstallHint({ command, t }: { command: string; t: TranslateNS<'dshManager'> }) {
   const [copied, setCopied] = useState(false)
   const copy = (): void => {
@@ -350,7 +341,6 @@ function InstallHint({ command, t }: { command: string; t: TranslateNS<'dshManag
   )
 }
 
-/** Whether an absolute URL parses. */
 function isValidBaseUrl(value: string): boolean {
   try {
     const parsed = new URL(value.trim())

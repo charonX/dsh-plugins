@@ -1,4 +1,3 @@
-/** The eval records browse page occupying a main panel. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -10,14 +9,11 @@ import { DshSelect } from './DshSelect.tsx'
 import { hasExternalUrl } from './url.ts'
 import css from './EvalRecordsPage.module.css'
 
-
-/** Eval records page props derived from the framework and the injected source. */
 export type EvalRecordsPageProps = PropsRuntime<'main'> & InjectFace<EvalsInjected> & PropsLocale<'dshManager'> & {
   /** `embedded` drops the page padding so the eval page can stack sections. */
   readonly variant?: 'page' | 'embedded'
 }
 
-/** Render the eval records with decision-type and source filters. */
 export function EvalRecordsPage(props: EvalRecordsPageProps) {
   const { useEvals, onEvalFilter, onEvalsRetry, t, variant = 'page' } = props
   const snapshot = useEvals(snapshot => snapshot)
@@ -81,7 +77,6 @@ export function EvalRecordsPage(props: EvalRecordsPageProps) {
   )
 }
 
-/** One eval row: decision badge, rationale, batch, thread, and policy facts. */
 function EvalRow({ record, connectionName, t }: {
   record: EvalRecordView
   connectionName: string | undefined
@@ -127,7 +122,6 @@ function EvalRow({ record, connectionName, t }: {
   )
 }
 
-/** Epoch millis as an ISO time. */
 function formatTime(millis: number): string {
   return new Date(millis).toISOString()
 }

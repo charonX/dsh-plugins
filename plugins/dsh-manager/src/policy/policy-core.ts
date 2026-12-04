@@ -1,18 +1,9 @@
-/**
- * The policy domain core: the Policy is versioned as a whole — the approval
- * categories and the decision records (long-term preferences and explicit
- * rejections) travel together. Versions are immutable: a change mints the
- * next version, and the Steward only proposes — the user's confirmation (or
- * their own page edit) mints it (spec stories 45–48).
- */
 import { z } from 'zod'
 import { ACTION_CATEGORIES, type ActionCategory } from '../approval/approval-policy.ts'
 
-/** The decision-record kinds: how the user wants similar work handled. */
 export const POLICY_ENTRY_KINDS = ['preference', 'rejection'] as const
 export type PolicyEntryKind = (typeof POLICY_ENTRY_KINDS)[number]
 
-/** One decision record: a standing preference or an explicit rejection. */
 export const policyEntry = z.object({
   id: z.string(),
   kind: z.enum(POLICY_ENTRY_KINDS),
@@ -26,7 +17,6 @@ export type PolicyEntry = z.infer<typeof policyEntry>
 /** One Policy version: the whole of the rules, immutable once minted. */
 export const policyRecord = z.object({
   version: z.string(),
-  /** The action categories that need approval under this version. */
   approvalCategories: z.array(z.enum(ACTION_CATEGORIES)),
   /** The decision records this version carries, in confirmation order. */
   decisions: z.array(policyEntry),
@@ -39,14 +29,12 @@ export type PolicyRecord = z.infer<typeof policyRecord>
 export const POLICY_PROPOSAL_CHANGES = ['add-preference', 'add-rejection', 'relax-approval'] as const
 export type PolicyProposalChange = (typeof POLICY_PROPOSAL_CHANGES)[number]
 
-/** One proposal the Steward submitted through its propose_policy tool. */
 export interface PolicyProposal {
   readonly change: PolicyProposalChange
   /** The entry's statement, or the approval category to relax. */
   readonly statement: string
 }
 
-/** The Policy every boot starts from: version 1, every category, no records. */
 export function defaultPolicy(now: number): PolicyRecord {
   return policyRecord.parse({
     version: '1',
@@ -56,7 +44,6 @@ export function defaultPolicy(now: number): PolicyRecord {
   })
 }
 
-/** The next version number: numeric versions increment. */
 export function nextVersionOf(current: string): string {
   const parsed = Number.parseInt(current, 10)
   return Number.isFinite(parsed) ? String(parsed + 1) : `${current}+1`
@@ -91,7 +78,6 @@ export function applyProposal(current: PolicyRecord, proposal: PolicyProposal, n
   })
 }
 
-/** What moved between two versions, for the history diff. */
 export interface PolicyDiff {
   readonly entriesAdded: readonly PolicyEntry[]
   readonly entriesRemoved: readonly PolicyEntry[]

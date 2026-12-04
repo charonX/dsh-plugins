@@ -1,11 +1,3 @@
-/**
- * One-shot Playbook -> Flow manifest compiler with SHA-256 caching.
- *
- * A manifest is only the routing identity of a playbook (id/name/when/body).
- * Step order, failure handling and skill loading are the owner session's job:
- * the compiler never parses them, so the playbook prose cannot drift away from
- * what actually executes.
- */
 import { createHash } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
 import {
@@ -55,7 +47,6 @@ function splitFrontmatter(markdown: string): ParsedFrontmatter {
       return { meta: parsed as Record<string, unknown>, body: match[2] ?? '' }
     }
   } catch {
-    // Malformed frontmatter falls back to the plain Markdown body.
   }
   return { meta: {}, body: match[2] ?? '' }
 }

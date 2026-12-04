@@ -77,7 +77,7 @@ describe('closePolicy revision', () => {
 
     expect(applyTicketRevision(auto.record, { closePolicy: 'auto' }, 6_000).ok).toBe(false)
 
-    const cleared = applyTicketRevision(auto.record, { closePolicy: '' }, 7_000)
+    const cleared = applyTicketRevision(auto.record, { closePolicy: null }, 7_000)
     expect(cleared.ok).toBe(true)
     if (!cleared.ok) return
     expect(cleared.record.closePolicy).toBeUndefined()

@@ -1,9 +1,3 @@
-/**
- * Platform-independent Wi-Fi driver contract.
- *
- * @module @charonx/dsh-system-dashboard/wifi/types
- */
-
 import type { WifiPowerState } from '../shared/types.ts'
 
 export interface WifiProbeResult {

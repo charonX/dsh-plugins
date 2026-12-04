@@ -1,25 +1,15 @@
-/** Project-mapping config-page state: the mapping list, project options, and errors. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MappingSetInput, MappingView, ProjectRef } from '../mappings/wire-types.ts'
 import type { ConnectionView } from '../connections/wire-types.ts'
 
-/** Whole-page snapshot the mappings source publishes. */
 export interface MappingsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
-  /** Present once a read has succeeded; a failed read keeps the last one. */
   readonly mappings?: readonly MappingView[]
-  /** The harness projects the picker offers. */
   readonly projects?: readonly ProjectRef[]
-  /** The connections the mapping can attach to. */
   readonly connections?: readonly ConnectionView[]
-  /** The failure of the last write, rendered as an explicit error. */
-  readonly lastError?: string
-  /** Set while a write is in flight. */
   readonly busy?: boolean
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface MappingsRemote {
   projectList: () => Promise<{ ok: boolean; value?: { readonly projects: readonly ProjectRef[] }; error?: unknown }>
   mappingList: () => Promise<{ ok: boolean; value?: { readonly mappings: readonly MappingView[] }; error?: unknown }>
@@ -28,18 +18,22 @@ export interface MappingsRemote {
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
 }
 
-/** Props injected through the mappings slots. */
+export type MappingSetResult =
+  | { readonly ok: true; readonly mapping: MappingView }
+  | { readonly ok: false; readonly error: string }
+
+export type MappingRemoveResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string }
+
 export interface MappingsInjected {
   readonly hooks: { readonly mappings: HostObservable<MappingsSnapshot> }
-  /** Create or overwrite one mapping; rejects into lastError on failure. */
-  readonly onSet: (input: MappingSetInput) => Promise<MappingView | undefined>
-  /** Remove one mapping. */
-  readonly onMappingRemove: (id: string) => Promise<void>
-  /** Re-read everything after a failure. */
+  /** Create or overwrite one mapping; a failure is returned to the caller. */
+  readonly onSet: (input: MappingSetInput) => Promise<MappingSetResult>
+  readonly onMappingRemove: (id: string) => Promise<MappingRemoveResult>
   readonly onMappingsRetry: () => void
 }
 
-/** Extract a RemoteError message-ish code for rendering; transport errors fall back. */
 function errorText(error: unknown): string {
   if (error !== null && typeof error === 'object') {
     const record = error as { code?: unknown; message?: unknown }
@@ -49,12 +43,6 @@ function errorText(error: unknown): string {
   return 'unknown'
 }
 
-/**
- * Create the mappings source: reads fold the project, connection, and
- * mapping lists into one snapshot; writes surface an explicit error text.
- * @param deps - remote reads and the reset event subscription.
- * @returns the injected mappings face.
- */
 export function createMappingsSource(deps: {
   projects: MappingsRemote['projectList']
   mappings: MappingsRemote['mappingList']
@@ -82,7 +70,6 @@ export function createMappingsSource(deps: {
       projects = projectResult.ok ? projectResult.value?.projects : undefined
       connections = connectionResult.ok ? connectionResult.value?.connections : undefined
     } catch {
-      // any thrown transport failure lands in the error state below
     }
     if (mappings === undefined || projects === undefined || connections === undefined) {
       publish({
@@ -116,19 +103,16 @@ export function createMappingsSource(deps: {
       },
     },
     async onSet(input) {
-      const { lastError: _cleared, ...rest } = snapshot
-      publish({ ...rest, busy: true })
+      publish({ ...snapshot, busy: true })
       try {
         const result = await deps.set(input)
-        if (!result.ok) {
-          publish({ ...snapshot, busy: false, lastError: errorText(result.error) })
-          return undefined
+        if (!result.ok || result.value === undefined) {
+          return { ok: false, error: errorText(result.error) }
         }
         await read()
-        return result.value
+        return { ok: true, mapping: result.value }
       } catch (error) {
-        publish({ ...snapshot, busy: false, lastError: errorText(error) })
-        return undefined
+        return { ok: false, error: errorText(error) }
       } finally {
         publish({ ...snapshot, busy: false })
       }
@@ -136,10 +120,12 @@ export function createMappingsSource(deps: {
     async onMappingRemove(id) {
       publish({ ...snapshot, busy: true })
       try {
-        await deps.remove({ id })
+        const result = await deps.remove({ id })
+        if (!result.ok) return { ok: false, error: errorText(result.error) }
         await read()
-      } catch {
-        // The row stays; a re-read error surfaces through the status.
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorText(error) }
       } finally {
         publish({ ...snapshot, busy: false })
       }

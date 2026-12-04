@@ -1,13 +1,3 @@
-/**
- * Settings page: destination language and the model that translates.
- *
- * The selector lists only routes the Harness already serves; providers and
- * credentials stay in the Harness model settings, so this page writes nothing
- * outside the plugin's own preference file.
- *
- * @module dsh-immersive-translate/client/SettingsSection
- */
-
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { ApiFailure, readState, savePrefs } from './api.ts'
@@ -26,11 +16,6 @@ function describe(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
-/**
- * Render the translation settings section.
- * @param props - the section's owner props plus the injected `t`.
- * @returns the section body.
- */
 export function SettingsSection({ t }: PropsRuntime<'settings.section'> & TranslateProps): ReactElement {
   const [activeTab, setActiveTab] = useState<'preferences' | 'prompt' | 'audit' | 'cache'>('preferences')
   const [state, setState] = useState<EngineState | null>(null)
@@ -103,7 +88,6 @@ export function SettingsSection({ t }: PropsRuntime<'settings.section'> & Transl
         <p style={{ margin: 0, color: COLORS.secondary, fontSize: 13 }}>{t('settingsSubtitle')}</p>
       </header>
 
-      {/* Tabs */}
       <div style={{ display: 'flex', gap: 8, borderBottom: `0.5px solid ${COLORS.border}`, paddingBottom: 8 }}>
         <button
           type="button"

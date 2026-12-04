@@ -1,4 +1,3 @@
-/** Read-only Skill catalog view across workspace roots and host `ctx.skills` with one-click Playbook import. */
 import { useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives'

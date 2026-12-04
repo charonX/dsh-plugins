@@ -105,6 +105,14 @@ describe('checkGitSource', () => {
     })
   })
 
+  it('rejects a remote rewritten to a disallowed transport', async () => {
+    const { clone } = await setup()
+    git(clone, ['remote', 'set-url', 'origin', 'ftp://example.com/evil.git'])
+    await expect(checkGitSource(clone, { allowFileProtocol: true })).rejects.toMatchObject({
+      code: 'SKILL_SOURCE_INVALID',
+    })
+  })
+
   it('records a fetch failure instead of throwing', async () => {
     const { clone } = await setup()
     git(clone, ['remote', 'set-url', 'origin', 'https://127.0.0.1:1/does-not-exist.git'])

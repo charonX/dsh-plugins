@@ -1,14 +1,4 @@
 /**
- * Result validation for translation responses.
- *
- * Verifies that candidate translations are genuine, non-empty, and in the
- * requested target language, rejecting source echoes and untranslated fallbacks
- * before caching or DOM presentation.
- *
- * @module dsh-immersive-translate/resultValidation
- */
-
-/**
  * Normalize a text for comparison:
  * - Unicode NFKC normalization
  * - Strip zero-width characters (ZWSP, ZWNJ, ZWJ, BOM)
@@ -28,13 +18,6 @@ export function normalizeComparable(value: string): string {
     .trim()
 }
 
-/**
- * Determine whether a text contains translatable linguistic characters
- * (as opposed to pure numbers, symbols, punctuation, or whitespace).
- *
- * @param text - source text.
- * @returns true if text contains at least one letter.
- */
 export function hasTranslatableText(text: string): boolean {
   return /\p{L}/u.test(text)
 }
@@ -53,7 +36,6 @@ export function isUnchangedTranslationResponse(source: string, translation: stri
   const dst = normalizeComparable(translation).toLowerCase()
   if (src === dst) return true
 
-  // Strip punctuation to check if word sequence is identical
   const stripPunct = (s: string): string => s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   const srcWords = stripPunct(src)
   const dstWords = stripPunct(dst)
@@ -87,9 +69,7 @@ export function isLikelyUntranslatedResponse(
 
   const tag = targetLanguage.toLowerCase()
   if (tag.startsWith('zh')) {
-    // If source contains 2 or more Latin letters (e.g. English word or sentence)
     if (/[a-zA-Z]{2,}/u.test(src)) {
-      // Translation must contain at least one Chinese Han character
       if (!/\p{Script=Han}/u.test(dst)) {
         return true
       }
@@ -99,19 +79,21 @@ export function isLikelyUntranslatedResponse(
   return false
 }
 
-/**
- * Top-level validation gate: confirms whether a translation result is valid,
- * meaningful, and safe to cache and display.
- *
- * @param targetLanguage - destination language tag.
- * @param source - source text.
- * @param translation - candidate translation.
- * @returns true if the translation is valid.
- */
 export function isValidTranslation(
   targetLanguage: string,
   source: string,
   translation: string,
 ): boolean {
   return !isLikelyUntranslatedResponse(source, translation, targetLanguage)
+}
+
+/**
+ * Whether a translation stored by the legacy format is plausible.
+ *
+ * Legacy entries are assumed zh-CN and carry no source text to compare against.
+ * @param text - stored translation.
+ * @returns false for text with a Latin word and no Han character.
+ */
+export function isPlausibleLegacyTranslation(text: string): boolean {
+  return !(/[a-zA-Z]{3,}/u.test(text) && !/\p{Script=Han}/u.test(text))
 }

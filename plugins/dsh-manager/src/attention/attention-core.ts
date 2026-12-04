@@ -1,45 +1,28 @@
-/**
- * The attention domain core: what the executor raises when the work needs a
- * human (spec stories 55/77/78) — a question now; approval and review join
- * in later slices and are reserved in the kind union. Pure state machine
- * over the {@link AttentionStorePort} — persistence is a thin adapter, so
- * tests drive this core in memory (ADR-0003).
- */
 import { z } from 'zod'
 import { ACTION_CATEGORIES, type ActionCategory } from '../approval/approval-policy.ts'
 
-/** What a human is asked for: the executor's question or approval, the Steward's acceptance or suggested close, or its policy proposal. */
 export const ATTENTION_KINDS = ['question', 'approval', 'review', 'suggest-end', 'policy'] as const
 export type AttentionKind = (typeof ATTENTION_KINDS)[number]
 
-/** Lifecycle of one attention: waiting for the human, or answered. */
 export const ATTENTION_STATUSES = ['pending', 'answered'] as const
 export type AttentionStatus = (typeof ATTENTION_STATUSES)[number]
 
 /** The structured external action an approval carries; the Channel replays it verbatim on approval. */
 export const attentionAction = z.object({
   category: z.enum(ACTION_CATEGORIES),
-  /** The executor tool the action came from. */
   tool: z.string(),
-  /** The tool's parsed arguments, replayed verbatim. */
   payload: z.any(),
 })
 
 export type AttentionAction = z.infer<typeof attentionAction> & { readonly category: ActionCategory }
 
-/** One attention on a ticket: the executor's structured ask and the user's answer. */
 export const attentionRecord = z.object({
   id: z.string(),
-  /** The ticket the attention belongs to. */
   ticketId: z.string(),
-  /** The dispatch whose Executor Session raised it. */
   dispatchId: z.string(),
   kind: z.enum(ATTENTION_KINDS).default('question'),
-  /** The structured question, verbatim from the executor. */
   question: z.string(),
-  /** Optional background that helps the user answer. */
   details: z.string().optional(),
-  /** The structured external action, present on approvals. */
   action: attentionAction.optional(),
   /** Job-runtime marker (e.g. `node-verify:n2`); absent on ordinary asks. */
   ref: z.string().optional(),
@@ -66,9 +49,7 @@ export interface AttentionAskInput {
   readonly kind?: AttentionKind
   readonly question: string
   readonly details?: string
-  /** The structured external action, present on approvals. */
   readonly action?: AttentionAction
-  /** Job-runtime marker; absent on ordinary asks. */
   readonly ref?: string
 }
 
@@ -126,12 +107,10 @@ export function classifyConfirmationAnswer(raw: string): 'reroute' | 'reject' | 
   return 'custom'
 }
 
-/** Whether `record` is a Steward auto-rework escalation waiting for human accept/rework decision. */
 export function isEscalationAttention(record: Pick<AttentionRecord, 'kind' | 'question'>): boolean {
   return record.kind === 'question' && record.question.includes('decide whether to accept it or rework it yourself')
 }
 
-/** Resolve matching pending attentions across the board (or scoped to `ticketId`). */
 export async function settleMatchingPendingAttentions(
   store: AttentionStorePort,
   predicate: (record: AttentionRecord) => boolean,
@@ -150,7 +129,6 @@ export async function settleMatchingPendingAttentions(
   return settled
 }
 
-/** Resolve any remaining pending escalation attentions on `ticketId` so duplicates/stale prompts never stack in `待人工`. */
 export function settlePendingEscalationAttentions(
   store: AttentionStorePort,
   ticketId: string,

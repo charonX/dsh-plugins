@@ -1,10 +1,3 @@
-/**
- * Host entry point for `@charonx/dsh-external-agents`:
- * provides the `externalAgents` TypertRemoteService, manages durable per-CLI
- * configuration & subscription quota snapshots, attaches the `agent/pre-step`
- * external turn driver, and shares the same adapters with `ctx.subagents` and
- * `dsh-manager` flow catalogs without registering fake LLM providers or presets.
- */
 import { existsSync } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
@@ -172,7 +165,6 @@ export class ExternalAgentsService extends TypertRemoteService {
     const getSubprocess = (): SubprocessRuntime | undefined => this.ctx.get('subprocess') as SubprocessRuntime | undefined
     this.catalog = new ExternalAgentCatalog(adapters, getSubprocess, this.quotaStore)
 
-    // Probe available external CLIs asynchronously so host startup stays non-blocking.
     void this.catalog.refreshAll().catch(() => {})
 
     if (registerSubagentsFlag) {
@@ -199,12 +191,6 @@ export class ExternalAgentsService extends TypertRemoteService {
               id: presetIdForAgent(id),
               name: adapter.label,
               description: `Direct session execution via ${adapter.label} (${adapter.command})`,
-              // The MCP bridge executes passthrough tools inside the caller
-              // session's Agent scope. Mount `tool-schedule` here so that scope
-              // really owns `schedule_*`: otherwise the bridge had to borrow
-              // another live Agent, and `schedule_create`/`schedule_edit` with
-              // `target: 'this_session'` landed on that Agent's session instead
-              // of the third-party CLI session that made the call.
               plugins: [
                 { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
               ],
@@ -639,10 +625,6 @@ export class ExternalAgentsService extends TypertRemoteService {
     return this.readState(input.sessionId)
   }
 
-  /**
-   * Host-facing catalog query for sibling plugins (e.g. `dsh-manager`),
-   * optionally forcing a fresh CLI probe.
-   */
   async listAgentCatalog(options?: {
     readonly refresh?: boolean
     readonly signal?: AbortSignal

@@ -1,10 +1,3 @@
-/**
- * The Policy facility: the versioned Policy and its decision records over
- * the durable policy domain. The Steward only proposes — proposals arrive as
- * attentions and the executor applies them on the user's confirmation; the
- * user's own page edits mint versions directly. The current version feeds
- * every Eval's input.
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
@@ -23,7 +16,6 @@ import { policyDiffInputSchema, policyUpdateInputSchema, type PolicyDiffInput, t
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** The versioned Policy API served to the Dsh Manager client. */
     dshManagerPolicy: DshManagerPolicy
   }
 }
@@ -35,13 +27,11 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Policy facet configuration. */
 export interface PolicyConfig {}
 
 export const PolicyConfig: z<PolicyConfig> = z.object({})
 
 export class DshManagerPolicy extends TypertRemoteService {
-  /** Host facilities the policy reads. */
   static inject = ['storageDomain']
 
   static Config: z<PolicyConfig> = PolicyConfig
@@ -56,8 +46,6 @@ export class DshManagerPolicy extends TypertRemoteService {
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(policyDomain)
     this.domain = domain
-    // Seed the version-1 default so the history is complete from the first
-    // mutation on, and diffs against `1` resolve.
     if (this.listVersions().length === 0) await this.putVersion(defaultPolicy(Date.now()))
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close policy domain')
   }
@@ -68,7 +56,6 @@ export class DshManagerPolicy extends TypertRemoteService {
     return { policies: this.listVersions() }
   }
 
-  /** What moved between two versions, for the history diff. */
   @Remote
   async policyDiff(rawInput: PolicyDiffInput): Promise<{ readonly diff: PolicyDiff }> {
     const input = policyDiffInputSchema.parse(rawInput)
@@ -124,7 +111,6 @@ export class DshManagerPolicy extends TypertRemoteService {
     return await this.putVersion(next)
   }
 
-  /** The durable versions, newest first. */
   private listVersions(): readonly PolicyRecord[] {
     return [...this.domain!.table('versions').entries()]
       .map(([, record]) => record)

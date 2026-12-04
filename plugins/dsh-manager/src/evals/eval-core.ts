@@ -1,11 +1,5 @@
-/**
- * The eval domain core: per-thread serial evals with batching, and
- * idempotent ticket acceptance. Pure functions over a storage port — the
- * main Session service drives it, tests script it directly.
- */
 import type { EvalRecord, Mandate, TicketRecord } from '../board-domain.ts'
 
-/** The storage face the core needs; the storage-domain adapter implements it. */
 export interface EvalStorePort {
   getEval(id: string): EvalRecord | undefined
   putEval(record: EvalRecord): Promise<void>
@@ -16,10 +10,8 @@ export interface EvalStorePort {
   listTickets(): readonly TicketRecord[]
 }
 
-/** One pending-eval fact: a thread whose triggers await the next batch. */
 export interface ThreadBacklog {
   readonly threadId: string
-  /** The pending trigger ids, in arrival order. */
   readonly triggerIds: readonly string[]
 }
 
@@ -68,21 +60,15 @@ export function pendingBacklog(
   return [...backlog].map(([threadId, triggerIds]) => ({ threadId, triggerIds }))
 }
 
-/** The decision the main Session records through its decision tool. */
 export interface EvalDecision {
   readonly action: 'accept' | 'stop' | 'ignore'
   readonly strength: 'explicit' | 'inferred'
-  /** The ticket title when accepting. */
   readonly title?: string
-  /** What the mandate covers when accepting. */
   readonly scope?: string
-  /** Existing ticket ID that absorbs/resolves this thread, when ignoring as duplicate/subsumed. */
   readonly supersededBy?: string
-  /** Free-form rationale kept verbatim. */
   readonly rationale: string
 }
 
-/** The policy face: strength → action in the current mode. */
 export type AcceptMode = 'off' | 'observe' | 'auto' | 'confirm'
 export type AcceptPolicy = (strength: 'explicit' | 'inferred', mode: AcceptMode) => 'accept' | 'ask' | 'reject'
 
@@ -97,13 +83,10 @@ export const defaultAcceptPolicy: AcceptPolicy = (strength, mode) => {
   return strength === 'explicit' ? 'accept' : 'ask'
 }
 
-/** The version the shipped policy rules carry. */
 export const POLICY_VERSION = '1'
 
-/** The outcome of finishing one eval. */
 export interface FinishOutcome {
   readonly eval: EvalRecord
-  /** The ticket the acceptance produced or reused, when accepted. */
   readonly ticket?: TicketRecord
 }
 
@@ -144,15 +127,10 @@ export async function startEval(
   return record
 }
 
-/** The external origin facts a minted ticket carries back to its object. */
 export interface TicketOrigin {
-  /** The connection the originating external object lives under. */
   readonly sourceConnectionId?: string
-  /** The connector-specific external object key (e.g. a Jira issue key). */
   readonly externalKey?: string
-  /** Deep link back to the external object. */
   readonly url?: string
-  /** The DSH project the ticket belongs to, when the input named one. */
   readonly projectId?: string
 }
 

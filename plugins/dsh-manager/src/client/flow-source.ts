@@ -1,7 +1,3 @@
-/**
- * Unified Flow IR, Skill catalog, Playbook compiler, and Agent options source
- * for the simplified Team UI (replaces separate crew/pipeline/route/prompt sources).
- */
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AgentKindOption,
@@ -173,7 +169,6 @@ export function createFlowSource(
           publish({ ...snapshot, skills: res.value.skills })
         }
       } catch {
-        // Leave existing skill list intact on transient failure.
       }
     },
     async onPlaybookCatalogRefresh() {
@@ -184,7 +179,6 @@ export function createFlowSource(
           publish({ ...snapshot, playbooks: res.value.playbooks })
         }
       } catch {
-        // Leave existing playbook catalog intact on transient failure.
       }
     },
     async onFlowAdd(input) {

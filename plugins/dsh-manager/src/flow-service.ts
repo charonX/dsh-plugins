@@ -1,8 +1,3 @@
-/**
- * The Flow facility: manages Flow manifests (id/name/when/body), one-shot
- * Playbook compilation with hash caching, and the unified Skill catalog
- * discovery (`ctx.skills` + workspace).
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-llm'
@@ -40,7 +35,6 @@ import type {} from './team-config-service.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Unified Flow manifest, Skill catalog, and Playbook compiler facility. */
     dshManagerFlow: DshManagerFlow
   }
 }
@@ -269,7 +263,6 @@ export class DshManagerFlow extends TypertRemoteService {
     }
   }
 
-  /** Install a discovered Playbook as a new flow manifest under a unique name. */
   @Remote
   async flowPresetApply(rawInput: FlowPresetApplyInput): Promise<{
     readonly flow: FlowDef

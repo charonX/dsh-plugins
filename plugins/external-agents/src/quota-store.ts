@@ -1,13 +1,3 @@
-/**
- * Subscription quota / rate-limit parsers and durable snapshot store for
- * `@charonx/dsh-external-agents`.
- *
- * Quota data is strictly separated by real CLI capability:
- * - Antigravity (`agy`): active 0-token probe via `agy -p "/usage" --output-format json`.
- * - Claude Code (`claude`): passive capture from `rate_limit_event` + `claude auth status --json`.
- * - Codex (`codex`): passive/on-demand rate-limit snapshot when installed.
- * - Pi Agent (`pi`): explicitly unsupported (no subscription quota API).
- */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -264,7 +254,6 @@ export class ExternalQuotaStore {
         }
       }
     } catch {
-      // Corrupt quota cache starts clean rather than blocking host startup.
     }
   }
 

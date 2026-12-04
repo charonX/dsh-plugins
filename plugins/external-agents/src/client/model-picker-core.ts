@@ -1,7 +1,3 @@
-/**
- * Pure helpers for the single-popover external model/effort picker and
- * custom model text parsing in Settings.
- */
 import type {
   AgentDescriptor,
   AgentModelOption,

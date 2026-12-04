@@ -1,19 +1,5 @@
-/**
- * How a ticket ends once its work passes the Steward's review.
- *
- * `human` is the fallback when neither the ticket nor its flow declares a
- * policy: a passed review mints an acceptance Attention and only the human's
- * answer ends the ticket.
- *
- * `auto` ends the ticket on the Steward's pass and records a "finished"
- * timeline event. Code flows declare it because the merge approval — a human
- * decision to land the branch on `test` — already gates the risky step, so a
- * second acceptance adds a click without adding a check. The review record
- * still exists, so nothing about the evidence changes.
- */
 export type ClosePolicy = 'human' | 'auto'
 
-/** Every close policy, human first. */
 export const CLOSE_POLICIES = ['human', 'auto'] as const
 
 /** The effective policy of a ticket (absent means `human`). */
@@ -34,10 +20,8 @@ export function effectiveClosePolicy(
   return 'human'
 }
 
-/** What the latest human decision on a ticket's merge approval was. */
 export type MergeApprovalDecision = 'approved' | 'rejected'
 
-/** The latest answered merge approval and what it decided. */
 export interface MergeApproval<T> {
   readonly decision: MergeApprovalDecision
   readonly attention: T

@@ -1,41 +1,26 @@
-/** The steward status feed: the polled busy/backlog/mode snapshot and the activity ring. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { StewardPromptView, StewardStatusView } from '../evals/wire-types.ts'
 
-/** The steward status snapshot the source publishes; a failed read keeps the error state. */
 export interface StewardSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   readonly steward?: StewardStatusView
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface StewardDependencies {
   readonly status: () => Promise<{ ok: boolean; value?: StewardStatusView; error?: unknown }>
   readonly readPrompt?: (promptId: string) => Promise<{ ok: boolean; value?: { readonly prompt?: StewardPromptView } | undefined }>
-  /** Clear a halted/open circuit and re-read the status. */
   readonly resume?: () => Promise<{ ok: boolean; value?: StewardStatusView }>
   /** Poll cadence in millis; 0 disables. */
   readonly pollMs?: number
 }
 
-/** Props injected through the steward slot. */
 export interface StewardInjected {
   readonly hooks: { readonly steward: HostObservable<StewardSnapshot> }
-  /** Re-read the status after a failure. */
   readonly onStewardRetry: () => void
-  /** Load the rendered turn prompt for a recent activity entry. */
   readonly onStewardPrompt?: (promptId: string) => Promise<StewardPromptView | undefined>
-  /** Resume a circuit the Steward halted after repeated model failures. */
   readonly onStewardResume?: () => void
 }
 
-/**
- * Create the steward status source: the host status polls on a cadence and a
- * failed read flips the snapshot to the error state.
- * @param deps - the remote read and the poll cadence.
- * @returns the injected steward face.
- */
 export function createStewardSource(deps: StewardDependencies): StewardInjected {
   let snapshot: StewardSnapshot = { status: 'loading' }
   const listeners = new Set<() => void>()

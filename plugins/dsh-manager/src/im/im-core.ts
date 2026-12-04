@@ -1,8 +1,3 @@
-/**
- * Pure domain helpers for bridging Dsh Manager notifications and tool calls
- * with an external `dsh-im` service (`ctx.dshIm`). Keeps formatting, filtering,
- * and attention resolution side-effect free so unit tests drive them directly.
- */
 import { z } from 'zod'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { Branded } from '@deepseek-ai/dsh-brand'
@@ -49,18 +44,15 @@ const MARKDOWN_CAPABLE_CHANNELS = new Set([
   'matrix',
 ])
 
-/** Whether proactive messages for this IM channel should request Markdown card formatting. */
 export function prefersMarkdownFormat(channel?: string): boolean {
   return typeof channel === 'string' && MARKDOWN_CAPABLE_CHANNELS.has(channel)
 }
 
-/** Durable IM-bridge configuration record (`id` is always `'im'`). */
 export const imSettingsRecord = z.object({
   id: z.literal('im'),
   enabled: z.boolean().default(false),
   botId: z.string().trim().min(1).max(128).optional(),
   targetId: z.string().trim().min(1).max(128).optional(),
-  /** Default scope: push pending attentions (approvals/questions/reviews). */
   notifyAttention: z.boolean().default(true),
   notifyProgress: z.boolean().default(false),
   updatedAt: z.number(),
@@ -78,7 +70,6 @@ export const imDomain = defineDomain({
   },
 })
 
-/** Default IM bridge preferences: attention/approvals enabled once a target is bound. */
 export function defaultImSettings(now: number): ImSettingsRecord {
   return imSettingsRecord.parse({
     id: 'im',
@@ -99,7 +90,6 @@ export function imSettingsViewOf(record: ImSettingsRecord): ImSettingsView {
   }
 }
 
-/** Decide whether one notification should fan out to the bound IM target. */
 export function shouldSendNotification(settings: ImSettingsRecord, notification: ManagerNotification): boolean {
   if (!settings.enabled || settings.botId === undefined || settings.targetId === undefined) return false
   if (notification.origin === 'im-tool') return false
@@ -116,7 +106,6 @@ const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   policy: '策略变更确认',
 }
 
-/** Formatting options for IM notification rendering. */
 export interface FormatImNotificationOptions {
   readonly format?: 'plain' | 'markdown'
   readonly takeoverSessionId?: string

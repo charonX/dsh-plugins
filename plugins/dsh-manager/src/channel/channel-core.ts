@@ -1,24 +1,15 @@
-/**
- * The Channel's write side (spec stories 38–44): the external writes an
- * approved action replays — a GitLab MR comment, a Jira status transition.
- * Pure HTTP functions over the connection's credential face; fetch is
- * injectable so tests record against fake servers.
- */
 import type { ConnectionAuth } from '../connections/wire-types.ts'
 
-/** The settled fact of one write attempt. */
 export type WriteResult =
   | { readonly ok: true; readonly id?: string }
   | { readonly ok: false; readonly reason: 'invalid-credentials' | 'unreachable' | 'rejected'; readonly detail: string }
 
-/** The arguments of one approved MR comment. */
 export interface GitLabCommentPayload {
   readonly projectId: number
   readonly iid: number
   readonly body: string
 }
 
-/** The arguments of one approved Jira status transition. */
 export interface JiraTransitionPayload {
   readonly issueKey: string
   readonly transitionId: string

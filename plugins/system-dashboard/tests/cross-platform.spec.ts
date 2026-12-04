@@ -20,6 +20,7 @@ import {
   parseWindowsIpConfig,
   parseWindowsPingLatency,
   parseWindowsWifiAdaptersList,
+  decodeConsoleOutput,
   selectBestNetshInterface,
 } from '../src/wifi/windows.ts'
 
@@ -233,6 +234,29 @@ There is 1 interface on the system:
 
     expect(parseWindowsPingLatency('来自 192.168.1.1 的回复: 字节=32 时间=3ms TTL=64')).toBe(3)
     expect(parseWindowsPingLatency('Reply from 192.168.1.1: bytes=32 time=2.5ms TTL=64')).toBe(2.5)
+  })
+
+  it('decodes netsh output from the console code page when UTF-8 does not hold', () => {
+    expect(decodeConsoleOutput(new TextEncoder().encode('SSID : Geekplus-Office'))).toBe('SSID : Geekplus-Office')
+
+    const cp936 = Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4, 0xcd, 0xf8, 0xc2, 0xe7])
+    expect(decodeConsoleOutput(cp936)).toBe('中文网络')
+
+    const blocks = parseNetshWlanInterfacesList([
+      '系统上有 1 个接口:',
+      '',
+      '    名称 : WLAN',
+      '    状态 : 已连接',
+      '    SSID : 中文网络',
+      '    AP BSSID : aa:bb:cc:dd:ee:ff',
+      '    信号 : 78%',
+      '',
+    ].join('\r\n'))
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]?.interfaceName).toBe('WLAN')
+    expect(blocks[0]?.ssid).toBe('中文网络')
+
+    expect(decodeConsoleOutput(Uint8Array.from([0x53, 0x53, 0x49, 0x44, 0x20, 0x81, 0x20]))).toBe('SSID \u0081 ')
   })
 
   it('generates valid WinRT Radio PowerShell script and UTF-16LE Base64 payload without admin requirement', () => {

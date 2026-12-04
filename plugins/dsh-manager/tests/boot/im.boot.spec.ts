@@ -94,6 +94,17 @@ test('dshIm dynamic discovery, default approval-only push, and global IM tools',
   expect(createTool).toBeDefined()
   const created = await createTool!.execute({ title: 'WeChat task', description: 'check auth flow' }, {} as never)
   expect(created).toMatchObject({ submitted: true })
+  const attentionTicket = await ctx.dshManagerBoard.mintDirectTicket({ title: 'WeChat task needing approval', scope: 'check auth flow' }, Date.now())
+  const attentionTicketId = attentionTicket.id
+  const plainTicket = await ctx.dshManagerBoard.mintDirectTicket({ title: 'WeChat backlog', scope: 'no attention yet' }, Date.now())
+  const plainTicketId = plainTicket.id
+  await askAttention(ctx.dshManagerBoard.attentionStore(), {
+    ticketId: attentionTicketId,
+    dispatchId: 'steward',
+    kind: 'policy',
+    question: 'accept the WeChat task now?',
+    action: { category: 'policy-change', tool: 'propose_policy', payload: { change: 'add-preference', statement: 'prefer concise', rationale: 'test' } },
+  }, Date.now())
 
   // Raise one pending policy attention and verify it pushes to WeChat.
   const att = await askAttention(ctx.dshManagerBoard.attentionStore(), {
@@ -118,8 +129,15 @@ test('dshIm dynamic discovery, default approval-only push, and global IM tools',
   // Inspect board via tool, then approve via tool; enable progress first to prove im-tool suppresses echo.
   await ctx.dshManagerIm.imSettingsUpdate({ notifyProgress: true })
   const summaryTool = ctx.tools.get('dsh_manager_board_summary')
-  const summaryResult = await summaryTool!.execute({}, {} as never) as { pendingAttentions: { id: string }[] }
+  const summaryResult = await summaryTool!.execute({}, {} as never) as {
+    pendingAttentions: { id: string }[]
+    activeTickets: { id: string; state: string; pendingAttention?: boolean }[]
+  }
   expect(summaryResult.pendingAttentions.some(item => item.id === att.id)).toBe(true)
+  expect(summaryResult.activeTickets.find(item => item.id === attentionTicketId))
+    .toMatchObject({ state: 'attention', pendingAttention: true })
+  expect(summaryResult.activeTickets.find(item => item.id === plainTicketId))
+    .toMatchObject({ state: 'todo', pendingAttention: false })
 
   const answerTool = ctx.tools.get('dsh_manager_answer_attention')
   const answerResult = await answerTool!.execute({ attentionId: att.id, action: 'approve' }, {} as never)

@@ -1,23 +1,14 @@
-/**
- * The GitLab MR poller: one REST v4 sweep of the merge requests assigned to
- * the credential's user, requesting their review, or created by them, plus
- * the newest notes of each MR. Every note authored by the credential's own
- * user is dropped — a change Dsh Manager itself produced (for example a
- * comment it posted on the user's behalf) must not re-enter the pipeline.
- */
 import type { ConnectionAuth } from '../connections/wire-types.ts'
 import type { IncomingTrigger } from '../triggers/trigger-core.ts'
 import type { PollResult } from './jira-poller.ts'
 
 export type { PollResult } from './jira-poller.ts'
 
-/** The user identity one `/user` probe returns. */
 interface GitLabUser {
   readonly id?: unknown
   readonly username?: unknown
 }
 
-/** The MR fields the poller maps. */
 interface GitLabMr {
   readonly iid?: unknown
   readonly project_id?: unknown
@@ -28,7 +19,6 @@ interface GitLabMr {
   readonly references?: { readonly full?: unknown }
 }
 
-/** The note fields the poller maps. */
 interface GitLabNote {
   readonly id?: unknown
   readonly body?: unknown
@@ -36,10 +26,8 @@ interface GitLabNote {
   readonly author?: { readonly username?: unknown }
 }
 
-/** The watch defaults: my open MRs from every angle, changes and comments. */
 const SCOPES = ['assigned_to_me', 'review_requested', 'created_by_me'] as const
 
-/** The ended MR states whose triggers say the work is over (spec story 66). */
 const ENDED_STATES = ['merged', 'closed'] as const
 
 /**
@@ -97,9 +85,6 @@ export async function pollGitLabMrs(
         changes.push(...await noteTriggers(baseUrl, mr, projectId, iid, me, getJson))
       }
     }
-    // Ended MRs (merged, closed) produce the evidence a "suggest end" rides
-    // on. Their notes are not swept — the thread is closing, and the
-    // updated_at fingerprint only lands once per state change.
     for (const state of ENDED_STATES) {
       for (const scope of SCOPES) {
         const list = await getJson(`/api/v4/merge_requests?scope=${scope}&state=${state}&per_page=50`)
@@ -122,7 +107,6 @@ export async function pollGitLabMrs(
   }
 }
 
-/** Map one MR onto an incoming change; the MR's own update is one fingerprint. */
 function mrTrigger(baseUrl: string, mr: GitLabMr, projectId: number, iid: number): IncomingTrigger {
   const externalKey = typeof mr.references?.full === 'string' && mr.references.full !== ''
     ? mr.references.full
@@ -143,7 +127,6 @@ function mrTrigger(baseUrl: string, mr: GitLabMr, projectId: number, iid: number
   }
 }
 
-/** Map every non-self note of one MR onto incoming comment changes. */
 async function noteTriggers(
   baseUrl: string,
   mr: GitLabMr,
@@ -163,8 +146,6 @@ async function noteTriggers(
     const noteId = typeof note.id === 'number' ? note.id : undefined
     if (noteId === undefined) continue
     const author = typeof note.author?.username === 'string' ? note.author.username : undefined
-    // The credential's own user produced this change (a comment Dsh Manager
-    // posted on their behalf); it must never re-enter the pipeline.
     if (author === me.username) continue
     const createdAt = typeof note.created_at === 'string' ? note.created_at : undefined
     const occurredAt = createdAt === undefined ? undefined : Date.parse(createdAt)
@@ -183,7 +164,6 @@ async function noteTriggers(
   return triggers
 }
 
-/** One HTTP status mapped onto the structured failure. */
 function mapFailure(status: number, retryAfterMs?: number): PollResult {
   if (status === 401) return { ok: false, reason: 'invalid-credentials', detail: 'the instance rejected the credential (HTTP 401)' }
   if (status === 403) return { ok: false, reason: 'insufficient-permission', detail: 'the credential is valid but lacks permission (HTTP 403)' }

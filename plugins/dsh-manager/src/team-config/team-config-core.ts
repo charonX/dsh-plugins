@@ -1,7 +1,3 @@
-/**
- * Pure declarative YAML schema, parser, serializer, cross-entity validator,
- * and v1/v2 -> v3 Flow IR lossless migration helper for Dsh Manager.
- */
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 import { CLOSE_POLICIES } from '../review/close-policy.ts'
@@ -22,7 +18,6 @@ export interface TeamConfigDocument {
   readonly flows: readonly FlowDef[]
 }
 
-/** Health and revision snapshot of the team-config hot-reload store. */
 export interface TeamConfigStatusView {
   readonly filePath: string
   readonly revision: number
@@ -117,12 +112,10 @@ const yamlRootSchema = z.object({
   prompts: z.unknown().optional(),
 })
 
-/** Empty valid Flow IR configuration. */
 export function emptyTeamConfig(): TeamConfigDocument {
   return { version: 3, flows: [] }
 }
 
-/** Format Zod issues into a concise single-line diagnostic. */
 function formatZodError(error: z.ZodError): string {
   return error.issues
     .map(issue => {
@@ -132,7 +125,6 @@ function formatZodError(error: z.ZodError): string {
     .join('; ')
 }
 
-/** Validate document-wide Flow IR invariants. */
 export function validateTeamConfigDocument(doc: TeamConfigDocument): TeamConfigDocument {
   validateFlows(doc.flows)
   return doc
@@ -317,7 +309,6 @@ export function parseTeamConfigYaml(yamlText: string, now = Date.now()): TeamCon
     return validateTeamConfigDocument({ version: 3, flows })
   }
 
-  // Legacy v1/v2 migration path.
   const migrated = migrateLegacyCollectionsToFlows({
     crew: data.crew ?? [],
     pipelines: data.pipelines ?? [],

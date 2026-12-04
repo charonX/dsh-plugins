@@ -1,9 +1,3 @@
-/**
- * The ticket workbench: a right-side drawer that keeps one ticket's whole
- * conversation in place. The timeline is the ticket's own ledger (not the live
- * Session's), the composer at the bottom means "dispatch / steer / continue"
- * depending on state, and every property block folds into one disclosure.
- */
 import { useEffect, useMemo, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, MarkdownText, Tag, type MarkdownLabels, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -18,7 +12,6 @@ import { TicketTimeline } from './TicketTimeline.tsx'
 import { hasExternalUrl } from './url.ts'
 import css from './BoardPage.module.css'
 
-/** The reads and writes the workbench makes through the injected board source. */
 export interface TicketDetailActions {
   /** Read one ticket's whole detail; `undefined` marks a failed read. */
   readonly onTicketDetail: (ticketId: string) => Promise<TicketDetailView | undefined>
@@ -26,21 +19,14 @@ export interface TicketDetailActions {
   readonly onFlowTimeline?: (ticketId: string) => Promise<FlowTimelineView | undefined>
   /** Resolve one change ref through the harness diff view; `undefined` marks a failed read. */
   readonly onTicketChangeDiff: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
-  /** Enqueue a new dispatch for a todo ticket. */
   readonly onDispatchTicket?: (ticketId: string) => Promise<boolean>
-  /** Cancel a queued or running dispatch on user request. */
   readonly onDispatchCancel?: (dispatchId: string) => Promise<boolean>
   /** Append one instruction to the ticket, resuming its session when it had ended. */
   readonly onContinueTicket?: (input: { readonly ticketId: string; readonly text: string; readonly newSession?: boolean }) => Promise<ContinueTicketResult | undefined>
-  /** Read the ticket's mapped git worktree inspection, if any. */
   readonly onTicketWorktree?: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
-  /** Clean up the ticket's mapped git worktree directory. */
   readonly onTicketWorktreeRemove?: (ticketId: string) => Promise<boolean>
-  /** Update the ticket's prerequisite dependencies (`dependsOn`). */
   readonly onSetTicketDependencies?: (input: { readonly ticketId: string; readonly dependsOn: readonly string[] }) => Promise<boolean>
-  /** Manually close/abandon the ticket (`ended`). */
   readonly onCloseTicket?: (input: { readonly ticketId: string; readonly reason?: string }) => Promise<boolean>
-  /** Open the dispatch's Session in the host workspace, when one exists. */
   readonly onOpenSession?: (sessionId: string) => boolean
 }
 
@@ -65,7 +51,6 @@ const TICKET_STATE_TONE: Record<TicketDetailView['ticket']['state'], TagTone> = 
   'ended': 'success',
 }
 
-/** Pipeline walk block: stage progression, skip decisions, and per-stage refs. */
 function FlowTimeline({ timeline, t }: {
   timeline: FlowTimelineView
   t: TranslateNS<'dshManager'>
@@ -114,7 +99,6 @@ function FlowTimeline({ timeline, t }: {
   )
 }
 
-/** Steward plan block: the nodes this job will run, in order. */
 function FollowUpChain({ detail, t, onOpenTicket }: {
   detail: TicketDetailView
   t: TranslateNS<'dshManager'>
@@ -154,10 +138,6 @@ function formatTime(at: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/**
- * Ticket workbench drawer: timeline + composer, with the property blocks folded
- * into one disclosure so the conversation keeps the whole column.
- */
 export function TicketDetailPanel({ ticketId, attentions, projects, connections, t, onClose, onOpenTicket, onAnswerAttention, actions }: {
   ticketId: string
   attentions?: readonly AttentionView[] | undefined
@@ -265,11 +245,6 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
       })
       .finally(() => { setSending(false) })
   }
-  /**
-   * Reveal the executor Session in the host workspace. Navigation replaces the
-   * main view, so the drawer closes on success — otherwise it would cover the
-   * conversation it just opened. A failed reveal stays open and says why.
-   */
   const revealSession = (sessionId: string): void => {
     const opened = actions.onOpenSession?.(sessionId) ?? false
     if (opened) {

@@ -1,26 +1,11 @@
-/**
- * Settings writes this plugin performs, as pure functions.
- *
- * Both surfaces (the footer preset panel and the per-card compat editor) turn a
- * user action into ordered `set`/`unset` operations here, so the "what gets
- * written" contract is testable without a browser or a Host. The shapes mirror
- * `SettingsPathOpView`; nothing in this module imports the wire types, which
- * keeps the client bundle free of remote-package type dependencies.
- *
- * @module dsh-model-studio/client/ops
- */
-
 import type { Preset, PresetModel } from '../shared/preset.ts'
 
-/** JSON value shape accepted by the settings write path. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
-/** One path-addressed edit against a settings namespace. */
 export type PathOp =
   | { readonly op: 'set'; readonly path: string[]; readonly value: Json }
   | { readonly op: 'unset'; readonly path: string[] }
 
-/** Route-id collision outcome for a preset. */
 export type PresetConflict = 'exists'
 
 /**
@@ -36,11 +21,6 @@ export function presetConflict(preset: Preset, knownRouteIds: ReadonlySet<string
   return knownRouteIds.has(preset.id) ? 'exists' : undefined
 }
 
-/**
- * One preset model as the profile's `models[]` entry.
- * @param model - representative model from the snapshot.
- * @returns the settings value for that entry.
- */
 function modelValue(model: PresetModel): Json {
   return {
     id: model.id,
@@ -133,7 +113,6 @@ export function compatDraftOf(stored: unknown): CompatDraft {
   }
 }
 
-/** Outcome of validating one draft. */
 export type CompatParse =
   | { readonly ops: PathOp[]; readonly error?: undefined }
   | { readonly error: 'invalidKwargs'; readonly ops?: undefined }
@@ -196,11 +175,6 @@ export function modelCompatOps(modelPath: readonly string[], draft: CompatDraft)
   return allCleared ? { ops: [{ op: 'unset', path: [...modelPath, 'compat'] }] } : parsed
 }
 
-/**
- * Summary line for a preset's compatibility, for the preview panel.
- * @param preset - preset being previewed.
- * @returns field names the preset will write, in stable order.
- */
 export function compatSummary(preset: Preset): string[] {
   return Object.entries(preset.compat)
     .filter(([, value]) => value !== undefined)

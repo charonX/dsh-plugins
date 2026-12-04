@@ -1,4 +1,3 @@
-/** The attention store over the board domain's attentions table; asks and answers are mirrored into the ticket ledger. */
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { boardDomain } from '../board-domain.ts'
 import { createDomainTimelineStore } from '../timeline/storage-store.ts'
@@ -14,13 +13,6 @@ export interface AttentionStoreOptions {
   readonly onTimelineError?: (error: unknown) => void
 }
 
-/**
- * The durable {@link AttentionStorePort} adapter: the board domain's
- * attentions table (as-never casts like the eval and dispatch stores).
- * @param domain - the open board domain.
- * @param options - error reporting for ledger mirroring.
- * @returns the attention store.
- */
 export function createDomainAttentionStore(
   domain: Domain<typeof boardDomain>,
   options: AttentionStoreOptions = {},

@@ -1,15 +1,3 @@
-/**
- * Host tool catalog shared by the loopback MCP bridge and the settings RPC.
- *
- * The catalog is a read-only view over three inputs:
- * - tools currently registered on the DSH host (global scope plus every live
- *   Agent scope, including preset-mounted tools such as `schedule_*`),
- * - the stable default passthrough set (Dsh Manager tools + scheduling tools),
- * - durable per-tool overrides persisted by `ExternalAgentConfigStore`.
- *
- * `ExternalAgentConfigStore` stays the single owner of persisted state; this
- * module only resolves it against the live tool registry.
- */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
@@ -26,7 +14,6 @@ export const DEFAULT_HOST_TOOL_PREFIXES = ['dsh_manager_'] as const
  * become available once the user checks them in settings.
  */
 export const DEFAULT_HOST_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  // Dsh Manager executor session tools (scoped to executor Agent)
   'submit_report',
   'ask_user',
   'post_mr_comment',
@@ -36,7 +23,6 @@ export const DEFAULT_HOST_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   'push_branch',
   'create_mr_or_pr',
   'register_worktree',
-  // Dsh Manager steward session tools (scoped to steward Agent)
   'record_triage_batch',
   'record_decision',
   'record_route',
@@ -45,7 +31,6 @@ export const DEFAULT_HOST_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   'propose_policy',
   'record_followup',
   'record_review',
-  // Harness scheduling tools (mounted in the `standard`/`cordis`/`ptc` preset scope)
   'schedule_create',
   'schedule_list',
   'schedule_view',
@@ -65,14 +50,26 @@ interface ToolsCompat {
   executable?(name: string, scope?: unknown): ToolDefinition | undefined
 }
 
+let reportedUnlistableScope = false
+
+function isUnlistableScopeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /unlistable scope|(?:no|without)(?: a)? (?:selected )?root/iu.test(message)
+}
+
 function listVisibleTools(tools: ToolsService, scope?: Agent): readonly ToolDefinition[] {
   const compat = tools as unknown as ToolsCompat
   const read = compat.getAll ?? compat.definitions
   if (read === undefined) return []
   try {
     return read.call(tools, scope)
-  } catch {
-    // A scope without a selected root still offers the sessions it owns; skip it.
+  } catch (error) {
+    if (!isUnlistableScopeError(error)) throw error
+    if (!reportedUnlistableScope) {
+      reportedUnlistableScope = true
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[external-agents] skipping a host tool scope that cannot enumerate tools: ${message}`)
+    }
     return []
   }
 }
@@ -118,7 +115,6 @@ export class HostToolCatalog {
     return isDefaultHostToolName(name)
   }
 
-  /** Registered definitions aggregated across the global view and every live Agent scope. */
   private registeredTools(): Map<string, ToolDefinition> {
     const tools = this.toolsSvc()
     const found = new Map<string, ToolDefinition>()

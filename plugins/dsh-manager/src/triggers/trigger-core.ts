@@ -1,29 +1,20 @@
 import { createHash } from 'node:crypto'
 import type { ThreadId, TriggerId } from './triggers-domain.ts'
 
-/** One change a connector hands to the domain core; delivery-agnostic. */
 export interface IncomingTrigger {
-  /** The Source instance that collected the change. */
   readonly sourceId: string
-  /** The connection the external object lives under. */
   readonly connectionId: string
-  /** Connector family the trigger came from (`manual` = the user's own input). */
   readonly connector: 'jira' | 'gitlab' | 'manual'
-  /** Connector-specific external object key (e.g. a Jira issue key). */
   readonly externalKey: string
-  /** The change fingerprint inside the external object (e.g. an updated stamp). */
   readonly fingerprint: string
-  /** Latest display title for the external object. */
   readonly title: string
   /** Connector-specific payload, opaque to the domain core. */
   readonly payload: unknown
-  /** Deep link back to the external object. */
   readonly url: string
   /** Epoch millis of the external change, when the connector knows it. */
   readonly occurredAt?: number
 }
 
-/** The storage face the core needs; the storage-domain adapter implements it. */
 export interface TriggerStorePort {
   getTrigger(id: string): { readonly fingerprint: string } | undefined
   putTrigger(record: {
@@ -77,11 +68,8 @@ export function externalObjectEnded(payload: unknown): boolean {
   return false
 }
 
-/** The result of one ingest batch. */
 export interface IngestResult {
-  /** Newly stored triggers. */
   readonly added: readonly string[]
-  /** Triggers skipped because their id already existed. */
   readonly duplicates: number
 }
 

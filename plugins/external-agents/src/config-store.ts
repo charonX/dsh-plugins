@@ -1,8 +1,3 @@
-/**
- * Durable global plugin configuration for `@charonx/dsh-external-agents`:
- * default session agent, per-CLI default model & reasoning effort, and
- * user-defined custom models merged with optional `cordis.patch.yml` seeds.
- */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -140,7 +135,6 @@ export class ExternalAgentConfigStore {
         }
       }
     } catch {
-      // Corrupt config file starts clean rather than blocking host startup.
     }
   }
 

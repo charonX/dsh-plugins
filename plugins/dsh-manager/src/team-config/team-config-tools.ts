@@ -1,7 +1,3 @@
-/**
- * Global DSH tools (`dsh_manager_*`) for inspecting and hot-updating Flow IR
- * configuration from any chat session or bridged third-party CLI MCP client.
- */
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { flowDefSchema, type FlowDef } from '../flow/flow-ir.ts'
 import {
@@ -13,7 +9,6 @@ import {
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
-/** Minimal store port the team-config tools operate against. */
 export interface TeamConfigToolPort {
   snapshot(): TeamConfigDocument
   status(): TeamConfigStatusView

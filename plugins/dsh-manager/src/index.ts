@@ -1,9 +1,3 @@
-/**
- * The dsh-manager bundle entry: one composition root that mounts every
- * bundle-level facility in dependency order (ADR-0003; spec implementation
- * decision 4). Sibling services read each other through inject — composing
- * them from a consumer's own init would deadlock on its own inject list.
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -53,7 +47,6 @@ export type { BoardColumn, BoardSummary } from './board-domain.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Board API served to the Dsh Manager client page. */
     dshManagerBoard: DshManagerBoard
   }
 }
@@ -68,17 +61,9 @@ export const BoardConfig: z<BoardConfig> = z.object({
   flowsCwd: z.string(),
 })
 
-/**
- * Bundle configuration: the composition root's facet settings. `steward`
- * configures the resident main Session; `executor` configures dispatched
- * Executor Sessions.
- */
 export interface BundleConfig {
-  /** The Steward facet's provider, model, accept mode, and tick cadence. */
   steward?: StewardConfig
-  /** The Executor facet's provider, model, concurrency ceiling, and cwd. */
   executor?: ExecutorConfig
-  /** The Watchdog facet's sweep cadence and anomaly thresholds. */
   watchdog?: WatchdogConfig
   /** Optional path override for the hot-reloading `team-config.yaml` SSOT. */
   teamConfigPath?: string
@@ -91,15 +76,12 @@ export const BundleConfig: z<BundleConfig> = z.object({
   teamConfigPath: z.string(),
 })
 
-/** Host service behind the board page: reads the durable ticket pool and projects the board. */
 export class DshManagerBoard extends TypertRemoteService {
-  /** Host services the board reads; sources is a bundle sibling. */
   static inject = ['storageDomain', 'dshManagerSources']
 
   static Config: z<BoardConfig> = BoardConfig
 
   private domain?: Domain<typeof boardDomain>
-
 
   private sessionDomain?: Domain<typeof sessionDomain>
 
@@ -117,12 +99,9 @@ export class DshManagerBoard extends TypertRemoteService {
     this.sessionDomain = sessions
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close board domain')
     this.ctx.effect(() => async () => { await sessions.close() }, 'dsh-manager: close session domain')
-    // One pass over ledgers written before capture-side dedupe existed; it
-    // marks each record so the next boot skips it.
     void this.compactTicketTimelines(domain)
   }
 
-  /** Fold duplicated assistant/report rows in ledgers older builds wrote. */
   private async compactTicketTimelines(domain: Domain<typeof boardDomain>): Promise<void> {
     try {
       const store = createDomainTimelineStore(domain)
@@ -146,7 +125,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return createDomainEvalStore(this.domain!)
   }
 
-  /** The job-plan store the Steward and Executor drive; the board owns the domain. */
   /** The attempt/ledger store behind the session governor; the board owns the domain. */
   sessionStore(): SessionAttemptStore {
     return createDomainSessionStore(this.sessionDomain!)
@@ -205,7 +183,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return updated
   }
 
-  /** Persist or merge the structured worktree & repository target plan on a ticket. */
   async updateWorktreePlan(id: string, patch: TicketWorktreePlan): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)
     if (record === undefined) return undefined
@@ -281,17 +258,14 @@ export class DshManagerBoard extends TypertRemoteService {
       await mkdir(dir, { recursive: true })
       await writeFile(join(dir, `${view.rootTicketId}.md`), renderFlowMarkdown(view), 'utf8')
     } catch (error) {
-      // A failed mirror write never breaks the flow mutation it follows.
       this.ctx.logger?.warn('the flow mirror write failed: %s', error instanceof Error ? error.message : String(error))
     }
   }
 
-  /** The configured working directory used for board-level `.dsh-manager/` state files. */
   flowsRoot(): string {
     return this.flowsCwd
   }
 
-  /** Replace one ticket's flow annotation wholesale (stage walks and skip states). */
   async replaceFlow(id: string, flow: TicketFlow | undefined): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)
     if (record === undefined) return undefined
@@ -319,10 +293,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return updated
   }
 
-  /**
-   * Re-open a prior execution stage ticket from `ended` back to `todo` when a
-   * later review stage returns the flow walk for rework.
-   */
   async reopenStageTicket(
     id: string,
     options?: { readonly reason?: string, readonly author?: 'steward' | 'user' },
@@ -337,7 +307,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return updated
   }
 
-  /** Append one Steward/system event to a ticket's ledger, best effort. */
   private async appendTicketEvent(id: string, at: number, code: string, body: string, author: 'user' | 'steward' | 'system'): Promise<void> {
     try {
       await appendTimelineEvent(this.timelineStore(), { ticketId: id, kind: 'system', author, at, code, body })
@@ -346,10 +315,6 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
-  /**
-   * End one ticket (and every open stage ticket sharing its pipeline flow chain
-   * so completed/abandoned flow stages never stay stranded in the `todo` column).
-   */
   async finishTicket(id: string, now: number, options?: { readonly reason?: string }): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)
     if (record === undefined) return undefined
@@ -373,9 +338,6 @@ export class DshManagerBoard extends TypertRemoteService {
       if (entry.id === id) mutatedTarget = updated
     }
     if (!anyEnded) return undefined
-    // Pending questions for an ended ticket can never be acted on; leaving
-    // them pending keeps stale rows in the "attention" column and re-emits
-    // their notifications on every page load.
     for (const entry of targetRecords) {
       for (const [, attention] of this.domain!.table('attentions').entries()) {
         if (attention.ticketId !== entry.id || attention.status !== 'pending') continue
@@ -395,8 +357,6 @@ export class DshManagerBoard extends TypertRemoteService {
         : `工单已结束: ${(mutatedTarget ?? record).title}`,
       at: now,
     })
-    // A per-ticket worktree outlives its ticket unless someone removes it; for
-    // tickets without a flow nobody does. Remove it only when that is safe.
     const executor = this.ctx.get('dshManagerExecutor')
     if (executor !== undefined) {
       const cleanup = await executor.cleanupWorktreeOnEnd(id)
@@ -408,11 +368,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return mutatedTarget ?? record
   }
 
-  /**
-   * Manually close/abandon a ticket from the board UI or API: aborts active
-   * dispatches and pending attentions across the ticket (and its open flow
-   * chain), moves all related stages to `ended`, and wakes waiting dependents.
-   */
   @Remote
   async closeTicket(rawInput: CloseTicketInput): Promise<{ readonly ticket: TicketView }> {
     const input = closeTicketInputSchema.parse(rawInput)
@@ -437,11 +392,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return { ticket: this.ticketView(record.id)! }
   }
 
-  /**
-   * Update a ticket's prerequisite dependencies (`dependsOn`), rejecting
-   * missing targets and cycles, then immediately nudging the executor pump
-   * in case the ticket is now unblocked.
-   */
   @Remote
   async setTicketDependencies(rawInput: TicketDependenciesInput): Promise<{ readonly ticket: TicketView }> {
     const input = ticketDependenciesInputSchema.parse(rawInput)
@@ -480,7 +430,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return { ticket: this.ticketView(record.id)! }
   }
 
-  /** Record that `ticketId` was absorbed/resolved by `supersededBy`. */
   async markSuperseded(ticketId: string, supersededBy: string): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(ticketId as never)
     if (record === undefined) return undefined
@@ -518,10 +467,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return record
   }
 
-  /**
-   * Mint an explicit `todo` ticket directly from a confirmed interactive chat
-   * hand-off, skipping Steward inbox re-evaluation while keeping board/flow invariants.
-   */
   async mintDirectTicket(
     input: {
       readonly title: string
@@ -558,7 +503,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return record
   }
 
-  /** One ticket's follow-up chain: the ticket it follows up and the follow-ups it minted. */
   ticketLinks(id: string): { parent?: TicketLinkView; children: readonly TicketLinkView[] } {
     const tickets: TicketRecord[] = [...this.domain!.table('tickets').entries()].map(([, record]) => record)
     const linkOf = (record: TicketRecord): TicketLinkView => ({ id: record.id, title: record.title, state: record.state })
@@ -576,7 +520,6 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
-  /** The tickets currently holding a pending attention, for the 待人工 projection. */
   pendingAttentionTicketIds(): ReadonlySet<string> {
     return new Set([...this.domain!.table('attentions').entries()]
       .map(([, record]) => record)
@@ -584,7 +527,6 @@ export class DshManagerBoard extends TypertRemoteService {
       .map(record => record.ticketId))
   }
 
-  /** The tickets with a queued or running dispatch, for the 进行中 projection. */
   runningDispatchTicketIds(): ReadonlySet<string> {
     return new Set([...this.domain!.table('dispatches').entries()]
       .map(([, record]) => record)
@@ -592,7 +534,6 @@ export class DshManagerBoard extends TypertRemoteService {
       .map(record => record.ticketId))
   }
 
-  /** The projected board state: pending attention lifts to 待人工; active dispatch lifts todo to 进行中. */
   private projectedState(
     record: TicketRecord,
     pendingAttentionIds: ReadonlySet<string>,
@@ -603,25 +544,18 @@ export class DshManagerBoard extends TypertRemoteService {
     return record.state
   }
 
-  /** One raw ticket record, for services reading tickets host-internally. */
   ticketRecord(id: string): TicketRecord | undefined {
     return this.domain!.table('tickets').get(id as never)
   }
 
-  /** Every raw ticket record, for services aggregating the pool host-internally. */
   ticketRecords(): readonly TicketRecord[] {
     return [...this.domain!.table('tickets').entries()].map(([, record]) => record)
   }
 
-  /** Read the ticket pool and project the board columns, optionally filtered. */
   @Remote
   async summary(rawInput?: BoardFilter): Promise<BoardSummary> {
     const filter = boardFilterSchema.parse(rawInput ?? {})
     const all: TicketRecord[] = [...this.domain!.table('tickets').entries()].map(([, value]) => value)
-    // The inbox column derives from the trigger side: one pending thread each.
-    // Threads with a live ticket are subscribed — their triggers fan out to
-    // the ticket instead of queueing a new eval. The inbox stays unfiltered:
-    // it counts waiting work, not the visible slice.
     const facts = this.ctx.dshManagerSources.listTriggerFacts()
     const evals: EvalRecord[] = [...this.domain!.table('evals').entries()].map(([, value]) => value)
     const pending = pendingBacklog(facts, evals, all).length
@@ -632,7 +566,6 @@ export class DshManagerBoard extends TypertRemoteService {
         .filter(evalRecord => evalRecord.status === 'accepted' || evalRecord.status === 'candidate' || evalRecord.status === 'rejected')
         .map(evalRecord => evalRecord.threadId),
     ])
-    // The rework pool: evals the steward gave up on whose thread has not later resolved.
     const pool = evals.filter(evalRecord =>
       (evalRecord.status === 'failed' || evalRecord.status === 'incomplete')
       && !resolvedThreads.has(evalRecord.threadId),
@@ -650,8 +583,6 @@ export class DshManagerBoard extends TypertRemoteService {
   async ticketList(rawInput?: BoardFilter): Promise<{ readonly tickets: readonly TicketView[] }> {
     const filter = boardFilterSchema.parse(rawInput ?? {})
     const evals: EvalRecord[] = [...this.domain!.table('evals').entries()].map(([, value]) => value)
-    // The batch each ticket's accepting eval covered; the rest of its thread
-    // fans in as context.
     const batchByTicket = new Map<string, readonly string[]>()
     for (const evalRecord of evals) {
       if (evalRecord.status === 'accepted' && evalRecord.ticketId !== undefined) {
@@ -668,7 +599,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return { tickets }
   }
 
-  /** One ticket card with its fanned-in context, for the detail view. */
   ticketView(id: string): TicketView | undefined {
     const record = this.domain!.table('tickets').get(id as never)
     if (record === undefined) return undefined
@@ -677,7 +607,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return this.projectTicket(record, batch, this.pendingAttentionTicketIds(), this.runningDispatchTicketIds(), this.ticketRecords())
   }
 
-  /** Resolve live flow name and step count for in-flight projections; falls back cleanly if removed. */
   private resolveLivePipeline(pipelineId: string): { readonly name: string; readonly stageCount: number } | undefined {
     const svc = this.ctx.get('dshManagerFlow')
     if (svc === undefined) return undefined
@@ -689,7 +618,6 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
-  /** Project one stored record into its wire card, given its accepting batch. */
   private projectTicket(
     record: TicketRecord,
     batch: readonly string[],
@@ -748,14 +676,12 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
-  /** The newest non-tool timeline event, compacted for a card one-liner. */
   private lastActivityOf(ticketId: string): TicketView['lastActivity'] {
     const timeline = this.timelineStore().getTimeline(ticketId as never)
     if (timeline === undefined) return undefined
     return summarizeActivity(timeline.events)
   }
 
-  /** Keep only the tickets matching the combined filter. */
   private filterTickets(tickets: readonly TicketRecord[], filter: BoardFilter): readonly TicketRecord[] {
     const needle = filter.search?.trim().toLowerCase()
     if (filter.connectionId === undefined && filter.projectId === undefined
@@ -774,9 +700,7 @@ export class DshManagerBoard extends TypertRemoteService {
   }
 }
 
-/** The bundle's composition root: one entry, every facility, in order. */
 export class DshManagerBundle extends Service {
-  /** Host facilities the composition root mounts on. */
   static inject = ['storageDomain']
 
   static Config: z<BundleConfig> = BundleConfig
@@ -795,13 +719,9 @@ export class DshManagerBundle extends Service {
     await this.ctx.plugin(DshManagerSources)
     await this.ctx.plugin(DshManagerNotifications)
     await this.ctx.plugin(DshManagerChannel)
-    // The versioned Policy feeds every Eval's input and mints versions on
-    // the user's confirmations and page edits.
     await this.ctx.plugin(DshManagerPolicy)
-    // The UI settings (panel display name) persist independently of the board.
     await this.ctx.plugin(DshManagerSettings)
     const playbookCwd = this.config.executor?.cwd
-    // Declarative YAML SSOT for Flow IR (hot-reloading).
     await this.ctx.plugin(
       DshManagerTeamConfig,
       this.config.teamConfigPath === undefined && playbookCwd === undefined
@@ -811,25 +731,15 @@ export class DshManagerBundle extends Service {
             ...(playbookCwd === undefined ? {} : { playbookCwd }),
           },
     )
-    // Flow IR management, Skill catalog discovery, and Playbook compilation.
     await this.ctx.plugin(
       DshManagerFlow,
       playbookCwd === undefined ? undefined : { playbookCwd },
     )
     await this.ctx.plugin(DshManagerBoard, this.config.executor?.cwd === undefined ? undefined : { flowsCwd: this.config.executor.cwd })
-    // One owner session per ticket: the playbook text is the plan and the
-    // owner coordinates subagents. Registered before the steward routes tickets.
     await this.ctx.plugin(DshManagerOwner)
-    // The Steward drives evals through the agent runtime; it reads the board's
-    // eval store and the sources' trigger facts (both mounted above).
     await this.ctx.plugin(DshManagerSteward, this.config.steward)
-    // The executor dispatches tickets into Executor Sessions; it reads the
-    // board's dispatch store and enqueues durable starts on the effects queue.
     await this.ctx.plugin(DshManagerExecutor, this.config.executor)
-    // The Watchdog sweeps for silent dispatches, failure runs, and dead
-    // connections; its findings surface on the board's 待人工 column.
     await this.ctx.plugin(DshManagerWatchdog, this.config.watchdog)
-    // Optional IM companion bridge: dynamically discovers `ctx.dshIm` and global `tools`.
     await this.ctx.plugin(DshManagerIm)
   }
 }

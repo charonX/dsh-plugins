@@ -1,11 +1,3 @@
-/**
- * Owner seed prompt: everything the owner session must know at kickoff.
- *
- * The prompt carries the ticket facts, the routed playbook prose and a pointer
- * to the source-session context. It deliberately carries no step list, no
- * per-node skills and no retry policy: those are the owner's interpretation of
- * the playbook, so the prompt cannot drift away from what runs.
- */
 import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TicketRecord } from '../board-domain.ts'
@@ -16,7 +8,6 @@ export interface OwnerSeedInput {
   readonly flow: FlowDef
   readonly cwd: string
   readonly scratchDir: string
-  /** Persisted checkout plan, when the ticket runs in an isolated worktree. */
   readonly worktree?: {
     readonly plan: { readonly repoRoot: string; readonly branch: string; readonly baseBranch: string }
     readonly path: string
@@ -41,7 +32,6 @@ function truncateUtf8(text: string, maxBytes: number): { readonly text: string; 
   return { text: `${slice}\n\n[owner-seed: truncated at ${maxBytes} bytes]`, truncated: true }
 }
 
-/** Absolute path of the source-session handoff snapshot, when the ticket has one. */
 export function sourceContextPathOf(scratchDir: string): string {
   return join(scratchDir, 'source-context.md')
 }
@@ -109,7 +99,6 @@ export function buildOwnerSeed(input: OwnerSeedInput): OwnerSeed {
   return truncateUtf8(text, MAX_SEED_BYTES)
 }
 
-/** One-line status hint the runtime appends when a child finishes. */
 export function childFinishedNotice(childName: string, status: string, note: string | undefined): string {
   const detail = note === undefined || note.trim() === ''
     ? ''
@@ -120,7 +109,6 @@ export function childFinishedNotice(childName: string, status: string, note: str
   ].join('\n') + detail
 }
 
-/** One-line status hint the runtime appends after a crash-recovered turn. */
 export function interruptedNotice(reason: string): string {
   return [
     '上一次 owner turn 被中断，runtime 已保留会话与 scratch 产物。',

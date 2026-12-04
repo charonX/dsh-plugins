@@ -1,4 +1,3 @@
-/** The project-mapping config section: the mapping rows plus the add modal. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -8,14 +7,11 @@ import type { MappingsInjected } from './mappings-source.ts'
 import { DshSelect } from './DshSelect.tsx'
 import css from './MappingsPage.module.css'
 
-
-/** Mappings page props derived from the framework and the injected source. */
 export type MappingsPageProps = PropsRuntime<'main'> & InjectFace<MappingsInjected> & PropsLocale<'dshManager'> & {
   /** `embedded` drops the page padding so the settings page can stack sections. */
   readonly variant?: 'page' | 'embedded'
 }
 
-/** Render the mapping rows; adding runs in a modal. */
 export function MappingsPage(props: MappingsPageProps) {
   const { useMappings, onSet, onMappingRemove, onMappingsRetry, t, variant = 'page' } = props
   const snapshot = useMappings(snapshot => snapshot)
@@ -23,6 +19,7 @@ export function MappingsPage(props: MappingsPageProps) {
   const [external, setExternal] = useState('')
   const [projectId, setProjectId] = useState('')
   const [formOpen, setFormOpen] = useState(false)
+  const [submitError, setSubmitError] = useState<string>()
   const formValid = connectionId !== '' && external.trim() !== '' && projectId !== ''
 
   if (snapshot.status === 'error') {
@@ -42,6 +39,7 @@ export function MappingsPage(props: MappingsPageProps) {
 
   const closeForm = (): void => {
     setFormOpen(false)
+    setSubmitError(undefined)
     setConnectionId('')
     setExternal('')
     setProjectId('')
@@ -54,8 +52,10 @@ export function MappingsPage(props: MappingsPageProps) {
       external: external.trim(),
       projectId,
     }
-    void onSet(input).then((created) => {
-      if (created !== undefined) closeForm()
+    setSubmitError(undefined)
+    void onSet(input).then((result) => {
+      if (result.ok) closeForm()
+      else setSubmitError(result.error)
     })
   }
 
@@ -116,8 +116,8 @@ export function MappingsPage(props: MappingsPageProps) {
             onChange={setProjectId}
           />
         </label>
-        {snapshot.lastError !== undefined && snapshot.lastError !== ''
-          ? <p className={css.invalid}>{t('mappings.failed', { reason: snapshot.lastError })}</p>
+        {submitError !== undefined && submitError !== ''
+          ? <p className={css.invalid}>{t('mappings.failed', { reason: submitError })}</p>
           : null}
         <footer className={css.modalFooter}>
           <button type="button" className={css.action} onClick={closeForm}>{t('mappings.cancel')}</button>
@@ -130,7 +130,6 @@ export function MappingsPage(props: MappingsPageProps) {
   )
 }
 
-/** The display name of one mapped project; an unknown id renders as the id itself. */
 function projectName(projects: readonly { readonly id: string; readonly name: string }[], projectId: string): string {
   return projects.find(project => project.id === projectId)?.name ?? projectId
 }

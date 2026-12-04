@@ -1,10 +1,3 @@
-/**
- * The GitLab Connector: PAT authentication over the REST v4 API for
- * connectivity, plus the local `glab` dependency face. Outbound `glab`
- * invocations run with the connection's own instance address and token via
- * environment variables — the user's global glab login is never read or
- * mutated.
- */
 import type { ConnectivityResult, ConnectorConnectivity } from './wire-types.ts'
 import { detectGlab, glabInstallCommand } from './glab-dependency.ts'
 

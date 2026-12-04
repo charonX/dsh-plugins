@@ -1,11 +1,3 @@
-/**
- * System Dashboard Cordis plugin entry.
- * Collects live OS telemetry (CPU, Memory, Network), DSH runtime status,
- * and monitors macOS Wi-Fi connectivity with automatic off/on/reconnect recovery.
- *
- * @module @charonx/dsh-system-dashboard
- */
-
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { expandHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'

@@ -1,10 +1,3 @@
-/**
- * Request audit UI: lists translation batches with cache outcomes, latencies,
- * model routes, and sentence-level drilldowns.
- *
- * @module dsh-immersive-translate/client/AuditView
- */
-
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import type { AuditListResponse, RequestAuditRecord } from '../shared/api.ts'
 import { languageLabel } from '../shared/api.ts'
@@ -91,7 +84,6 @@ export function AuditView({ t }: AuditViewProps): ReactElement {
         </div>
       )}
 
-      {/* Summary Cards */}
       {summary !== undefined && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
           <div style={cardStyle}>
@@ -120,7 +112,6 @@ export function AuditView({ t }: AuditViewProps): ReactElement {
         </div>
       )}
 
-      {/* Record List */}
       {records.length === 0 && !loading && (
         <div style={{ padding: 24, textAlign: 'center', color: COLORS.tertiary, background: COLORS.layer1, borderRadius: COLORS.radiusSm, border: `0.5px solid ${COLORS.border}` }}>
           {t('auditEmpty')}
@@ -141,7 +132,6 @@ export function AuditView({ t }: AuditViewProps): ReactElement {
         </div>
       )}
 
-      {/* Pagination Controls */}
       {total > 0 && (
         <div style={{
           display: 'flex',

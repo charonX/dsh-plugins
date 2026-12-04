@@ -1,42 +1,25 @@
-/** The UI-settings source: the panel's custom display name and its save path. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionGuardView, UiSettingsView } from '../settings/wire-types.ts'
 
-/** The UI-settings snapshot the source publishes; a failed read keeps the error state. */
 export interface UiSettingsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   readonly settings?: UiSettingsView
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface UiSettingsDependencies {
   readonly read: () => Promise<{ ok: boolean; value?: { readonly settings: UiSettingsView }; error?: unknown }>
   readonly save: (input: { title?: string; evalBatchSize?: number; sessionGuard?: SessionGuardView }) => Promise<{ ok: boolean; value?: { readonly settings: UiSettingsView }; error?: unknown }>
-  /** Applied after a successful save or read: the shell overlays the name. */
   readonly onTitleApplied: (title: string | undefined) => void
 }
 
-/** Props injected through the UI-settings slot. */
 export interface UiSettingsInjected {
   readonly hooks: { readonly uiSettings: HostObservable<UiSettingsSnapshot> }
-  /** Save the custom display name; resolves `false` when the host rejected it. */
   readonly onTitleSave: (title: string) => Promise<boolean>
-  /** Save the Steward triage batch size; resolves `false` when the host rejected it. */
   readonly onEvalBatchSizeSave: (evalBatchSize: number) => Promise<boolean>
-  /** Save the session-governor gates; resolves `false` when the host rejected them. */
   readonly onSessionGuardSave: (guard: SessionGuardView) => Promise<boolean>
-  /** Re-read the settings after a failure. */
   readonly onUiSettingsRetry: () => void
 }
 
-/**
- * Create the UI-settings source: the settings read once per subscriber (they
- * rarely change), the save publishes immediately, and every applied title
- * reaches the shell's overlay callback.
- * @param deps - the remote reads, the save, and the title-apply callback.
- * @returns the injected UI-settings face.
- */
 export function createUiSettingsSource(deps: UiSettingsDependencies): UiSettingsInjected {
   let snapshot: UiSettingsSnapshot = { status: 'loading' }
   const listeners = new Set<() => void>()
@@ -65,7 +48,6 @@ export function createUiSettingsSource(deps: UiSettingsDependencies): UiSettings
         getSnapshot: () => snapshot,
         subscribe(listener) {
           listeners.add(listener)
-          // The settings read once per subscriber; there is no polling.
           if (listeners.size === 1) void read()
           return () => {
             listeners.delete(listener)

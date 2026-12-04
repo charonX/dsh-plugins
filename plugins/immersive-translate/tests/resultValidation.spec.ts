@@ -5,6 +5,7 @@ import {
   isUnchangedTranslationResponse,
   isLikelyUntranslatedResponse,
   isValidTranslation,
+  isPlausibleLegacyTranslation,
 } from '../src/resultValidation.ts'
 
 describe('resultValidation', () => {
@@ -56,6 +57,25 @@ describe('resultValidation', () => {
     it('handles non-Chinese target languages', () => {
       expect(isLikelyUntranslatedResponse('Hello', 'Bonjour', 'fr')).toBe(false)
       expect(isLikelyUntranslatedResponse('Hello', 'Hello', 'fr')).toBe(true)
+    })
+  })
+
+  describe('isPlausibleLegacyTranslation', () => {
+    it('keeps translations with Han text and rejects Latin-only answers', () => {
+      const cases: readonly [string, boolean][] = [
+        ['你好', true],
+        ['计算机', true],
+        ['hello 你好', true],
+        ['12345', true],
+        ['hi', true],
+        ['こんにちは', true],
+        ['hello', false],
+        ['Spawn N parallel candidates', false],
+        ['arena', false],
+      ]
+      for (const [text, expected] of cases) {
+        expect(isPlausibleLegacyTranslation(text), text).toBe(expected)
+      }
     })
   })
 

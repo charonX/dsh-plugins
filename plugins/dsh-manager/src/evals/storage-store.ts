@@ -1,19 +1,12 @@
-/**
- * The storage-domain adapter for the eval core: an EvalStorePort over the
- * board domain's tickets and evals tables, plus the arrival-ordered trigger
- * read the backlog derivation needs.
- */
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { boardDomain, EvalRecord, TicketRecord } from '../board-domain.ts'
 import type { EvalStorePort } from './eval-core.ts'
 
-/** The eval store over one open board domain. */
 export interface DomainEvalStore extends EvalStorePort {
   /** Every eval record, oldest start first. */
   listEvalsOrdered(): readonly EvalRecord[]
 }
 
-/** Build the store over one open board domain. */
 export function createDomainEvalStore(domain: Domain<typeof boardDomain>): DomainEvalStore {
   const tickets = domain.table('tickets')
   const evals = domain.table('evals')

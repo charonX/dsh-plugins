@@ -1,9 +1,3 @@
-/**
- * Browser entry of the Dsh Manager bundle: mounts the Remote contribution,
- * then installs the board and connections pages with their sidebar
- * navigation entries through the UI registration, which waits on the
- * mounted namespace.
- */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import remote from '../remote.ts'
 import { registerUi, UI_INJECT } from './register.ts'
@@ -16,7 +10,6 @@ import { registerUi, UI_INJECT } from './register.ts'
  */
 export const inject = ['remote', 'slots', 'locale']
 
-/** Mount the Remote contribution, then register the UI on the same fiber. */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
   const unmountRemote = await ctx.remote.$mount(remote)
   // UI effects dispose before the Remote contribution, mirroring the

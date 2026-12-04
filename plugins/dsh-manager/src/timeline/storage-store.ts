@@ -1,4 +1,3 @@
-/** The timeline store over the board domain's timelines table (one ledger per ticket). */
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { boardDomain } from '../board-domain.ts'
 import type { TicketTimelineRecord, TimelineStorePort } from './timeline-core.ts'

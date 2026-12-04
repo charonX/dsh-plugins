@@ -1,27 +1,14 @@
-/**
- * Deterministic target-repo detection for one ticket.
- *
- * Semantic decisions stay with the Steward (it fills the worktree plan). This
- * module only refuses the silent wrong-root case: a ticket whose text names
- * `repos/<name>` while the plan points at the aggregate workspace. That root is
- * itself a git repo, so nothing fails loudly — the worktree is created there and
- * the sub-repo shows up as an untracked directory, so its changes can never be
- * committed from inside the worktree.
- */
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
-/** The ticket fields whose text names the target repository. */
 export interface TicketTargetText {
   readonly title: string
   readonly mandateScope?: string | undefined
   readonly acceptanceCriteria?: string | undefined
 }
 
-/** How many ancestor levels to probe above a workspace base (workspace -> repos/<name>). */
 const MAX_ANCESTOR_HOPS = 4
 
-/** Ticket prose naming a sibling checkout: `repos/<name>` or `references/<name>`. */
 const NAMED_REPO_PATTERN = /(?:^|[\s`'"(（【[])((?:repos|references)\/[A-Za-z0-9._-]+)/g
 
 export type TargetRepoDetection =
@@ -29,7 +16,6 @@ export type TargetRepoDetection =
   | { readonly kind: 'missing'; readonly relativePath: string; readonly triedPaths: readonly string[] }
   | { readonly kind: 'none' }
 
-/** The first repository path named by the ticket text, in reading order. */
 export function namedRepoTargetOf(text: TicketTargetText): string | undefined {
   const haystack = [text.title, text.mandateScope ?? '', text.acceptanceCriteria ?? ''].join('\n')
   const matches: string[] = []
@@ -44,7 +30,6 @@ function isGitRepo(path: string): boolean {
   return existsSync(join(path, '.git'))
 }
 
-/** Resolve one relative repo path against each base and its ancestors. */
 function resolveNamedRepo(relativePath: string, basePaths: readonly string[]): string | undefined {
   const tried = new Set<string>()
   for (const base of basePaths) {
@@ -87,9 +72,7 @@ export function detectTicketTargetRepo(
 /** Precedence when the plan root, the workspace root, and the ticket text disagree. */
 export interface RepoRootDecision {
   readonly repoRoot: string | undefined
-  /** Set when the dispatch must be refused instead of editing the wrong checkout. */
   readonly targetRepoError?: string
-  /** True when the ticket text overrode a plan/workspace root. */
   readonly corrected: boolean
 }
 

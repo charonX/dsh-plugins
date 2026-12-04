@@ -1,7 +1,3 @@
-/**
- * Registers shared external agent adapters as `ctx.subagents` providers so DSH
- * native sessions can also delegate subagent work through the exact same runtime.
- */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'

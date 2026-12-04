@@ -1,9 +1,3 @@
-/**
- * Host service behind the project-mapping config: persisted external-object
- * → DSH-project mappings over storage-domain, validated against the harness
- * project list on every read and write — a mapping whose project vanished
- * surfaces an explicit error, never a silent skip (spec story 85).
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -20,27 +14,22 @@ export type { MappingView, MappingSetInput, MappingRemoveInput, ProjectRef } fro
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Project-mapping config API served to the Dsh Manager client. */
     dshManagerMappings: DshManagerMappings
   }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
-    /** The addressed mapping does not exist. */
     'dshManager/mapping-not-found': { readonly id: string }
-    /** The mapping's target project does not exist in the harness list. */
     'dshManager/project-not-found': { readonly id: string }
   }
 }
 
-/** Mappings facet configuration. */
 export interface MappingsConfig {}
 
 export const MappingsConfig: z<MappingsConfig> = z.object({})
 
 export class DshManagerMappings extends TypertRemoteService {
-  /** Host services the mappings API reads. */
   static inject = ['storageDomain', 'workspaceRegistry', 'dshManagerConnections']
 
   static Config: z<MappingsConfig> = MappingsConfig
@@ -58,13 +47,11 @@ export class DshManagerMappings extends TypertRemoteService {
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close mappings domain')
   }
 
-  /** The DSH projects the mapping picker offers, straight from the harness list. */
   @Remote
   async projectList(): Promise<{ readonly projects: readonly ProjectRef[] }> {
     return { projects: this.ctx.workspaceRegistry.list().map(workspace => ({ id: workspace.id, name: workspace.title })) }
   }
 
-  /** List every mapping with its validity against the current project list. */
   @Remote
   async mappingList(): Promise<{ readonly mappings: readonly MappingView[] }> {
     const mappings = [...this.domain!.table('mappings').entries()]
@@ -75,18 +62,15 @@ export class DshManagerMappings extends TypertRemoteService {
     })))
     for (const mapping of views) {
       if (!mapping.valid) {
-        // Story 85: a dangling mapping is a loud error, never a silent skip.
         this.ctx.logger?.warn('mapping %s points at missing project %s', mapping.id, mapping.projectId)
       }
     }
     return { mappings: views }
   }
 
-  /** Create or overwrite one external-object → project mapping. */
   @Remote
   async mappingSet(rawInput: MappingSetInput): Promise<MappingView> {
     const input = mappingSetInputSchema.parse(rawInput)
-    // The manual pseudo-connection backs user input and may map to projects.
     if (input.connectionId !== MANUAL_CONNECTION_ID) {
       const connections = await this.ctx.dshManagerConnections.connectionList()
       if (!connections.connections.some(connection => connection.id === input.connectionId)) {
@@ -107,7 +91,6 @@ export class DshManagerMappings extends TypertRemoteService {
     return this.viewOf(record)
   }
 
-  /** Remove one mapping. */
   @Remote
   async mappingRemove(rawInput: MappingRemoveInput): Promise<void> {
     const input = mappingRemoveInputSchema.parse(rawInput)
@@ -115,7 +98,6 @@ export class DshManagerMappings extends TypertRemoteService {
     await this.domain!.table('mappings').delete(input.id as MappingId)
   }
 
-  /** The project one mapped external object belongs to, for host-internal reads. */
   projectOf(connectionId: string, external: string): string | undefined {
     return this.domain!.table('mappings').get(mappingIdOf(connectionId, external) as MappingId)?.projectId
   }
@@ -131,7 +113,6 @@ export class DshManagerMappings extends TypertRemoteService {
     }
   }
 
-  /** A mapping target is valid only while the project exists and its directory is present. */
   private async projectValid(projectId: string): Promise<boolean> {
     const workspace = this.ctx.workspaceRegistry.get(projectId as WorkspaceId)
     if (workspace === undefined) return false

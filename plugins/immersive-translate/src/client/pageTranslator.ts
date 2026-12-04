@@ -1,13 +1,3 @@
-/**
- * Whole-page translation: scan, plan, request, paint, and top up.
- *
- * One instance per page, owned by the browser half rather than by the panel, so
- * closing the panel does not throw away the translations. The panel only reads a
- * snapshot and calls `start`/`restore`; everything stateful lives here.
- *
- * @module dsh-immersive-translate/client/pageTranslator
- */
-
 import { ApiFailure, translate } from './api.ts'
 import {
   applyTranslation,
@@ -24,19 +14,11 @@ import {
 import { planPage, type PageLimits } from '../shared/page.ts'
 import { zh, type MessageKey } from './locales.ts'
 
-/**
- * Filter dirty DOM nodes so nested children are collapsed into their outermost dirty ancestor.
- * @param roots - dirty nodes observed during mutations.
- * @returns minimal set of ancestor elements.
- */
 export function consolidateRoots(roots: Iterable<Node>): Element[] {
   const elements = Array.from(roots).filter((n): n is Element => n instanceof Element && n.isConnected)
   return elements.filter(el => !elements.some(other => other !== el && other.contains(el)))
 }
 
-/**
- * Yield execution to the browser main thread to avoid dropping frames (60fps).
- */
 export async function yieldToMain(): Promise<void> {
   if (typeof scheduler !== 'undefined' && typeof (scheduler as { yield?: () => Promise<void> }).yield === 'function') {
     await (scheduler as { yield: () => Promise<void> }).yield()
@@ -45,19 +27,12 @@ export async function yieldToMain(): Promise<void> {
   }
 }
 
-/** Observable state of page translation. */
 export interface PageState {
-  /** Whether the page is currently translated (and will stay topped up). */
   readonly active: boolean
-  /** Whether a sweep is in flight right now. */
   readonly running: boolean
-  /** Blocks finished in the current sweep. */
   readonly done: number
-  /** Total blocks the current sweep planned. */
   readonly total: number
-  /** Batches finished in the current sweep. */
   readonly batchDone: number
-  /** Total batches the current sweep planned. */
   readonly batchTotal: number
   /** Blocks translated since the page went active; cumulative, not per sweep. */
   readonly translated: number
@@ -65,13 +40,10 @@ export interface PageState {
   readonly error: string | null
 }
 
-/** What a sweep needs from the reader's preferences and the Host limits. */
 export interface PageStartOptions extends PageLimits {
-  /** Destination language tag. */
   readonly targetLanguage: string
 }
 
-/** Idle snapshot; also what `restore` returns to. */
 const IDLE: PageState = {
   active: false,
   running: false,
@@ -83,7 +55,6 @@ const IDLE: PageState = {
   error: null,
 }
 
-/** Coalescing window for DOM mutations, in milliseconds. */
 const SETTLE_MS = 300
 
 /** Page translation kept out of React: DOM attributes plus a stylesheet. */
@@ -106,20 +77,11 @@ export class PageTranslator {
    */
   readonly snapshot = (): PageState => this.state
 
-  /**
-   * Subscribe to state changes.
-   * @param listener - called after every change.
-   * @returns an unsubscribe function.
-   */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
 
-  /**
-   * Start translating the page, or adopt new preferences while already active.
-   * @param options - destination language and the Host's request limits.
-   */
   start(options: PageStartOptions): void {
     const root = pageRoot()
     if (root === null) return
@@ -146,13 +108,11 @@ export class PageTranslator {
     this.update(IDLE)
   }
 
-  /** Watch the page for new or changed text while translation is active. */
   private observe(root: HTMLElement): void {
     this.observer?.disconnect()
     this.observer = new MutationObserver((mutations) => {
       let hasRelevant = false
       for (const mutation of mutations) {
-        // 1. Ignore mutations originating entirely within plugin's own UI or owned subtitles
         const target = mutation.target
         if (target instanceof Element) {
           if (
@@ -170,7 +130,6 @@ export class PageTranslator {
           }
         }
 
-        // 2. Ignore childList mutations where all added and removed nodes are plugin-owned
         if (mutation.type === 'childList') {
           let onlyOwned = true
           for (let i = 0; i < mutation.addedNodes.length; i += 1) {
@@ -194,7 +153,6 @@ export class PageTranslator {
           }
         }
 
-        // 3. Mark dirty root for incremental sweeping
         hasRelevant = true
         const dirtyNode = target instanceof Element ? target : target.parentElement
         if (dirtyNode !== null && dirtyNode.isConnected) {
@@ -206,14 +164,9 @@ export class PageTranslator {
         this.schedule(root)
       }
     })
-    // Only content changes: the plugin's own attribute writes are invisible here
     this.observer.observe(root, { childList: true, characterData: true, subtree: true })
   }
 
-  /**
-   * Coalesce a burst of mutations into one sweep.
-   * @param root - the observed root.
-   */
   private schedule(root: HTMLElement): void {
     if (this.options === null) return
     if (this.timer !== undefined) clearTimeout(this.timer)
@@ -261,13 +214,10 @@ export class PageTranslator {
       }
 
       if (found.length === 0) {
-        // An idle top-up must not look like "nothing was ever translated": keep
-        // the counters, only the in-flight flag changes.
         this.update({ running: false })
         return
       }
 
-      // Prioritize blocks in the viewport over offscreen blocks
       const inViewport: PendingBlock[] = []
       const offscreen: PendingBlock[] = []
       for (const block of found) {
@@ -302,7 +252,6 @@ export class PageTranslator {
       const pendingText = this.t('pageTranslatingPending')
       const activeText = this.t('pageTranslatingActive')
 
-      // Mark all blocks scheduled for translation with advance placeholder
       for (const key of plan.requestOf.keys()) {
         const block = blockOf.get(key)
         if (block !== undefined) {
@@ -323,7 +272,6 @@ export class PageTranslator {
           nextBatchIndex += 1
           const batch = plan.batches[batchIndex]!
 
-          // Highlight blocks in the active batch with loading status
           for (const item of batch) {
             for (const key of plan.blocksByRequest.get(item.id) ?? []) {
               const block = blockOf.get(key)
@@ -375,7 +323,6 @@ export class PageTranslator {
             }
           }
 
-          // Clear any batch blocks that did not receive a translation
           for (const item of batch) {
             for (const key of plan.blocksByRequest.get(item.id) ?? []) {
               const block = blockOf.get(key)
@@ -417,8 +364,6 @@ export class PageTranslator {
     } catch (failure) {
       clearPlaceholders(root)
       if (isAbortError(failure, controller?.signal) || !this.state.active) return
-      // The translations already applied stay: retrying continues where this
-      // sweep stopped, because translated blocks are not requested again.
       this.update({ running: false, active: false, error: failureText(failure) })
       this.disconnect()
     } finally {
@@ -433,7 +378,6 @@ export class PageTranslator {
     }
   }
 
-  /** Stop observing and remove the stylesheet. */
   private disconnect(): void {
     this.observer?.disconnect()
     this.observer = null
@@ -447,10 +391,6 @@ export class PageTranslator {
     this.options = null
   }
 
-  /**
-   * Replace part of the state and notify, skipping no-op notifications.
-   * @param patch - fields to replace.
-   */
   private update(patch: Partial<PageState>): void {
     const next: PageState = { ...this.state, ...patch }
     if (next.active === this.state.active && next.running === this.state.running
@@ -462,12 +402,6 @@ export class PageTranslator {
   }
 }
 
-/**
- * Whether a thrown error represents deliberate cancellation rather than an engine fault.
- * @param failure - caught rejection.
- * @param signal - optional associated AbortSignal.
- * @returns true if the failure was an abort.
- */
 export function isAbortError(failure: unknown, signal?: AbortSignal | null): boolean {
   if (signal?.aborted === true) return true
   if (failure instanceof DOMException && failure.name === 'AbortError') return true
@@ -475,11 +409,6 @@ export function isAbortError(failure: unknown, signal?: AbortSignal | null): boo
   return false
 }
 
-/**
- * Render a failed sweep for the panel.
- * @param failure - anything thrown by the request.
- * @returns one line naming the code and the Host message.
- */
 function failureText(failure: unknown): string {
   if (failure instanceof ApiFailure) return `${failure.code}: ${failure.message}`
   return failure instanceof Error ? failure.message : String(failure)

@@ -1,37 +1,20 @@
-/**
- * Live scan of the managed skill library.
- *
- * Disk is the single source of truth: there is no index or install database.
- * A source is one direct child directory of the library, and it may hold a
- * root-level `SKILL.md`, `skills/<name>/SKILL.md`, or the nested
- * `skills/<category>/<name>/SKILL.md` layout carried over from the reference
- * implementation.
- *
- * @module dsh-skills-manager/library
- */
-
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { parseSkillMarkdown } from './frontmatter.js'
 import type { SkillInvocationPolicy } from './shared/api.js'
 
-/** Minimal logger surface the scan reports unreadable entries through. */
 export interface WarnLogger {
   warn(message: string): void
 }
 
-/** One skill directory discovered below a source. */
 export interface DiscoveredSkillDir {
   /** Directory name: the stable identity inside the source. */
   readonly skillName: string
-  /** Absolute skill directory. */
   readonly dir: string
-  /** Path relative to the source directory. */
   readonly relativePath: string
 }
 
-/** One scanned skill, before manager state is applied. */
 export interface ScannedSkill extends DiscoveredSkillDir {
   readonly name?: string
   readonly description?: string
@@ -41,7 +24,6 @@ export interface ScannedSkill extends DiscoveredSkillDir {
   readonly problem?: string
 }
 
-/** One scanned source, before manager state is applied. */
 export interface ScannedSource {
   readonly slug: string
   readonly dir: string
@@ -75,8 +57,6 @@ export function discoverSkillDirs(sourceDir: string): DiscoveredSkillDir[] {
       results.push({ skillName: entry.name, dir, relativePath })
       continue
     }
-    // A directory without its own SKILL.md is a category; its skills live one
-    // level deeper. Dirs already recognized as skills are never rescanned.
     for (const sub of readDirOrEmpty(dir)) {
       if (!sub.isDirectory()) continue
       const subDir = join(dir, sub.name)
@@ -108,7 +88,6 @@ export function scanLibrary(libraryDir: string, logger: WarnLogger): ScannedSour
     try {
       sources.push(scanSource(entry.name, dir, logger))
     } catch (error) {
-      // One bad source must never fail the whole listing.
       logger.warn(`skills-manager: skipping source ${entry.name}: ${errorMessage(error)}`)
       sources.push({
         slug: entry.name,
@@ -205,7 +184,6 @@ export function readSourceVersion(sourceDir: string, git: boolean): string | und
     const manifest = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8')) as { version?: unknown }
     if (typeof manifest.version === 'string' && manifest.version !== '') return manifest.version
   } catch {
-    // Fall through to the git hash.
   }
   if (!git) return undefined
   try {
@@ -217,7 +195,6 @@ export function readSourceVersion(sourceDir: string, git: boolean): string | und
     }).trim()
     if (described !== '') return described
   } catch {
-    // Fall through to the plain hash.
   }
   try {
     const hash = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {

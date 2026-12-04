@@ -1,9 +1,3 @@
-/**
- * The Skills main-panel page, reached from the left sidebar.
- *
- * @module dsh-skills-manager/client/SkillsPage
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -53,47 +47,38 @@ import {
  */
 export type Translate = TranslateNS<'skills-manager'>
 
-/** Props every section of this tab receives. */
 export interface TranslateProps {
-  /** Localized `t` function of the `skills-manager` namespace. */
   readonly t: Translate
 }
 
 const COLORS = {
-  // Container & Layers
   bgLayer1: 'var(--dsw-alias-bg-layer-1, #f8fafc)',
   bgLayer2: 'var(--dsw-alias-bg-layer-2, #ffffff)',
   bgLayer3: 'var(--dsw-alias-bg-layer-3, #f1f5f9)',
   bgMask: 'var(--dsw-alias-bg-mask-2, rgba(0,0,0,0.45))',
 
-  // Legacy surface aliases
   surface: 'var(--dsw-alias-bg-layer-2, #ffffff)',
   surfaceAlt: 'var(--dsw-alias-bg-layer-1, #f8fafc)',
   surfaceElevated: 'var(--dsw-alias-bg-layer-3, #f1f5f9)',
 
-  // Typography
   text: 'var(--dsw-alias-label-primary, #111827)',
   secondary: 'var(--dsw-alias-label-secondary, #4b5563)',
   tertiary: 'var(--dsw-alias-label-tertiary, #9ca3af)',
 
-  // Border hierarchy (l1 -> l4)
   borderSubtle: 'var(--dsw-alias-border-l1, rgba(0,0,0,0.04))',
   border: 'var(--dsw-alias-border-l2, rgba(0,0,0,0.08))',
   borderInput: 'var(--dsw-alias-border-l3, rgba(0,0,0,0.12))',
   borderStrong: 'var(--dsw-alias-border-l4, rgba(0,0,0,0.18))',
 
-  // Brand & States
   brand: 'var(--dsw-alias-brand-primary, #2563eb)',
   onBrand: 'var(--dsw-alias-label-primary-foreground, #ffffff)',
   error: 'var(--dsw-alias-state-error-primary, #ef4444)',
   success: 'var(--dsw-alias-state-success-primary, #10b981)',
   warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
 
-  // Interactive
   interactiveHover: 'var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04))',
   interactiveActive: 'var(--dsw-alias-interactive-bg-active, rgba(0,0,0,0.08))',
 
-  // Dedicated widgets
   codeBlock: 'var(--dsw-alias-markdown-code-block, #f1f5f9)',
   switchTrack: 'var(--dsw-alias-bg-module-platform, rgba(0,0,0,0.06))',
   switchThumb: 'var(--dsw-alias-switch-thumb, #ffffff)',
@@ -197,7 +182,6 @@ function codeOf(error: unknown): string {
   return error instanceof ApiFailure ? error.code : 'REQUEST_FAILED'
 }
 
-/** Skills management surface: sources, install flow, and project links. */
 export function SkillsPage({ t }: TranslateProps): ReactElement {
   const [snapshot, setSnapshot] = useState<LibrarySnapshot | null>(null)
   const [projects, setProjects] = useState<readonly ProjectLinkView[]>([])
@@ -375,7 +359,6 @@ export function SkillsPage({ t }: TranslateProps): ReactElement {
         boxSizing: 'border-box',
         padding: '24px 28px 48px',
         fontFamily: 'var(--dsw-font-family, inherit)',
-        // Native DSH scrollbar tokens
         ['--dsh-scrollbar-thumb' as string]: 'var(--dsw-alias-scrollbar-bg-l2)',
         ['--dsh-scrollbar-thumb-hover' as string]: 'var(--dsw-alias-scrollbar-hover-l2)',
       }}
@@ -895,7 +878,6 @@ interface ProjectsSectionProps extends TranslateProps {
   onUnlinkEntry(project: string, entry: LinkEntryView): Promise<void>
 }
 
-/** Entries of a project, each row collapsing to one line with its agent names. */
 function ProjectsSection({
   t,
   projects,
@@ -1075,7 +1057,6 @@ function ProjectsSection({
   )
 }
 
-/** Aggregate one entry's link positions into state → agent names. */
 function entryStates(project: ProjectLinkView, entry: LinkEntryView): { state: string; agents: string[] }[] {
   const byState = new Map<string, Set<string>>()
   for (const target of project.targets) {
@@ -1093,7 +1074,6 @@ interface ScanDialogProps extends TranslateProps {
   onImported(): void
 }
 
-/** Scan well-known global skill roots and copy selected skills into the library. */
 function ScanDialog({ t, onClose, onImported }: ScanDialogProps): ReactElement {
   const [scan, setScan] = useState<ScanResponse | null>(null)
   const [loading, setLoading] = useState(true)

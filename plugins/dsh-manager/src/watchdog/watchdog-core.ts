@@ -1,19 +1,11 @@
-/**
- * The Watchdog's decision core: which dispatches stalled, how many
- * consecutive failures a ticket carries, and which findings are already on
- * the board. Pure over plain records — persistence stays in the adapters
- * (ADR-0003).
- */
 import type { DispatchRecord } from '../dispatch/dispatch-core.ts'
 import type { AttentionRecord } from '../attention/attention-core.ts'
 
-/** One anomaly the Watchdog wants a human to see. */
 export interface WatchdogFinding {
   /** Stable anomaly key; the dedupe marker carried in the attention details. */
   key: string
-  /** The ticket the finding is about; `''` when it is bundle-wide. */
-  ticketId: string
-  /** The ask shown on the board. */
+  /** The ticket the finding is about; absent when it is bundle-wide. */
+  ticketId?: string
   question: string
   /** Diagnostic detail; doubles as the dedupe marker. */
   details: string

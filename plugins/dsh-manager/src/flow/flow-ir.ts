@@ -1,13 +1,5 @@
-/**
- * Flow manifest: the playbook identity a ticket is routed by.
- *
- * The manifest is a router artifact only — id/name/when plus the playbook body.
- * Execution, step order, failure handling and skill loading are interpretation
- * work owned by the ticket owner session, never by this repository.
- */
 import { z } from 'zod'
 
-/** One discovered skill manifest across workspace roots and host providers. */
 export interface DiscoveredSkill {
   readonly name: string
   readonly description: string
@@ -15,7 +7,6 @@ export interface DiscoveredSkill {
   readonly source?: 'workspace' | 'host'
 }
 
-/** Provenance of a manifest compiled from a Playbook file. */
 export const flowSourceRefSchema = z.object({
   kind: z.enum(['skill', 'file']),
   ref: z.string().trim().min(1).max(512),
@@ -61,7 +52,6 @@ export function validateFlows(flows: readonly FlowDef[]): readonly FlowDef[] {
   }
   return flows
 }
-
 
 /** @deprecated Transitional: step metadata is being removed with the flow engine. */
 export const AGENT_KINDS = ['builtin', 'claude-code', 'codex', 'agy', 'cursor', 'pi'] as const

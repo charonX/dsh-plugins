@@ -1,7 +1,3 @@
-/**
- * Context window lookup and conservative token estimation fallbacks for
- * external agent backends that do not advertise explicit window sizes or usage.
- */
 import type { ExternalAgentId } from './types.ts'
 
 const ONE_MILLION = 1_000_000

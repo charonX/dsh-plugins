@@ -18,6 +18,7 @@ export {
   buildClaudeStreamUserMessage,
   captureClaudeUsageBaseline,
   checkClaudeRootSudoPreflight,
+  deliverableText,
   isClaudeResumeRejectedText,
   parseClaudeInitResponse,
   parseClaudeLine,

@@ -1,27 +1,18 @@
-/** Sources-and-triggers config-page state: sources, threads, and poll outcomes. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PollOutcome, SourceAddInput, SourceUpdateInput, SourceView, ThreadView } from '../sources/wire-types.ts'
 import type { ConnectionView } from '../connections/wire-types.ts'
 
-/** Whole-page snapshot the triggers source publishes. */
 export interface TriggersSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
-  /** The Source instances. */
   readonly sources?: readonly SourceView[]
-  /** The connections a new Source can attach to. */
   readonly connections?: readonly ConnectionView[]
   /** The threads, most recently updated first. */
   readonly threads?: readonly ThreadView[]
-  /** The triggers of the expanded thread, keyed by thread id. */
   readonly expanded?: { readonly threadId: string; readonly triggers: readonly { id: string; url: string; occurredAt?: number; collectedAt: number }[] }
-  /** The outcome of the last poll button press. */
   readonly lastPoll?: PollOutcome & { readonly sourceId: string }
-  /** Set while a write or poll is in flight. */
   readonly busy?: boolean
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface TriggersRemote {
   sourceList: () => Promise<{ ok: boolean; value?: { readonly sources: readonly SourceView[] }; error?: unknown }>
   sourceAdd: (input: SourceAddInput) => Promise<{ ok: boolean; value?: SourceView; error?: unknown }>
@@ -33,31 +24,17 @@ export interface TriggersRemote {
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
 }
 
-/** Props injected through the triggers slots. */
 export interface TriggersInjected {
   readonly hooks: { readonly triggers: HostObservable<TriggersSnapshot> }
-  /** Add one Source instance; resolves to the created view or `undefined`. */
   readonly onAddSource: (input: SourceAddInput) => Promise<SourceView | undefined>
-  /** Edit one Source instance. */
   readonly onUpdateSource: (input: SourceUpdateInput) => Promise<SourceView | undefined>
-  /** Poll one Source instance immediately. */
   readonly onPoll: (id: string) => Promise<PollOutcome | undefined>
-  /** Remove one Source instance. */
   readonly onRemoveSource: (id: string) => Promise<void>
-  /** Expand one thread to show its triggers. */
   readonly onExpand: (threadId: string) => Promise<void>
-  /** Collapse the expanded thread. */
   readonly onCollapse: () => void
-  /** Re-read everything after a failure. */
   readonly onTriggersRetry: () => void
 }
 
-/**
- * Create the triggers source: reads fold sources, connections, and threads
- * into one snapshot; polls fold their outcome beside the source.
- * @param deps - remote reads and the reset event subscription.
- * @returns the injected triggers face.
- */
 export function createTriggersSource(deps: {
   sources: TriggersRemote['sourceList']
   connections: TriggersRemote['connectionList']
@@ -88,7 +65,6 @@ export function createTriggersSource(deps: {
       connections = connectionResult.ok ? connectionResult.value?.connections : undefined
       threads = threadResult.ok ? threadResult.value?.threads : undefined
     } catch {
-      // any thrown transport failure lands in the error state below
     }
     if (sources === undefined || connections === undefined || threads === undefined) {
       publish({
@@ -169,7 +145,6 @@ export function createTriggersSource(deps: {
         await deps.remove({ id })
         await read()
       } catch {
-        // The row stays; a re-read error surfaces through the status.
       } finally {
         publish({ ...snapshot, busy: false })
       }
@@ -180,7 +155,6 @@ export function createTriggersSource(deps: {
         if (!result.ok || result.value === undefined) return
         publish({ ...snapshot, expanded: { threadId, triggers: result.value.triggers } })
       } catch {
-        // The expansion simply does not open.
       }
     },
     onCollapse: () => {

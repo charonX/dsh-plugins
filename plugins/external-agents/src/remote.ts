@@ -1,8 +1,3 @@
-/**
- * Typert Remote contribution for client <-> host agent selection, per-agent
- * model & reasoning effort selection, permission modes, global CLI configuration,
- * and subscription quota refresh.
- */
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import { z } from 'zod'

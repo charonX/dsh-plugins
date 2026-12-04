@@ -1,10 +1,3 @@
-/**
- * One failure type for every route: the HTTP status and machine code travel
- * together so the client never parses messages.
- *
- * @module dsh-immersive-translate/errors
- */
-
 /** Failure reported to the browser as `{ error: { code, message } }`. */
 export class TranslateError extends Error {
   /**

@@ -1,10 +1,3 @@
-/**
- * Browser half of System Dashboard: registers zh/en dictionaries, the left sidebar icon,
- * and the keyed `main` dashboard panel.
- *
- * @module @charonx/dsh-system-dashboard/client
- */
-
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -54,7 +47,6 @@ export function apply(ctx: Context): void {
               target.openSession(sessionId)
             }
           } catch {
-            // ignore navigation failure
           }
         }
         return <DashboardPage t={t} onOpenSession={handleOpenSession} />

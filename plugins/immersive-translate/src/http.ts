@@ -1,11 +1,3 @@
-/**
- * HTTP surface: one `prefix` route on the Host web server answering the Web
- * Client's JSON requests. Mutating requests are checked against the Host trust
- * rules, because a translation request spends model quota on the user's behalf.
- *
- * @module dsh-immersive-translate/http
- */
-
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
@@ -25,44 +17,24 @@ import type {
   TranslateRequestBody,
 } from './shared/api.js'
 
-/** Largest accepted JSON body: a batch of text units plus bookkeeping. */
 const MAX_BODY_BYTES = 512 * 1024
 
-/** Services and callbacks the routes read. */
 export interface HttpDeps {
-  /** Absolute route prefix without a trailing slash. */
   readonly prefix: string
-  /** Request ceilings shared with the engine. */
   readonly limits: EngineLimits
-  /** Stored reader preferences. */
   readonly prefs: PrefsStore
-  /** Batch payload archive. */
   readonly archive: BatchArchive
-  /** Sentence-level item archive. */
   readonly itemArchive: ItemArchive
-  /** Audit store recording request cache hits, latencies, and model calls. */
   readonly auditStore: AuditStore
-  /** Warning sink. */
   readonly logger: Logger
-  /** Host trust list for non-loopback deployments. */
   readonly trustedHosts: () => readonly string[] | undefined
-  /** Host LLM runtime, read dynamically because it is optional. */
   readonly llm: () => { runtime: LlmRuntime } | undefined
-  /** Host default selection for sessions without one. */
   readonly defaultSelection: () => SelectionView | undefined
-  /** Recorded selection of one bound Session. */
   readonly sessionSelection: (sessionId: string) => SelectionView | undefined
-  /** Provider catalog for the settings selector. */
   readonly catalog: (signal: AbortSignal) => Promise<ProviderGroupView[]>
-  /** Session-log hook for the batch pointer. */
   readonly recordPointer: (sessionId: string, record: TranslateBatchRecord) => Promise<boolean>
 }
 
-/**
- * Build the route handler registered on `ctx.webServer`.
- * @param deps - resolved Host dependencies.
- * @returns the request handler.
- */
 export function createRequestHandler(
   deps: HttpDeps,
 ): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
@@ -225,10 +197,8 @@ async function translate(
     items,
   })
 
-  // 1. Check exact whole-batch replay
   const replay = deps.archive.read(key)
   if (replay !== undefined && replay.cacheable === true) {
-    // Only accept replay if all translatable items in the batch are valid translations
     const replayValid = items.every((item) => {
       const match = replay.results.find(r => r.id === item.id)
       return match !== undefined && isValidTranslation(targetLanguage, item.text, match.text)
@@ -280,7 +250,6 @@ async function translate(
     }
   }
 
-  // 2. Check sentence-level item archive
   const cachedMap = new Map<string, string>()
   const uncachedItems: TranslateItem[] = []
   for (const item of items) {
@@ -292,7 +261,6 @@ async function translate(
     }
   }
 
-  // If every item was found in itemArchive, return immediately without calling LLM
   if (uncachedItems.length === 0) {
     const results: TranslateItem[] = items.map(item => ({
       id: item.id,
@@ -354,7 +322,6 @@ async function translate(
     return
   }
 
-  // 3. Only a cache miss needs the LLM engine
   const engine = deps.llm()
   if (engine === undefined) {
     throw new TranslateError(503, 'ENGINE_UNAVAILABLE', 'the Host LLM service is not mounted')
@@ -401,7 +368,6 @@ async function translate(
   }
   const totalBatchMs = Math.round(performance.now() - batchStarted)
 
-  // Save newly translated items into itemArchive (only if valid translation)
   const newEntries: { text: string; translation: string }[] = []
   const answerMap = new Map(answer.items.map(r => [r.id, r.text]))
   for (const uncached of uncachedItems) {
@@ -412,7 +378,6 @@ async function translate(
   }
   deps.itemArchive.setMany(targetLanguage, newEntries)
 
-  // Combine cached results and new results in request order
   const results: TranslateItem[] = items.map(item => {
     if (cachedMap.has(item.id)) {
       return { id: item.id, text: cachedMap.get(item.id)! }
@@ -446,7 +411,6 @@ async function translate(
     })),
   })
 
-  // Only mark the entire batch cacheable if all items were successfully translated
   const allResultsValid = items.every((item) => {
     const res = results.find(r => r.id === item.id)?.text
     return res !== undefined && isValidTranslation(targetLanguage, item.text, res)
@@ -519,12 +483,6 @@ function requireMethod(method: string, allowed: readonly string[]): void {
   if (!allowed.includes(method)) throw new TranslateError(405, 'METHOD_NOT_ALLOWED', `${method} is not allowed here`)
 }
 
-/**
- * Split a pathname into the segments below one prefix.
- * @param pathname - request path.
- * @param prefix - absolute prefix without a trailing slash.
- * @returns the remaining segments, or undefined when the prefix does not match.
- */
 export function matchSegments(pathname: string, prefix: string): string[] | undefined {
   if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return undefined
   return pathname.slice(prefix.length).split('/').filter(segment => segment !== '')
@@ -564,12 +522,6 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
   response.end(payload)
 }
 
-/**
- * Apply the Host trust rules to one mutating request.
- * @param request - incoming request.
- * @param trustedHosts - extra authorities the deployment declared.
- * @returns whether the request may mutate plugin state.
- */
 export function isTrustedRequest(request: IncomingMessage, trustedHosts: readonly string[] | undefined): boolean {
   const host = request.headers.host
   if (host !== undefined && !isLoopbackAuthority(host) && !isTrustedAuthority(host, trustedHosts ?? [])) {

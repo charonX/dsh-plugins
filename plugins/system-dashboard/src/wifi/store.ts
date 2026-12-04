@@ -1,9 +1,3 @@
-/**
- * Persistence store for Wi-Fi watchdog runtime settings and event log.
- *
- * @module @charonx/dsh-system-dashboard/wifi/store
- */
-
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { WifiEventRecord, WifiSettings } from '../shared/types.ts'
@@ -51,7 +45,6 @@ export class WifiStateStore {
       writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8')
       renameSync(tmp, this.filePath)
     } catch {
-      // Ignore transient persistence errors
     }
   }
 }

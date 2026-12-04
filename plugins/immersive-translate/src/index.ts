@@ -1,10 +1,3 @@
-/**
- * Plugin entry: reader preferences, the model-backed translation engine, and
- * the HTTP route the Web Client calls.
- *
- * @module dsh-immersive-translate
- */
-
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
