@@ -389,14 +389,34 @@ async function runWinPowerShell(script: string, timeout = 5000): Promise<string>
   return stdout
 }
 
+/**
+ * Decode `netsh` bytes that follow the Windows console code page, not the process locale.
+ *
+ * UTF-8 wins when the bytes are valid UTF-8; otherwise the text is a legacy code
+ * page (CP936 on zh-CN, CP437 on en-US), where GBK covers the CJK range and latin1
+ * keeps undecodable bytes readable instead of throwing.
+ * @param bytes - raw process output.
+ * @returns decoded text.
+ */
+export function decodeConsoleOutput(bytes: Uint8Array): string {
+  for (const encoding of ['utf-8', 'gbk']) {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    } catch {
+      continue
+    }
+  }
+  return new TextDecoder('latin1').decode(bytes)
+}
+
 async function runNetsh(args: readonly string[], timeout = 5000): Promise<string> {
   // netsh prints in the console code page; PowerShell with UTF-8 OutputEncoding keeps non-ASCII SSIDs intact.
   const escaped = args.map(a => `'${escapePowerShellSingleQuote(a)}'`).join(' ')
   try {
     return await runWinPowerShell(`& netsh.exe ${escaped}`, timeout)
   } catch {
-    const { stdout } = await execFileAsync('netsh', [...args], { timeout })
-    return stdout
+    const { stdout } = await execFileAsync('netsh', [...args], { timeout, encoding: 'buffer' }) as unknown as { stdout: Buffer }
+    return decodeConsoleOutput(stdout)
   }
 }
 
