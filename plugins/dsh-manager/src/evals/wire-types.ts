@@ -18,7 +18,6 @@ export interface DecisionView {
   readonly ticketId?: string
   /** Prerequisites the intake declared; the applied set lives on `ticket.dependsOn`. */
   readonly dependsOn?: readonly string[]
-  readonly parentTicketId?: string
   readonly strength?: 'explicit' | 'inferred'
   readonly scope?: string
   readonly supersededBy?: string

@@ -170,15 +170,18 @@ export class DshManagerBoard extends TypertRemoteService {
   /**
    * Patch the owner-routing fields on a ticket. The owner runtime is the only
    * writer of `ownerSessionId`/`state`; humans may set `playbookId` earlier.
+   * `flow` is accepted so a playbook binding can annotate its single-stage
+   * pipeline in the same durable write.
    */
   async patchTicket(
     id: string,
-    patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state'>>,
+    patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state' | 'flow'>>,
   ): Promise<TicketRecord | undefined> {
     const record = this.domain!.table('tickets').get(id as never)
     if (record === undefined) return undefined
     const updated: TicketRecord = { ...record, ...patch, updatedAt: Date.now() }
     await this.domain!.table('tickets').put(id as never, updated)
+    if (patch.flow !== undefined) await this.touchFlowMirror(id)
     return updated
   }
 

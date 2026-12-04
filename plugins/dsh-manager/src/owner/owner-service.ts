@@ -375,11 +375,9 @@ export class DshManagerOwner extends Service {
         const flow = self.flows.require(args.flowId)
         if (!flow.enabled) throw new Error(`playbook ${flow.id} is disabled`)
         const steward = self.ctx.get('dshManagerSteward') as { bindPlaybook?(ticketId: string, flowId: string): Promise<void> } | undefined
-        if (steward?.bindPlaybook !== undefined) {
-          await steward.bindPlaybook(ticket.id, flow.id)
-        } else {
-          await self.board.patchTicket(ticket.id, { playbookId: flow.id } as never)
-        }
+        // The steward owns the serialized write; without it there is no safe path.
+        if (steward?.bindPlaybook === undefined) throw new Error('dshManagerSteward is unavailable; cannot bind a playbook')
+        await steward.bindPlaybook(ticket.id, flow.id)
         await self.writePhase(ticket, self.scratchDirOf(ticket), 'running', undefined, `playbook：${flow.name}（${args.rationale}）`)
         return { flowId: flow.id, name: flow.name, body: flow.body }
       },
@@ -504,10 +502,13 @@ export class DshManagerOwner extends Service {
     currentStep?: string,
   ): Promise<void> {
     const current = await ownerRecordOf(scratchDir, ticket.id)
+    // The caller may hold a pre-binding snapshot; the record and the phase
+    // patch must describe the ticket as it is now.
+    const latest = this.board.ticketRecord(ticket.id) ?? ticket
     const record: OwnerRecord = {
       ticketId: ticket.id,
-      sessionId: (current?.sessionId ?? ticket.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as string,
-      flowId: ticket.playbookId ?? 'code-dev',
+      sessionId: (current?.sessionId ?? latest.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as string,
+      flowId: latest.playbookId ?? 'code-dev',
       phase,
       ...((currentStep ?? current?.currentStep) === undefined ? {} : { currentStep: (currentStep ?? current?.currentStep) as string }),
       startedAt: current?.startedAt ?? Date.now(),
@@ -517,13 +518,13 @@ export class DshManagerOwner extends Service {
     }
     await putOwnerRecord(scratchDir, record)
     const state = phase === 'closed'
-      ? (effectiveClosePolicy(ticket, undefined) === 'auto' ? 'ended' : 'attention')
+      ? (effectiveClosePolicy(latest, undefined) === 'auto' ? 'ended' : 'attention')
       : phase === 'awaiting_human' || phase === 'interrupted'
         ? 'attention'
         : 'running'
-    await this.board.patchTicket(ticket.id, { state }).catch(() => {})
-    if (summary !== undefined) {
-      this.ctx.logger?.info('dsh-manager: ticket %s finished: %s', ticket.id, summary)
+    await this.board.patchTicket(latest.id, { state }).catch(() => {})
+    if (summary !== undefined && phase === 'closed') {
+      this.ctx.logger?.info('dsh-manager: ticket %s finished: %s', latest.id, summary)
     }
   }
 }

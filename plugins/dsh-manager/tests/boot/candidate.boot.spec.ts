@@ -170,12 +170,17 @@ test(
     const fallback = await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)
     expect(fallback).toBeTypeOf('string')
     expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(fallback)
+    // The playbook is annotated as a one-stage pipeline so stage-aware surfaces stay live.
+    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow).toMatchObject({
+      pipelineId: fallback, stageIndex: 0, stageCount: 1,
+    })
     // Already bound: the fallback never overwrites an explicit choice.
     expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(fallback)
     const other = ctx.dshManagerFlow.list().find(flow => flow.enabled && flow.id !== fallback)
     if (other !== undefined) {
       await ctx.dshManagerSteward.bindPlaybook(tickets[0]!.id, other.id)
       expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(other.id)
+      expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow?.pipelineId).toBe(other.id)
       expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(other.id)
     }
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(1)
@@ -243,8 +248,14 @@ test(
       { title: 'Land the prerequisite', scope: 'the dependency this ticket waits for' },
       Date.now(),
     )
-    // Entering through the real direct-handoff path is what records the intake.
-    await ctx.dshManagerSteward.routeDirectTicket(prereq.id)
+    // Two concurrent hand-offs of the same ticket: one intake row, one owner.
+    await Promise.all([
+      ctx.dshManagerSteward.routeDirectTicket(prereq.id),
+      ctx.dshManagerSteward.routeDirectTicket(prereq.id),
+    ])
+    const ownerStarts = (await ctx.dshManagerSteward.stewardStatus()).activity
+      .filter(entry => entry.text.includes('owner start') && entry.text.includes(prereq.id))
+    expect(ownerStarts).toHaveLength(1)
     const adapter = new ScriptedAdapter(Array.from({ length: 8 }, () => stewardTurn('inferred', [prereq.id])))
     ctx.llm.registerAdapter(['mock'], adapter)
     const connection = await ctx.dshManagerConnections.connectionAdd({
@@ -269,10 +280,20 @@ test(
     const confirmation = (await ctx.dshManagerSteward.listDecisions())
       .find(record => record.evalId === evalId && record.action === 'accept')
     expect(confirmation?.dependsOn).toEqual([prereq.id])
+    const evalView = (await ctx.dshManagerSteward.evalList({})).evals.find(view => view.id === evalId)
+    expect(evalView?.decision?.dependsOn).toEqual([prereq.id])
     // The eval decision stays on the eval ledger, never in the direct intake list.
     const intakes = (await ctx.dshManagerSteward.intakeList()).intakes
     expect(intakes.some(entry => entry.ticketId === minted?.id)).toBe(false)
     expect(intakes.some(entry => entry.ticketId === prereq.id && entry.origin === 'direct')).toBe(true)
+    // A later route of the started ticket is a no-op for both ledger and owner.
+    await ctx.dshManagerSteward.routeDirectTicket(prereq.id)
+    const afterReroute = (await ctx.dshManagerSteward.intakeList()).intakes
+      .filter(entry => entry.ticketId === prereq.id)
+    expect(afterReroute).toHaveLength(1)
+    const startsAfterReroute = (await ctx.dshManagerSteward.stewardStatus()).activity
+      .filter(entry => entry.text.includes('owner start') && entry.text.includes(prereq.id))
+    expect(startsAfterReroute).toHaveLength(1)
 
     // A follow-up intake keeps the parent link, so the ledger reads as a chain.
     const follow = await ctx.dshManagerBoard.mintFollowUp(

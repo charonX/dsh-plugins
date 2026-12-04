@@ -10,7 +10,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { resolveAgentModelOptions } from './agent-model-options.ts'
-import type { EvalRecord, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
+import type { EvalRecord, TicketFlow, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
 import { effectiveClosePolicy, mergeApproval } from './review/close-policy.ts'
 import { abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
 import {
@@ -101,6 +101,11 @@ const DEFAULT_TICK_MS = 5_000
 const FLOW_ADVANCE_EFFECT_KIND = 'flow-advance'
 
 const DEFAULT_EVAL_TIMEOUT_MS = 120_000
+
+/** A playbook is executed as one stage; annotate it so stage-aware surfaces stay live. */
+function playbookFlowOf(flow: FlowDef): TicketFlow {
+  return { pipelineId: flow.id, pipelineName: flow.name, stageIndex: 0, stageCount: 1 }
+}
 
 function describePayload(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
@@ -426,6 +431,7 @@ export class DshManagerSteward extends TypertRemoteService {
         action: decisionRecord.action,
         origin: decisionRecord.origin,
         ...(decisionRecord.ticketId === undefined ? {} : { ticketId: decisionRecord.ticketId }),
+        ...(decisionRecord.dependsOn === undefined ? {} : { dependsOn: decisionRecord.dependsOn }),
         strength: decisionRecord.strength,
         ...(decisionRecord.scope === undefined ? {} : { scope: decisionRecord.scope }),
         ...(decisionRecord.supersededBy === undefined ? {} : { supersededBy: decisionRecord.supersededBy }),
@@ -817,7 +823,9 @@ export class DshManagerSteward extends TypertRemoteService {
       .some(([, record]) => record.ticketId === ticket.id && (record.origin === 'direct' || record.origin === 'follow'))
     if (already) return
     const record: DecisionRecord = {
-      id: crypto.randomUUID(),
+      // Deterministic id: two concurrent routes for the same ticket converge on
+      // one row instead of racing two random ids past the dedupe read.
+      id: `intake-${ticket.id}`,
       origin: ticket.followUpOf === undefined ? 'direct' : 'follow',
       ticketId: ticket.id,
       threadId: ticket.threadId,
@@ -871,7 +879,10 @@ export class DshManagerSteward extends TypertRemoteService {
       const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
       const chosen = pickPlaybookFor(ticket, flows)
       if (chosen === undefined) return undefined
-      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: chosen.id } as never)
+      await this.ctx.dshManagerBoard.patchTicket(ticketId, {
+        playbookId: chosen.id,
+        ...(ticket.flow === undefined ? { flow: playbookFlowOf(chosen) } : {}),
+      })
       this.note('eval-decision', `playbook fallback · ${chosen.id} · ${ticketId}`)
       return chosen.id
     })
@@ -887,7 +898,15 @@ export class DshManagerSteward extends TypertRemoteService {
       if (!known) throw new Error(`playbook ${flowId} is missing or disabled`)
       const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
       if (ticket === undefined || ticket.playbookId === flowId) return
-      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: flowId } as never)
+      const flow = this.ctx.dshManagerFlow.list().find(item => item.id === flowId)
+      if (flow === undefined) throw new Error(`playbook ${flowId} does not exist`)
+      // Follow the playbook when the annotation is ours; never rewrite a legacy
+      // multi-stage pipeline that merely shares the ticket.
+      const annotate = ticket.flow === undefined || ticket.flow.pipelineId === ticket.playbookId
+      await this.ctx.dshManagerBoard.patchTicket(ticketId, {
+        playbookId: flow.id,
+        ...(annotate ? { flow: playbookFlowOf(flow) } : {}),
+      })
     })
   }
 
@@ -899,16 +918,45 @@ export class DshManagerSteward extends TypertRemoteService {
     return run
   }
 
+  private routeLocks = new Map<string, Promise<void>>()
+  private dispatched = new Set<string>()
+
+  /**
+   * Dispatch one ticket at most once: concurrent routes (direct mint + eval
+   * accept, or a double IM delivery) are serialized per ticket and the second
+   * run observes the started ticket instead of seeding a second owner.
+   */
   private async routeAndDispatch(ticketId: string): Promise<void> {
+    const previous = this.routeLocks.get(ticketId) ?? Promise.resolve()
+    const run = previous.then(() => this.dispatch(ticketId), () => this.dispatch(ticketId))
+    this.routeLocks.set(ticketId, run.catch(() => undefined))
+    await run
+  }
+
+  private async dispatch(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return
+    if (this.dispatched.has(ticketId) || ticket.ownerSessionId !== undefined || ticket.state === 'running') {
+      this.note('eval-decision', `already started · ${ticketId}`)
+      return
+    }
     const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
     if (waitingOn.length > 0) {
       this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${ticketId}`)
       return
     }
     this.note('eval-decision', `owner start · ${ticket.playbookId ?? 'owner picks playbook'} · ${ticketId}`)
+    // Marked synchronously: a queued concurrent route reads this set before the
+    // owner session becomes visible on the ticket. A failed start clears it so a
+    // later retry can dispatch again.
+    this.dispatched.add(ticketId)
     void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
+      this.dispatched.delete(ticketId)
+      // The owner may have persisted its session binding before failing; clear
+      // it so the next route can start over instead of reading "already started".
+      void this.ctx.dshManagerBoard
+        .patchTicket(ticketId, { ownerSessionId: undefined, state: 'todo' })
+        .catch(() => undefined)
       this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${String(error)}`)
     })
   }
