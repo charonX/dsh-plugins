@@ -67,4 +67,14 @@ describe('playbook-compiler', () => {
     expect(changed.cacheHit).toBe(false)
     expect(changed.flow.body).toContain('Extra step.')
   })
+
+  test('preserves requiresVerdict: false from frontmatter for non-code playbooks', async () => {
+    const res = await compilePlaybookToFlow({
+      kind: 'file',
+      ref: 'investigation.md',
+      content: '---\nid: investigation\nname: Read-only investigation\nwhen: read-only\nrequiresVerdict: false\n---\n# Investigation\n',
+      now: 300,
+    })
+    expect(res.flow.requiresVerdict).toBe(false)
+  })
 })

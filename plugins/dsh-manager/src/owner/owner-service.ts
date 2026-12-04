@@ -13,6 +13,7 @@ import type { TicketRecord } from '../board-domain.ts'
 import { resolveTaskScratchDir } from '../dispatch/scratch-artifacts.ts'
 import type { FlowDef } from '../flow/flow-ir.ts'
 import { buildOwnerSeed, interruptedNotice } from './owner-prompt.ts'
+import { checkOwnerVerdictGate, resolveOwnerContracts } from './owner-contracts.ts'
 import { ownerRecordOf, putOwnerRecord } from './owner-state.ts'
 import { ownerSessionAnchor, ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
 import { effectiveClosePolicy } from '../review/close-policy.ts'
@@ -121,11 +122,15 @@ export class DshManagerOwner extends Service {
   async startTicket(ticketId: string): Promise<OwnerSessionView> {
     const ticket = this.requireTicket(ticketId)
     const prepared = await this.ensureAgent(ticket)
+    const contracts = await resolveOwnerContracts(prepared.cwd)
     const seed = buildOwnerSeed({
       ticket,
       flow: this.flowOf(ticket),
       cwd: prepared.cwd,
       scratchDir: prepared.scratchDir,
+      ownerRulesText: contracts.ownerText,
+      ownerRulesPath: contracts.ownerPath,
+      workerRulesPath: contracts.workerPath,
       ...(ticket.worktree?.repoRoot === undefined || ticket.worktree.branch === undefined
         ? {}
         : {
@@ -182,6 +187,15 @@ export class DshManagerOwner extends Service {
     const ticket = this.board.ticketRecord(ticketId)
     if (ticket === undefined) throw new Error(`dsh-manager: ticket ${ticketId} does not exist`)
     return ticket
+  }
+
+  private optionalFlowOf(ticket: TicketRecord): FlowDef | undefined {
+    const flowId = ticket.playbookId ?? 'code-dev'
+    try {
+      return this.flows.require(flowId)
+    } catch {
+      return undefined
+    }
   }
 
   private flowOf(ticket: TicketRecord): FlowDef {
@@ -339,6 +353,31 @@ export class DshManagerOwner extends Service {
     })
   }
 
+  /**
+   * Attempt to finish an owner ticket after verifying any required `verdict.md` gate.
+   */
+  async finishTicketFromOwner(ticketId: string, summary: string): Promise<{ readonly closed: boolean; readonly blockedReason?: string }> {
+    const ticket = this.requireTicket(ticketId)
+    const scratchDir = this.scratchDirOf(ticket)
+    const flow = this.optionalFlowOf(ticket)
+    const gate = await checkOwnerVerdictGate({ scratchDir, requiresVerdict: flow?.requiresVerdict })
+    if (!gate.ok) {
+      return { closed: false, blockedReason: gate.reason ?? 'verdict gate failed' }
+    }
+    const closed = effectiveClosePolicy(ticket, undefined) === 'auto'
+    await this.writePhase(ticket, scratchDir, 'closed', undefined, summary)
+    if (!closed) {
+      const attention = await askAttention(this.board.attentionStore(), {
+        ticketId: ticket.id,
+        dispatchId: '',
+        question: 'owner 已完成，验收并关闭工单？',
+        details: summary,
+      }, Date.now())
+      await this.notify(attention)
+    }
+    return { closed }
+  }
+
   private finishTool(ticket: TicketRecord) {
     const self = this
     return defineTool({
@@ -348,22 +387,23 @@ export class DshManagerOwner extends Service {
         summary: { type: 'string', required: true, description: 'What changed, how it was proven, and what is left.' },
       },
       output: {
-        schema: { type: 'object', additionalProperties: false, properties: { closed: { type: 'boolean' } } },
-        render: (_args, value) => [{ type: 'text', text: value.closed ? 'ticket closed' : 'ticket awaiting acceptance' }],
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            closed: { type: 'boolean' },
+            blockedReason: { type: 'string' },
+          },
+        },
+        render: (_args, value) => [{
+          type: 'text',
+          text: typeof value.blockedReason === 'string' && value.blockedReason !== ''
+            ? `blocked: ${value.blockedReason}`
+            : (value.closed ? 'ticket closed' : 'ticket awaiting acceptance'),
+        }],
       },
       async execute(args) {
-        const closed = effectiveClosePolicy(ticket, undefined) === 'auto'
-        await self.writePhase(ticket, self.scratchDirOf(ticket), 'closed', undefined, args.summary)
-        if (!closed) {
-          const attention = await askAttention(self.board.attentionStore(), {
-            ticketId: ticket.id,
-            dispatchId: '',
-            question: 'owner 已完成，验收并关闭工单？',
-            details: args.summary,
-          }, Date.now())
-          await self.notify(attention)
-        }
-        return { closed }
+        return await self.finishTicketFromOwner(ticket.id, args.summary)
       },
     })
   }

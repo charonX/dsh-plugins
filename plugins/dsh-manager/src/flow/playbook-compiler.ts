@@ -97,12 +97,15 @@ export async function compilePlaybookToFlow(input: CompilePlaybookInput): Promis
     ? slugifyId(metaString(meta, 'id')!, input.flowId ?? refBase)
     : input.flowId ?? slugifyId(refBase, 'playbook')
 
+  const requiresVerdict = typeof meta['requiresVerdict'] === 'boolean' ? meta['requiresVerdict'] : undefined
+
   const flow = flowDefSchema.parse({
     id,
     name,
     enabled: input.existingFlow?.enabled ?? true,
     when,
     body: body.trim(),
+    ...(requiresVerdict === undefined ? {} : { requiresVerdict }),
     source: { kind: input.kind, ref: input.ref, hash, compiledAt: now },
     createdAt: input.existingFlow?.createdAt ?? now,
     updatedAt: now,

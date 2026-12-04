@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { removeTicketWorktree, runGit } from './worktree.ts'
 
@@ -23,6 +24,74 @@ export async function withProjectLandingLock<T>(projectKey: string, fn: () => Pr
       projectLocks.delete(key)
     }
   }
+}
+
+export interface BranchPatchIdResult {
+  readonly ok: boolean
+  readonly hasChanges: boolean
+  readonly patchId?: string
+  readonly mergeBase?: string
+  readonly headSha?: string
+  readonly error?: string
+}
+
+/**
+ * Normalize a unified diff the way `git patch-id --stable` does (ignoring line-number
+ * hunk offsets and blob index hashes) so non-conflicting rebases keep the same patch id.
+ */
+function canonicalizeDiffForPatchId(rawDiff: string): string {
+  const chunks: string[] = []
+  let current: string[] = []
+  for (const line of rawDiff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      if (current.length > 0) chunks.push(current.join('\n'))
+      current = [line]
+      continue
+    }
+    if (line.startsWith('index ')) continue
+    if (line.startsWith('@@ ')) {
+      current.push('@@')
+      continue
+    }
+    current.push(line)
+  }
+  if (current.length > 0) chunks.push(current.join('\n'))
+  return chunks.sort().join('\n')
+}
+
+/**
+ * Compute a rebase-stable patch id for `headRef` relative to `targetBranch` without
+ * relying on shell pipes, so callers can decide whether an existing verdict still covers the patch.
+ */
+export async function computeBranchPatchId(
+  subprocess: SubprocessRuntime,
+  cwd: string,
+  targetBranch: string,
+  headRef = 'HEAD',
+): Promise<BranchPatchIdResult> {
+  const [headRes, baseRes] = await Promise.all([
+    runGit(subprocess, 'git', ['rev-parse', '--verify', '--quiet', headRef], cwd),
+    runGit(subprocess, 'git', ['merge-base', headRef, targetBranch], cwd),
+  ])
+  if (headRes.exitCode !== 0 || baseRes.exitCode !== 0) {
+    return {
+      ok: false,
+      hasChanges: false,
+      error: baseRes.stderr.trim() || headRes.stderr.trim() || `cannot resolve ${headRef} against ${targetBranch}`,
+    }
+  }
+  const headSha = headRes.stdout.trim()
+  const mergeBase = baseRes.stdout.trim()
+  const diffRes = await runGit(subprocess, 'git', ['diff', '--no-color', '--full-index', '--binary', `${mergeBase}..${headSha}`], cwd)
+  if (diffRes.exitCode !== 0) {
+    return { ok: false, hasChanges: false, mergeBase, headSha, error: diffRes.stderr.trim() || 'git diff failed' }
+  }
+  const canonical = canonicalizeDiffForPatchId(diffRes.stdout)
+  if (canonical.trim() === '') {
+    return { ok: true, hasChanges: false, mergeBase, headSha }
+  }
+  const patchId = createHash('sha256').update(canonical, 'utf8').digest('hex')
+  return { ok: true, hasChanges: true, patchId, mergeBase, headSha }
 }
 
 export interface RebaseStatusResult {
