@@ -2,6 +2,7 @@ import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionAddInput, ConnectionUpdateInput, ConnectionView } from '../connections/wire-types.ts'
 import type { ConnectivityResult } from '../connections/wire-types.ts'
 
+export interface ConnectionsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   /** Present once a list read has succeeded; a failed read keeps the last one. */
   readonly connections?: readonly ConnectionView[]
