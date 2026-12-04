@@ -22,6 +22,7 @@
   },
   "files": [
     "lib",
+    "contracts",
     "playbooks",
     "cordis.patch.yml",
     "locale/*.json",

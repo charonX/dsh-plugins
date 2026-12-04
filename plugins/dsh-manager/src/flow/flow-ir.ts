@@ -28,6 +28,7 @@ export const flowDefSchema = z.object({
   enabled: z.boolean().default(true),
   when: z.string().trim().min(1).max(2000),
   body: z.string().max(200_000).default(''),
+  requiresVerdict: z.boolean().optional(),
   /** @deprecated Transitional: outgoing step engine, removed with the flow engine. */
   steps: z.array(z.any()).default([]),
   /** @deprecated Transitional: outgoing layout hint. */
@@ -119,6 +120,7 @@ export const flowInputSchema = z.object({
   enabled: z.boolean().optional(),
   when: z.string().trim().min(1).max(2000),
   body: z.string().max(200_000).default(''),
+  requiresVerdict: z.boolean().optional(),
   /** @deprecated Transitional: outgoing step engine, removed with the flow engine. */
   steps: z.array(z.any()).default([]),
   /** @deprecated Transitional: outgoing layout hint. */

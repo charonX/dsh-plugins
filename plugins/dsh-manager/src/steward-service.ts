@@ -956,7 +956,7 @@ export class DshManagerSteward extends TypertRemoteService {
       this.note('eval-failed', `flow ${pick.flowId} vanished · ${ticketId}`, routePromptId)
       return
     }
-    if (flow !== undefined && flow.steps.length === 0 && pick.nodes === undefined) {
+    if (flow !== undefined && flow.body.trim() === '' && flow.steps.length === 0 && pick.nodes === undefined) {
       this.note('eval-failed', `flow ${flow.name} is empty · ${ticketId}`, routePromptId)
       return
     }

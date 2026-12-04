@@ -8,6 +8,9 @@ export interface OwnerSeedInput {
   readonly flow: FlowDef
   readonly cwd: string
   readonly scratchDir: string
+  readonly ownerRulesText?: string
+  readonly ownerRulesPath?: string
+  readonly workerRulesPath?: string
   readonly worktree?: {
     readonly plan: { readonly repoRoot: string; readonly branch: string; readonly baseBranch: string }
     readonly path: string
@@ -89,12 +92,24 @@ export function buildOwnerSeed(input: OwnerSeedInput): OwnerSeed {
     '',
     '## 运行规则',
     '',
-    '- 节点一律用 `subagent` 执行；子代理结束时你会收到通知，读它的结论再决定下一步。',
-    '- 需要人决定或确认时调用 `ask_user`，不要在无人值守时自行越过审批。',
-    '- 合并、发布、删除等不可逆动作必须走人工审批；`local_merge_branch` 目标为 `test`。',
-    '- 完成后调用 `finish_ticket` 写结论；报告要能被别的人复跑，而不是「已完成」。',
-    '- 保持上下文精炼：大段输出落 `scratch`，需要时再读文件。',
   )
+  if (input.ownerRulesText !== undefined && input.ownerRulesText.trim() !== '') {
+    if (input.ownerRulesPath !== undefined && input.ownerRulesPath !== '') {
+      lines.push(`契约来源：\`${input.ownerRulesPath}\``, '')
+    }
+    lines.push(input.ownerRulesText.trim())
+  } else {
+    lines.push(
+      '- 节点一律用 `subagent` 执行；子代理结束时你会收到通知，读它的结论再决定下一步。',
+      '- 需要人决定或确认时调用 `ask_user`，不要在无人值守时自行越过审批。',
+      '- 合并、发布、删除等不可逆动作必须走人工审批；`local_merge_branch` 目标为 `test`。',
+      '- 完成后调用 `finish_ticket` 写结论；报告要能被别的人复跑，而不是「已完成」。',
+      '- 保持上下文精炼：大段输出落 `scratch`，需要时再读文件。',
+    )
+  }
+  if (input.workerRulesPath !== undefined && input.workerRulesPath !== '') {
+    lines.push('', `- 派发任何 \`subagent\` 时，kickoff 首行必须写明先读取 \`${input.workerRulesPath}\`。`)
+  }
   const text = lines.join('\n').replace(/\n{3,}/g, '\n\n')
   return truncateUtf8(text, MAX_SEED_BYTES)
 }

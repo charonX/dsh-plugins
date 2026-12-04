@@ -81,4 +81,25 @@ describe('owner seed prompt', () => {
     expect(notice).toContain('claude-code · research')
     expect(notice).toContain('found root cause')
   })
+
+  test('uses dynamic ownerRulesText and workerRulesPath when supplied', async () => {
+    const scratchDir = await mkdtemp(join(tmpdir(), 'owner-seed-'))
+    try {
+      const seed = buildOwnerSeed({
+        ticket,
+        flow,
+        cwd: '/repo/wt',
+        scratchDir,
+        ownerRulesText: '- 自定义外置 Owner 契约第一条',
+        ownerRulesPath: '/ws/skills/do/owner.md',
+        workerRulesPath: '/ws/skills/do/worker.md',
+      })
+      expect(seed.text).toContain('契约来源：`/ws/skills/do/owner.md`')
+      expect(seed.text).toContain('自定义外置 Owner 契约第一条')
+      expect(seed.text).toContain('/ws/skills/do/worker.md')
+      expect(seed.text).not.toContain('节点一律用 `subagent` 执行')
+    } finally {
+      await rm(scratchDir, { recursive: true, force: true })
+    }
+  })
 })

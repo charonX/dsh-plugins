@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import type { SubprocessHandle, SubprocessRuntime, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { afterAll, describe, expect, test } from 'vitest'
 import { discoverProjectLandingFacts, formatLandingDiscoveryPromptLines } from '../../src/dispatch/landing-discovery.ts'
-import { checkBranchRebaseStatus, createMrOrPr, localMergeBranch, pushBranch, withProjectLandingLock } from '../../src/dispatch/landing-ops.ts'
+import { checkBranchRebaseStatus, computeBranchPatchId, createMrOrPr, localMergeBranch, pushBranch, withProjectLandingLock } from '../../src/dispatch/landing-ops.ts'
 import { ensureTicketWorktree, worktreeBranchFor } from '../../src/dispatch/worktree.ts'
 
 const tempDirs: string[] = []
@@ -298,5 +298,44 @@ describe('adaptive landing discovery & git landing ops', () => {
     expect(testFiles).toContain('feature.txt')
     const mainFiles = await git(subprocess, repoDir, 'ls-tree', '--name-only', mainBranch)
     expect(mainFiles).not.toContain('feature.txt')
+  })
+
+  test('computeBranchPatchId stays identical after a line-shifting rebase and changes on patch edits', async () => {
+    const { subprocess, repoDir } = await createSeededRepo('dsh-land-patchid-')
+    await writeFile(join(repoDir, 'app.ts'), 'line1\nline2\nline3\nline4\nline5\n', 'utf8')
+    await git(subprocess, repoDir, 'add', 'app.ts')
+    await git(subprocess, repoDir, 'commit', '-m', 'seed app')
+
+    await git(subprocess, repoDir, 'checkout', '-b', 'feat-patch')
+    await writeFile(join(repoDir, 'app.ts'), 'line1\nline2\nline3\nline4\nline5-edited\n', 'utf8')
+    await git(subprocess, repoDir, 'add', 'app.ts')
+    await git(subprocess, repoDir, 'commit', '-m', 'feat edit')
+
+    const before = await computeBranchPatchId(subprocess, repoDir, 'main')
+    expect(before.ok).toBe(true)
+    expect(before.hasChanges).toBe(true)
+    expect(before.patchId).toBeTruthy()
+
+    // Advance main at the top of app.ts so rebasing shifts hunk line numbers without conflicting.
+    await git(subprocess, repoDir, 'checkout', 'main')
+    await writeFile(join(repoDir, 'app.ts'), 'header\nline1\nline2\nline3\nline4\nline5\n', 'utf8')
+    await git(subprocess, repoDir, 'add', 'app.ts')
+    await git(subprocess, repoDir, 'commit', '-m', 'main header')
+
+    await git(subprocess, repoDir, 'checkout', 'feat-patch')
+    await git(subprocess, repoDir, 'rebase', 'main')
+
+    const afterRebase = await computeBranchPatchId(subprocess, repoDir, 'main')
+    expect(afterRebase.ok).toBe(true)
+    expect(afterRebase.patchId).toBe(before.patchId)
+
+    // Changing actual patch content must produce a new patchId.
+    await writeFile(join(repoDir, 'app.ts'), 'header\nline1\nline2\nline3\nline4\nline5-edited-again\n', 'utf8')
+    await git(subprocess, repoDir, 'add', 'app.ts')
+    await git(subprocess, repoDir, 'commit', '-m', 'change patch')
+
+    const afterEdit = await computeBranchPatchId(subprocess, repoDir, 'main')
+    expect(afterEdit.ok).toBe(true)
+    expect(afterEdit.patchId).not.toBe(before.patchId)
   })
 })

@@ -2,6 +2,7 @@
 id: knowledge-creation
 name: 技术与架构文档编写
 when: 技术文档编写、架构复盘整理、ADR 或规范总结等非代码修改为主的任务
+requiresVerdict: false
 ---
 
 # 技术与架构文档编写 Playbook
