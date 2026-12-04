@@ -43,7 +43,7 @@ import {
   type FileDiffView, type TicketChangeDiffInput, type TicketDetailInput, type TicketDetailView,
   type WorktreeInspectionView,
 } from './dispatch/wire-types.ts'
-import { evalListInputSchema, acceptCandidateInputSchema, stewardPromptInputSchema, type AcceptCandidateInput, type CandidateView, type EvalListInput, type EvalRecordView, type StewardPromptInput, type StewardPromptView, type StewardStatusView } from './evals/wire-types.ts'
+import { evalListInputSchema, acceptCandidateInputSchema, stewardPromptInputSchema, type AcceptCandidateInput, type CandidateView, type EvalListInput, type EvalRecordView, type IntakeView, type StewardPromptInput, type StewardPromptView, type StewardStatusView } from './evals/wire-types.ts'
 import { uiSettingsUpdateInputSchema, type UiSettingsUpdateInput, type UiSettingsView } from './settings/wire-types.ts'
 import {
   imSettingsUpdateInputSchema,
@@ -118,6 +118,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     triggerList: (input: { readonly threadId: string }) => Promise<RemoteResult<{ readonly triggers: readonly TriggerView[] }>>
     evalList: (input: EvalListInput) => Promise<RemoteResult<{ readonly evals: readonly EvalRecordView[] }>>
     candidateList: () => Promise<RemoteResult<{ readonly candidates: readonly CandidateView[] }>>
+    intakeList: () => Promise<RemoteResult<{ readonly intakes: readonly IntakeView[] }>>
     acceptCandidate: (input: AcceptCandidateInput) => Promise<RemoteResult<void>>
     evalRequeue: (input: AcceptCandidateInput) => Promise<RemoteResult<void>>
     manualInput: (input: ManualInput) => Promise<RemoteResult<{ readonly threadId: string }>>
@@ -682,6 +683,17 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           typeSymbol: 'CandidateList',
           create: () => z.any(),
           decode: value => value as { readonly candidates: readonly CandidateView[] },
+        },
+      },
+      'dshManager/intakeList': {
+        service: 'dshManagerSteward',
+        invocation: { kind: 'direct' },
+        parameters: [],
+        result: {
+          mode: 'strict',
+          typeSymbol: 'IntakeList',
+          create: () => z.any(),
+          decode: value => value as { readonly intakes: readonly IntakeView[] },
         },
       },
       'dshManager/acceptCandidate': {

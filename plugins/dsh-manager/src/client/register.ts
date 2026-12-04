@@ -192,6 +192,7 @@ export function registerUi(ctx: ClientContext): void {
   })
   const evalsSource = createEvalsSource({
     list: async input => await dsh.evalList(input),
+    intakes: async () => await dsh.intakeList(),
     connections: async () => await dsh.connectionList(),
     subscribeReset: listener => ctx.on('connection/reset', listener),
     pollMs: 5000,

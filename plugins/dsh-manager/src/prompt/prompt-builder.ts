@@ -285,20 +285,18 @@ export function buildStewardBatchEvalPrompt(input: {
   readonly items: readonly string[]
   readonly portfolio: readonly string[]
   readonly repoContext: readonly string[]
-  readonly flows: readonly string[]
 }): string {
   const threadCount = input.items.filter(line => /^\d+\.\s+thread\s+/.test(line)).length
   const count = threadCount > 0 ? threadCount : Math.max(1, input.items.length - 1)
   return [
-    `Batch-triage ${count} pending threads (Evaluate and route each item in one pass).`,
+    `Batch-triage ${count} pending threads (decide whether each one becomes a ticket, and what it covers).`,
     ...input.items,
     ...input.portfolio,
     ...input.repoContext,
     'Dedup rule: If an incoming thread is already resolved or actively covered by a portfolio ticket above, pass action="ignore" with supersededBy="<ticketId>".',
-    'Sequencing rule: When routing onto a flow, pass dependsOn=["<ticketId>"] ONLY if touching the same files/module or strictly dependent; otherwise omit dependsOn to run in parallel.',
-    'Workspace rule: Respect the matched flow\'s workspaceMode ("in-place" runs directly without git worktree; "worktree" or "auto" for git edits plans repoRoot, baseBranch, feat-* branch, mergeTarget per repo AGENTS.md).',
-    ...input.flows,
-    'Submit every decision through record_triage_batch (passing evalId, action, strength, title, scope, rationale, optional supersededBy, and when accepting either flowId or none: true for single-step generic execution, plus optional dependsOn and worktree). You may call record_decision for individual items.',
+    'Sequencing rule: pass dependsOn=["<ticketId>"] ONLY if the new ticket depends on another ticket (same files/module or strict order); otherwise omit dependsOn to run in parallel.',
+    'Playbook rule: do not pick a playbook; the ticket owner session chooses it from the flow catalog when it starts.',
+    'Submit every decision through record_triage_batch (passing evalId, action, strength, title, scope, rationale, optional supersededBy and dependsOn). You may call record_decision for individual items.',
   ].filter(Boolean).join('\n\n')
 }
 

@@ -39,6 +39,25 @@ describe('owner seed prompt', () => {
     }
   })
 
+  test('lists the playbook catalog when the owner still has to pick one', async () => {
+    const scratchDir = await mkdtemp(join(tmpdir(), 'owner-seed-'))
+    try {
+      const seed = buildOwnerSeed({
+        ticket,
+        catalog: [{ id: 'code-dev', name: '通用编码', when: '编码任务' }, { id: 'bug-fix', name: '缺陷修复', when: '缺陷复现' }],
+        cwd: '/repo/wt',
+        scratchDir,
+      })
+      expect(seed.text).toContain('## 选择 Playbook')
+      expect(seed.text).toContain('`select_playbook`')
+      expect(seed.text).toContain('`bug-fix`「缺陷修复」：缺陷复现')
+      expect(seed.text).not.toContain('## Playbook：通用编码')
+      expect(seed.text).not.toContain('先调研并留证')
+    } finally {
+      await rm(scratchDir, { recursive: true, force: true })
+    }
+  })
+
   test('points at the source-context snapshot when it exists and includes the worktree plan', async () => {
     const scratchDir = await mkdtemp(join(tmpdir(), 'owner-seed-'))
     try {

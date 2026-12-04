@@ -35,7 +35,7 @@ async function mountEvals(
   runtime.ctx.provide('uiWorkspace', { openSession: () => {} })
   runtime.ctx.slots.installLocale(locale)
   await runtime.declare({ main: { kind: 'keyed', scope: 'root' }, 'sidebar.panellist': { kind: 'list', scope: 'root' } })
-  runtime.remote.provideNamespaces({ dshManager: { ...settingsStubs(), evalList, connectionList, ...extra } })
+  runtime.remote.provideNamespaces({ dshManager: { ...settingsStubs(), evalList, intakeList: vi.fn().mockResolvedValue({ ok: true, value: { intakes: [] } }), connectionList, ...extra } })
   await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace'], apply: registerUi })
   const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
   // The single tabbed panel defaults to the board; eval records are the default sub-view of Monitor.
@@ -103,6 +103,31 @@ describe('eval records page', () => {
     // The batch carries the external link.
     const link = view.container.querySelector('a[href="https://jira.example.com/browse/PROJ-1"]')
     expect(link?.textContent).toContain('View PROJ-1')
+    await runtime.dispose()
+  })
+
+  test('lists tickets minted outside an eval turn in their own section', async () => {
+    const evalList = vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } })
+    const { runtime, view } = await mountEvals(evalList, undefined, {
+      intakeList: vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          intakes: [{
+            id: 'intake-1',
+            origin: 'direct',
+            ticketId: 'T-9',
+            title: 'Implement health endpoint',
+            rationale: 'minted directly through a tool or IM message, without an eval turn',
+            decidedAt: Date.now(),
+          }],
+        },
+      }),
+    })
+    await vi.waitFor(() => {
+      expect(view.container.textContent).toContain('Direct mints and follow-ups')
+      expect(view.container.textContent).toContain('Implement health endpoint')
+      expect(view.container.textContent).toContain('without an eval turn')
+    })
     await runtime.dispose()
   })
 

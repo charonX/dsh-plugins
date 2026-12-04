@@ -37,8 +37,8 @@ _Avoid_: 出口、回写
 ## 评估
 
 **Eval（评估）**:
-把一批 Trigger 变成一个 Decision 的过程，分 Gate 与 Assessment 两层。
-_Avoid_: 分诊、Triage
+把一批 Trigger 判定为“是否成票、票面范围与前置依赖”的过程（intake 层），分 Gate 与 Assessment 两层；不选择 playbook、不规划执行步骤。
+_Avoid_: 分诊、Triage、路由
 
 **Gate（准入）**:
 Eval 的确定性第一层：谁可以发起工作、以什么强度。
@@ -49,8 +49,12 @@ Eval 中由模型做出的判断。
 _Avoid_: 分析
 
 **Decision（决定）**:
-Eval 的结果：接单、停止、忽略或未完成。
+审计记录中的一条 intake 结论：接单、停止、忽略或未完成，带 `origin`（`eval` / `direct` / `follow`）与理由；直接建票与后续工单也会写一条。
 _Avoid_: 结论
+
+**Intake（接单入口）**:
+把 Trigger、直接建票请求或后续工单落到一张 ticket 上的那一层；Eval 只是其中一种入口，其余入口写轻量记录而不跑分诊模型。
+_Avoid_: 派单、Routing
 
 **接单规则（Accept rules）**:
 确认哪些 Trigger 可以转成工单的规则；来源是 Source instance 配置与项目映射，没有可编辑的全局策略版本。
@@ -147,7 +151,7 @@ _Avoid_: 重角色卡绑定、以 OS 只读沙箱拦截 scratch 写入
 _Avoid_: 每次派工临时重读重解析 Playbook
 
 **单步通用执行（Single-Step Fallback）**:
-当尚未启用任何 Flow 或 Steward 路由返回 `none: true` 时，直接按默认执行器配合工作区可用技能清单执行当前工单，不弹出阻塞性的「请补充路由规则」Attention。
+当尚未启用任何 Flow、或 Owner 与 `pickPlaybookFor` 都没能选出 playbook 时，直接按默认执行器配合工作区可用技能清单执行当前工单，不弹出阻塞性的「请补充路由规则」Attention。
 _Avoid_: 路由未命中即挂起阻断
 
 **管家计划状态机（Steward Job Plan & `plan.md`）**:

@@ -235,6 +235,12 @@ test('direct hand-off mints todo ticket with session & projectId and notifies ba
       mandate: { strength: 'explicit', scope: 'Only touch health route handler and unit test' },
     })
 
+    // AC-4: a direct mint leaves an intake record explaining why the ticket exists.
+    const intake = (await ctx.dshManagerSteward.intakeList()).intakes
+    const direct = intake.find(entry => entry.ticketId === handoffResult.ticketId)
+    expect(direct).toMatchObject({ origin: 'direct', title: 'Implement health endpoint' })
+    expect(direct?.rationale).toContain('without an eval turn')
+
     // Global target = WeChat (plain) while origin = Feishu topic (markdown): both receive formatted notifications without Feishu spam.
     await ctx.dshManagerIm.imSettingsUpdate({ enabled: true, botId: 'bot-wx-1', targetId: 'owner', notifyProgress: true })
     const att = await askAttention(ctx.dshManagerBoard.attentionStore(), {

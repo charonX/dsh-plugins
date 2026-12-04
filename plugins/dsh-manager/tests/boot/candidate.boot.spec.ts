@@ -54,7 +54,7 @@ function evalIdOf(options: GenerateOptions): string {
 }
 
 /** One reusable Steward turn whose decision carries the given strength. */
-function stewardTurn(strength: 'explicit' | 'inferred'): (options: GenerateOptions) => StreamChunk[] {
+function stewardTurn(strength: 'explicit' | 'inferred', dependsOn?: readonly string[]): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
     if (last === undefined) return textResponse('done')
@@ -69,6 +69,7 @@ function stewardTurn(strength: 'explicit' | 'inferred'): (options: GenerateOptio
         scope: 'the triggered change',
         rationale: 'the triggers support this work',
         evalId: evalIdOf(options),
+        ...(dependsOn === undefined ? {} : { dependsOn }),
       })
       return [
         { type: 'block-start', index: 0, blockType: 'tool-call' },
@@ -158,12 +159,25 @@ test(
       state: expect.stringMatching(/^(todo|running)$/),
       mandate: { strength: 'explicit', scope: 'the triggered change' },
     })
-    // AC-1: accepting a candidate mints the ticket and starts its owner session.
+    // AC-1: accepting a candidate mints the ticket and starts its owner session;
+    // the playbook is chosen by the owner, not by the eval turn.
     await vi.waitFor(() => {
       const record = ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)
       expect(record?.ownerSessionId).toBe(`dsh-manager-owner-${tickets[0]!.id}`)
-      expect(record?.playbookId).toBeTypeOf('string')
+      expect(record?.playbookId).toBeUndefined()
     })
+    // AC-5: a deterministic fallback binds a playbook when the owner never picked one.
+    const fallback = await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)
+    expect(fallback).toBeTypeOf('string')
+    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(fallback)
+    // Already bound: the fallback never overwrites an explicit choice.
+    expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(fallback)
+    const other = ctx.dshManagerFlow.list().find(flow => flow.enabled && flow.id !== fallback)
+    if (other !== undefined) {
+      await ctx.dshManagerSteward.bindPlaybook(tickets[0]!.id, other.id)
+      expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(other.id)
+      expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(other.id)
+    }
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(1)
     const decisions = await ctx.dshManagerSteward.listDecisions()
     const confirmation = decisions.find(record => record.evalId === evalId && record.rationale.includes('accepted by the user'))
@@ -213,6 +227,67 @@ test(
     const evals = (await ctx.dshManagerSteward.evalList({ status: 'candidate' })).evals
     expect(evals).toHaveLength(2)
     await ctx.fiber.dispose()
+  },
+  300_000,
+)
+
+test(
+  'confirming a candidate re-applies its declared dependsOn and waits for the prerequisite',
+  async () => {
+    const depHome = await mkdtemp(join(tmpdir(), 'dsh-candidate-deps-'))
+    const ctx = await bootTestProfile({
+      binName: 'dsh-manager-test', profile: 'web', overlayPaths: [overlayPath], home: depHome,
+    })
+    await waitUntilService(ctx, 'dshManagerSteward')
+    const prereq = await ctx.dshManagerBoard.mintDirectTicket(
+      { title: 'Land the prerequisite', scope: 'the dependency this ticket waits for' },
+      Date.now(),
+    )
+    // Entering through the real direct-handoff path is what records the intake.
+    await ctx.dshManagerSteward.routeDirectTicket(prereq.id)
+    const adapter = new ScriptedAdapter(Array.from({ length: 8 }, () => stewardTurn('inferred', [prereq.id])))
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const connection = await ctx.dshManagerConnections.connectionAdd({
+      connector: 'jira', name: 'deps-prod', deployment: 'server-dc', baseUrl, authMethod: 'pat', secret: 'pat-value',
+    })
+    const source = await ctx.dshManagerSources.sourceAdd({ connectionId: connection.id })
+    await ctx.dshManagerSources.sourcePoll({ id: source.id })
+    await ctx.dshManagerSteward.runPending()
+
+    const candidates = (await ctx.dshManagerSteward.candidateList()).candidates
+    expect(candidates).toHaveLength(2)
+    const evalId = candidates[0]!.evalId
+    await ctx.dshManagerSteward.acceptCandidate({ evalId })
+
+    const tickets = (await ctx.dshManagerBoard.ticketList()).tickets
+    const minted = tickets.find(ticket => ticket.id !== prereq.id)
+    expect(minted?.dependsOn).toContain(prereq.id)
+    // A blocked ticket waits for its prerequisite instead of starting the owner.
+    expect(minted?.ownerSessionId).toBeUndefined()
+    expect(minted?.state).toBe('todo')
+
+    const confirmation = (await ctx.dshManagerSteward.listDecisions())
+      .find(record => record.evalId === evalId && record.action === 'accept')
+    expect(confirmation?.dependsOn).toEqual([prereq.id])
+    // The eval decision stays on the eval ledger, never in the direct intake list.
+    const intakes = (await ctx.dshManagerSteward.intakeList()).intakes
+    expect(intakes.some(entry => entry.ticketId === minted?.id)).toBe(false)
+    expect(intakes.some(entry => entry.ticketId === prereq.id && entry.origin === 'direct')).toBe(true)
+
+    // A follow-up intake keeps the parent link, so the ledger reads as a chain.
+    const follow = await ctx.dshManagerBoard.mintFollowUp(
+      { parentId: prereq.id, title: 'Extend the prerequisite', scope: 'extend what the prerequisite landed' },
+      Date.now(),
+    )
+    expect(follow).toBeDefined()
+    await ctx.dshManagerSteward.routeDirectTicket(follow!.id)
+    const followIntake = (await ctx.dshManagerSteward.intakeList()).intakes
+      .find(entry => entry.ticketId === follow!.id)
+    expect(followIntake?.origin).toBe('follow')
+    expect(followIntake?.parentTicketId).toBe(prereq.id)
+
+    await ctx.fiber.dispose()
+    await rm(depHome, { recursive: true, force: true })
   },
   300_000,
 )

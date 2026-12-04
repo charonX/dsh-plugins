@@ -5,7 +5,10 @@ import type { FlowDef } from '../flow/flow-ir.ts'
 
 export interface OwnerSeedInput {
   readonly ticket: TicketRecord
-  readonly flow: FlowDef
+  /** The playbook the owner already chose; absent when the owner must pick one. */
+  readonly flow?: FlowDef
+  /** Enabled playbooks the owner can pick from when `flow` is absent. */
+  readonly catalog?: readonly { readonly id: string; readonly name: string; readonly when: string }[]
   readonly cwd: string
   readonly scratchDir: string
   readonly ownerRulesText?: string
@@ -72,12 +75,28 @@ export function buildOwnerSeed(input: OwnerSeedInput): OwnerSeed {
       '- 只在这个 worktree 内改动；合入前不要动主克隆。',
     )
   }
-  lines.push(
-    '',
-    `## Playbook：${flow.name}`,
-    '',
-    flow.body.trim(),
-  )
+  if (flow !== undefined) {
+    lines.push(
+      '',
+      `## Playbook：${flow.name}`,
+      '',
+      flow.body.trim(),
+    )
+  } else {
+    const catalog = input.catalog ?? []
+    lines.push(
+      '',
+      '## 选择 Playbook',
+      '',
+      '本工单还没有绑定 playbook。先用 `select_playbook` 从下面的清单里挑一个最能承载这项工作的流程；工具会返回它的完整正文，再按正文推进。',
+      '',
+      ...(catalog.length === 0
+        ? ['- （没有可用 playbook；直接按工单范围与验收标准组织工作，并在 finish_ticket 里说明。）']
+        : catalog.map(entry => `- \`${entry.id}\`「${entry.name}」：${entry.when}`)),
+      '',
+      '选择依据是工单的实际工作内容，不是触发来源的措辞；选错可以调用 `select_playbook` 改选。',
+    )
+  }
   if (hasSourceContext) {
     lines.push(
       '',

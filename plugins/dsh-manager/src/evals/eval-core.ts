@@ -66,6 +66,8 @@ export interface EvalDecision {
   readonly title?: string
   readonly scope?: string
   readonly supersededBy?: string
+  /** Prerequisite ticket ids the accepted ticket must wait for. */
+  readonly dependsOn?: readonly string[]
   readonly rationale: string
 }
 

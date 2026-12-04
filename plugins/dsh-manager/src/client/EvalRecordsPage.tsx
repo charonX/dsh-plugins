@@ -30,6 +30,7 @@ export function EvalRecordsPage(props: EvalRecordsPageProps) {
     return <div className={css.empty}>{t('records.loading')}</div>
   }
   const evals = snapshot.evals ?? []
+  const intakes = snapshot.intakes ?? []
   const connections = snapshot.connections ?? []
 
   const changeAction = (value: string): void => {
@@ -73,6 +74,26 @@ export function EvalRecordsPage(props: EvalRecordsPageProps) {
             t={t} />
         ))}
       </ul>
+      {intakes.length > 0
+        ? (
+          <>
+            <p className={css.sectionTitle}>{t('records.intake.title')}</p>
+            <ul className={css.records}>
+              {intakes.map(intake => (
+                <li key={intake.id} className={css.record}>
+                  <header className={css.recordHeader}>
+                    <span className={css.badge} data-action="accept">{t(`records.origin.${intake.origin}`)}</span>
+                    <span className={css.meta}>{intake.title ?? intake.ticketId ?? ''}</span>
+                    <span className={css.meta}>{formatTime(intake.decidedAt)}</span>
+                  </header>
+                  <p className={css.rationale}>{intake.rationale}</p>
+                  {intake.scope !== undefined ? <p className={css.meta}>{t('records.scope')}: {intake.scope}</p> : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        )
+        : null}
     </div>
   )
 }

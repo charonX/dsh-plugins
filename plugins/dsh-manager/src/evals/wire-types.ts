@@ -13,6 +13,12 @@ export interface EvalTriggerView {
 
 export interface DecisionView {
   readonly action: DecisionAction
+  /** Where the decision came from: eval turn, direct mint, or follow-up mint. */
+  readonly origin?: 'eval' | 'direct' | 'follow'
+  readonly ticketId?: string
+  /** Prerequisites the intake declared; the applied set lives on `ticket.dependsOn`. */
+  readonly dependsOn?: readonly string[]
+  readonly parentTicketId?: string
   readonly strength?: 'explicit' | 'inferred'
   readonly scope?: string
   readonly supersededBy?: string
@@ -34,6 +40,18 @@ export interface EvalRecordView {
   readonly flow?: { readonly pipelineName: string; readonly stageIndex: number; readonly stageCount: number }
   /** The evaluated trigger batch, in arrival order. */
   readonly triggers: readonly EvalTriggerView[]
+}
+
+/** One ticket minted outside an eval turn, as shown on the intake ledger. */
+export interface IntakeView {
+  readonly id: string
+  readonly origin: 'direct' | 'follow'
+  readonly ticketId?: string
+  readonly title?: string
+  readonly scope?: string
+  readonly rationale: string
+  readonly parentTicketId?: string
+  readonly decidedAt: number
 }
 
 export interface EvalListInput {

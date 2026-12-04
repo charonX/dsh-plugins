@@ -17,7 +17,7 @@ import {
   acceptCandidateInputSchema,
   evalListInputSchema,
   stewardPromptInputSchema,
-  type CandidateView, type DecisionAction, type DecisionView, type EvalListInput, type EvalRecordView, type EvalTriggerView,
+  type CandidateView, type DecisionAction, type DecisionView, type EvalListInput, type EvalRecordView, type EvalTriggerView, type IntakeView,
   type StewardPromptInput, type StewardPromptView, type StewardStatusView,
 } from './evals/wire-types.ts'
 import { AGENT_KINDS, type AgentKind, type FlowAgentBinding, type FlowDef, type FlowStepDef } from './flow/flow-ir.ts'
@@ -101,129 +101,6 @@ const DEFAULT_TICK_MS = 5_000
 const FLOW_ADVANCE_EFFECT_KIND = 'flow-advance'
 
 const DEFAULT_EVAL_TIMEOUT_MS = 120_000
-
-interface PlannedNodeInput {
-  readonly id?: string
-  readonly title: string
-  readonly stepId?: string
-  readonly skills?: readonly string[]
-  readonly goal?: string
-  readonly readOnly?: boolean
-  readonly optional?: boolean
-  readonly humanVerify?: boolean
-  readonly agent?: FlowAgentBinding
-}
-
-interface StewardRoutePick {
-  readonly flowId?: string
-  readonly none?: boolean
-  readonly rationale?: string
-  readonly dependsOn?: readonly string[]
-  readonly worktree?: TicketWorktreePlan
-  readonly skipStepIds?: readonly string[]
-  readonly nodes?: readonly PlannedNodeInput[]
-}
-
-function normalizePlannedNodes(raw: unknown): PlannedNodeInput[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined
-  const nodes: PlannedNodeInput[] = []
-  for (const item of raw) {
-    if (typeof item !== 'object' || item === null) continue
-    const obj = item as Record<string, unknown>
-    const title = typeof obj.title === 'string' ? obj.title.trim() : ''
-    if (title === '') continue
-    const id = typeof obj.id === 'string' && obj.id.trim() !== '' ? obj.id.trim() : undefined
-    const stepId = typeof obj.stepId === 'string' && obj.stepId.trim() !== '' ? obj.stepId.trim() : undefined
-    const goal = typeof obj.goal === 'string' && obj.goal.trim() !== '' ? obj.goal.trim() : undefined
-    const skills = Array.isArray(obj.skills)
-      ? obj.skills.filter((s): s is string => typeof s === 'string' && s.trim() !== '').map(s => s.trim())
-      : undefined
-    let agent: FlowAgentBinding | undefined
-    if (typeof obj.agent === 'object' && obj.agent !== null) {
-      const a = obj.agent as Record<string, unknown>
-      if (typeof a.kind === 'string' && (AGENT_KINDS as readonly string[]).includes(a.kind)) {
-        agent = {
-          kind: a.kind as AgentKind,
-          ...(typeof a.provider === 'string' && a.provider.trim() !== '' ? { provider: a.provider.trim() } : {}),
-          ...(typeof a.model === 'string' && a.model.trim() !== '' ? { model: a.model.trim() } : {}),
-        }
-      }
-    }
-    nodes.push({
-      ...(id === undefined ? {} : { id }),
-      title,
-      ...(stepId === undefined ? {} : { stepId }),
-      ...(skills === undefined ? {} : { skills }),
-      ...(goal === undefined ? {} : { goal }),
-      ...(typeof obj.readOnly === 'boolean' ? { readOnly: obj.readOnly } : {}),
-      ...(typeof obj.optional === 'boolean' ? { optional: obj.optional } : {}),
-      ...(typeof obj.humanVerify === 'boolean' ? { humanVerify: obj.humanVerify } : {}),
-      ...(agent === undefined ? {} : { agent }),
-    })
-  }
-  return nodes.length > 0 ? nodes : undefined
-}
-
-const PLANNED_NODE_SCHEMA = {
-  type: 'object' as const,
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string' as const, description: 'Optional stable node id (e.g. n1); auto-numbered if omitted.' },
-    title: { type: 'string' as const, required: true as const, description: 'Short node title.' },
-    stepId: { type: 'string' as const, description: 'Optional template stepId from reference flow.' },
-    skills: { type: 'array' as const, items: { type: 'string' as const }, description: 'Mounted skill names.' },
-    goal: { type: 'string' as const, description: 'Concise node goal / criteria.' },
-    readOnly: { type: 'boolean' as const, description: 'Prompt-level constraint asking not to edit tracked repo files.' },
-    optional: { type: 'boolean' as const, description: 'Ask human before running.' },
-    humanVerify: { type: 'boolean' as const, description: 'Ask human to accept after running.' },
-    agent: {
-      type: 'object' as const,
-      additionalProperties: false,
-      description: 'Optional executor backend override.',
-      properties: {
-        kind: { type: 'string' as const, enum: [...AGENT_KINDS], description: 'Execution backend kind.' },
-        provider: { type: 'string' as const, description: 'Optional model provider.' },
-        model: { type: 'string' as const, description: 'Optional model id.' },
-      },
-    },
-  },
-}
-
-function normalizeWorktreePlan(raw: unknown): TicketWorktreePlan | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined
-  const obj = raw as Record<string, unknown>
-  const mode = obj.mode === 'none' || obj.mode === 'in-place' || obj.mode === 'worktree' ? obj.mode : undefined
-  const clean = (v: unknown): string | undefined => typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
-  const repoRoot = clean(obj.repoRoot)
-  const baseBranch = clean(obj.baseBranch)
-  const branch = clean(obj.branch)
-  const mergeTarget = clean(obj.mergeTarget)
-  const path = clean(obj.path)
-  if (mode === undefined && repoRoot === undefined && branch === undefined && mergeTarget === undefined && baseBranch === undefined && path === undefined) {
-    return undefined
-  }
-  return {
-    mode: mode ?? 'worktree',
-    ...(repoRoot === undefined ? {} : { repoRoot }),
-    ...(baseBranch === undefined ? {} : { baseBranch }),
-    ...(branch === undefined ? {} : { branch }),
-    ...(mergeTarget === undefined ? {} : { mergeTarget }),
-    ...(path === undefined ? {} : { path }),
-  }
-}
-
-const WORKTREE_PLAN_PARAM = {
-  type: 'object' as const,
-  additionalProperties: false,
-  description: 'Optional AI-analyzed worktree & target repo plan written onto the ticket.',
-  properties: {
-    mode: { type: 'string' as const, enum: ['worktree', 'in-place', 'none'], description: 'worktree for isolated code edits (default), none for read-only analysis, in-place for non-git paths.' },
-    repoRoot: { type: 'string' as const, description: 'Git repository root that actually holds the code to change: the sub-repo (repos/<name>) when the ticket names one, never an aggregate workspace container whose sub-repos are untracked.' },
-    baseBranch: { type: 'string' as const, description: 'Base branch to cut the new worktree from (default main).' },
-    branch: { type: 'string' as const, description: 'Semantic feature branch starting with feat- (kebab-case, e.g. feat-dsh-manager-xxx).' },
-    mergeTarget: { type: 'string' as const, description: 'Local integration target branch declared by that repo rules (e.g. test for dsh-plugins, or omit if PR-only).' },
-  },
-}
 
 function describePayload(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
@@ -468,6 +345,7 @@ export class DshManagerSteward extends TypertRemoteService {
     const store = this.ctx.dshManagerBoard.evalStore()
     const decisionsByEval = new Map<string, DecisionRecord>()
     for (const [, record] of this.domain!.table('decisions').entries()) {
+      if (record.evalId === undefined) continue
       const existing = decisionsByEval.get(record.evalId)
       if (existing === undefined || record.decidedAt > existing.decidedAt) decisionsByEval.set(record.evalId, record)
     }
@@ -497,12 +375,38 @@ export class DshManagerSteward extends TypertRemoteService {
     return { candidates }
   }
 
+  /**
+   * Tickets minted outside an eval turn (direct tool/IM mints and
+   * executor/owner follow-ups), newest first. These never appear in
+   * `evalList`, so the intake ledger needs its own surface.
+   */
+  @Remote
+  async intakeList(): Promise<{ readonly intakes: readonly IntakeView[] }> {
+    const intakes: IntakeView[] = []
+    for (const [, record] of this.domain!.table('decisions').entries()) {
+      if (record.origin === 'eval') continue
+      intakes.push({
+        id: record.id,
+        origin: record.origin,
+        ...(record.ticketId === undefined ? {} : { ticketId: record.ticketId }),
+        ...(record.title === undefined ? {} : { title: record.title }),
+        ...(record.scope === undefined ? {} : { scope: record.scope }),
+        rationale: record.rationale,
+        ...(record.parentTicketId === undefined ? {} : { parentTicketId: record.parentTicketId }),
+        decidedAt: record.decidedAt,
+      })
+    }
+    intakes.sort((left, right) => right.decidedAt - left.decidedAt)
+    return { intakes: intakes.slice(0, 200) }
+  }
+
   @Remote
   async evalList(rawInput: EvalListInput): Promise<{ readonly evals: readonly EvalRecordView[] }> {
     const input = evalListInputSchema.parse(rawInput ?? {})
     const store = this.ctx.dshManagerBoard.evalStore()
     const decisionsByEval = new Map<string, DecisionRecord>()
     for (const [, record] of this.domain!.table('decisions').entries()) {
+      if (record.evalId === undefined) continue
       const existing = decisionsByEval.get(record.evalId)
       if (existing === undefined || record.decidedAt > existing.decidedAt) decisionsByEval.set(record.evalId, record)
     }
@@ -520,6 +424,8 @@ export class DshManagerSteward extends TypertRemoteService {
         .map(trigger => ({ id: trigger.id, externalKey: trigger.externalKey, url: trigger.url }))
       const decision: DecisionView | undefined = decisionRecord === undefined ? undefined : {
         action: decisionRecord.action,
+        origin: decisionRecord.origin,
+        ...(decisionRecord.ticketId === undefined ? {} : { ticketId: decisionRecord.ticketId }),
         strength: decisionRecord.strength,
         ...(decisionRecord.scope === undefined ? {} : { scope: decisionRecord.scope }),
         ...(decisionRecord.supersededBy === undefined ? {} : { supersededBy: decisionRecord.supersededBy }),
@@ -631,8 +537,6 @@ export class DshManagerSteward extends TypertRemoteService {
     triggers: readonly TriggerRecord[],
     acceptMode: AcceptMode,
     decision: EvalDecision,
-    flows: readonly FlowDef[],
-    inlineRoute?: StewardRoutePick,
     evalPromptId?: string,
   ): Promise<void> {
     const store = this.ctx.dshManagerBoard.evalStore()
@@ -653,9 +557,8 @@ export class DshManagerSteward extends TypertRemoteService {
     this.note('eval-decision', `${decision.action}${noteSuffix}`, evalPromptId)
     const outcomeTicket = store.getEval(evalId)?.ticketId
     if (decision.action !== 'accept' || outcomeTicket === undefined) return
-    if (inlineRoute !== undefined && (inlineRoute.none === true || inlineRoute.flowId !== undefined)) {
-      await this.applyRoutePick(outcomeTicket, flows, inlineRoute, evalPromptId)
-      return
+    if (decision.dependsOn !== undefined && decision.dependsOn.length > 0) {
+      await this.applyIntakeDependsOn(outcomeTicket, decision.dependsOn, evalPromptId)
     }
     await this.routeAndDispatch(outcomeTicket)
   }
@@ -679,8 +582,7 @@ export class DshManagerSteward extends TypertRemoteService {
       await this.abandonInconclusive(threadId, evalId)
       return
     }
-    const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
-    await this.settleEvalOutcome(threadId, evalId, triggers, acceptMode, evalOutcome.decision, flows, undefined, evalOutcome.promptId)
+    await this.settleEvalOutcome(threadId, evalId, triggers, acceptMode, evalOutcome.decision, evalOutcome.promptId)
   }
 
   private async evaluateThread(threadId: string, triggerIds: readonly string[], acceptMode: AcceptMode): Promise<void> {
@@ -706,7 +608,6 @@ export class DshManagerSteward extends TypertRemoteService {
     for (const item of prepared) {
       await startEval(store, item.threadId, item.triggerIds, item.evalId, now)
     }
-    const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
     const threadBlocks = prepared.map((item, idx) => {
       const triggerLines = item.triggers.map(trigger => {
         const detail = describePayload(trigger.payload)
@@ -717,9 +618,6 @@ export class DshManagerSteward extends TypertRemoteService {
         ...triggerLines,
       ].join('\n')
     })
-    const flowLines = flows.map(flow =>
-      `- flow ${flow.id} "${flow.name}" (${flow.steps.length} steps, workspace=${flow.workspaceMode}): ${flow.when}`,
-    )
     const batchProjectIds = new Set(
       prepared.flatMap(item => item.triggers.map(t => (t.payload as { readonly projectId?: unknown } | undefined)?.projectId))
         .filter((id): id is string => typeof id === 'string' && id !== ''),
@@ -731,14 +629,10 @@ export class DshManagerSteward extends TypertRemoteService {
       items: ['Items:', ...threadBlocks],
       portfolio: portfolioLines,
       repoContext: repoContextLines,
-      flows: flowLines.length > 0 ? ['Available flows:', ...flowLines] : ['Available flows: none (accepted tasks run single-step fallback)'],
     })
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.batch-eval', promptBody)
 
-    const recorded = new Map<string, {
-      readonly decision: EvalDecision
-      readonly route?: StewardRoutePick
-    }>()
+    const recorded = new Map<string, EvalDecision>()
     try {
       this.note('eval-start', `batch (${prepared.length} threads)`, promptId)
       await this.runStewardTurn(
@@ -777,9 +671,7 @@ export class DshManagerSteward extends TypertRemoteService {
         item.evalId,
         item.triggers,
         item.acceptMode,
-        outcome.decision,
-        flows,
-        outcome.route,
+        outcome,
         promptId,
       )
     }
@@ -817,15 +709,18 @@ export class DshManagerSteward extends TypertRemoteService {
       strength: 'explicit',
       ...(decision.title === undefined ? {} : { title: decision.title }),
       ...(decision.scope === undefined ? {} : { scope: decision.scope }),
+      ...(decision.dependsOn === undefined ? {} : { dependsOn: decision.dependsOn }),
       rationale: `${decision.rationale} (accepted by the user)`,
     }
     const record: DecisionRecord = {
       id: crypto.randomUUID(),
+      origin: 'eval',
       evalId: input.evalId,
       threadId: decision.threadId,
       action: 'accept',
       strength: 'explicit',
       ...(decision.scope === undefined ? {} : { scope: decision.scope }),
+      ...(decision.dependsOn === undefined ? {} : { dependsOn: [...decision.dependsOn] }),
       rationale: confirmed.rationale,
       decidedAt: Date.now(),
     }
@@ -842,7 +737,14 @@ export class DshManagerSteward extends TypertRemoteService {
     }
     await finishEval(store, input.evalId, confirmed, () => 'accept', 'auto', Date.now(), origin)
     const confirmedTicket = store.getEval(input.evalId)?.ticketId
-    if (confirmedTicket !== undefined) await this.routeAndDispatch(confirmedTicket)
+    if (confirmedTicket !== undefined) {
+      // The candidate waited in the inbox, so the declared prerequisites must
+      // be re-applied here; the single-eval path already did it in settleEvalOutcome.
+      if (confirmed.dependsOn !== undefined) {
+        await this.applyIntakeDependsOn(confirmedTicket, confirmed.dependsOn)
+      }
+      await this.routeAndDispatch(confirmedTicket)
+    }
   }
 
   private scratchDirOf(ticket: TicketRecord): string | undefined {
@@ -897,100 +799,118 @@ export class DshManagerSteward extends TypertRemoteService {
   async routeDirectTicket(ticketId: string): Promise<boolean> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return false
+    await this.recordIntake(ticket)
     this.note('eval-decision', `direct · ${ticket.title}`)
     await this.routeAndDispatch(ticketId)
     const updated = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-    return this.ctx.dshManagerBoard.ticketRecord(ticketId)?.flow !== undefined
+    return updated !== undefined && unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), updated).length === 0
+  }
+
+  /**
+   * Record why a ticket minted outside an eval turn (tool/IM direct mint, or
+   * an executor/owner follow-up) so the intake ledger covers every ticket.
+   */
+  private async recordIntake(ticket: TicketRecord): Promise<void> {
+    const mintedByEval = this.ctx.dshManagerBoard.evalStore().listEvals().some(record => record.ticketId === ticket.id)
+    if (mintedByEval) return
+    const already = [...this.domain!.table('decisions').entries()]
+      .some(([, record]) => record.ticketId === ticket.id && (record.origin === 'direct' || record.origin === 'follow'))
+    if (already) return
+    const record: DecisionRecord = {
+      id: crypto.randomUUID(),
+      origin: ticket.followUpOf === undefined ? 'direct' : 'follow',
+      ticketId: ticket.id,
+      threadId: ticket.threadId,
+      action: 'accept',
+      strength: ticket.mandate?.strength ?? 'explicit',
+      ...(ticket.mandate?.scope === undefined ? {} : { scope: ticket.mandate.scope }),
+      title: ticket.title,
+      ...(ticket.followUpOf === undefined ? {} : { parentTicketId: ticket.followUpOf }),
+      rationale: ticket.followUpOf === undefined
+        ? 'minted directly through a tool or IM message, without an eval turn'
+        : `follow-up minted from ${ticket.followUpOf}`,
+      decidedAt: ticket.createdAt,
+    }
+    await this.domain!.table('decisions').put(record.id as never, record)
+  }
+
+  /**
+   * Attach the intake's declared prerequisites. The playbook itself is chosen
+   * by the ticket's owner session, not by intake.
+   */
+  private async applyIntakeDependsOn(
+    ticketId: string,
+    dependsOn: readonly string[],
+    promptId?: string,
+  ): Promise<void> {
+    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    if (ticket === undefined) return
+    const existingIds = new Set(this.ctx.dshManagerBoard.ticketRecords().map(record => record.id))
+    const validAdditions = dependsOn.filter(id => id !== ticketId && existingIds.has(id))
+    const dropped = dependsOn.filter(id => !validAdditions.includes(id))
+    if (dropped.length > 0) this.note('eval-decision', `dependsOn dropped ${dropped.join(',')} · ${ticketId}`, promptId)
+    if (validAdditions.length === 0) return
+    try {
+      const merged = [...new Set([...(ticket.dependsOn ?? []), ...validAdditions])]
+      await this.ctx.dshManagerBoard.setTicketDependencies({ ticketId, dependsOn: merged })
+      this.note('eval-decision', `dependsOn ${validAdditions.join(',')} · ${ticketId}`, promptId)
+    } catch (error) {
+      this.ctx.logger?.warn('steward ignored invalid dependsOn for %s: %s', ticketId, String(error))
+    }
+  }
+
+  /**
+   * Deterministic playbook fallback for a ticket whose owner never picked one:
+   * match `when` tokens against the ticket surface. Never overrides a choice.
+   */
+  async ensurePlaybook(ticketId: string): Promise<string | undefined> {
+    return this.enqueuePlaybookWrite(async () => {
+      const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+      if (ticket === undefined) return undefined
+      if (ticket.playbookId !== undefined) return ticket.playbookId
+      const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
+      const chosen = pickPlaybookFor(ticket, flows)
+      if (chosen === undefined) return undefined
+      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: chosen.id } as never)
+      this.note('eval-decision', `playbook fallback · ${chosen.id} · ${ticketId}`)
+      return chosen.id
+    })
+  }
+
+  /**
+   * Bind the playbook the owner picked. Serialized with `ensurePlaybook` so an
+   * explicit choice always wins over the deterministic fallback.
+   */
+  async bindPlaybook(ticketId: string, flowId: string): Promise<void> {
+    await this.enqueuePlaybookWrite(async () => {
+      const known = this.ctx.dshManagerFlow.list().some(flow => flow.id === flowId && flow.enabled)
+      if (!known) throw new Error(`playbook ${flowId} is missing or disabled`)
+      const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+      if (ticket === undefined || ticket.playbookId === flowId) return
+      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: flowId } as never)
+    })
+  }
+
+  private playbookWrites: Promise<void> = Promise.resolve()
+
+  private enqueuePlaybookWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.playbookWrites.then(task, task)
+    this.playbookWrites = run.then(() => undefined, () => undefined)
+    return run
   }
 
   private async routeAndDispatch(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return
-    const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
-    const chosen = pickPlaybookFor(ticket, flows)
-    if (chosen !== undefined) {
-      await this.ctx.dshManagerBoard.patchTicket(ticketId, { playbookId: chosen.id } as never)
-    }
     const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
     if (waitingOn.length > 0) {
       this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${ticketId}`)
       return
     }
-    this.note('eval-decision', `owner start · ${chosen?.id ?? 'none'} · ${ticketId}`)
+    this.note('eval-decision', `owner start · ${ticket.playbookId ?? 'owner picks playbook'} · ${ticketId}`)
     void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
       this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${String(error)}`)
     })
-  }
-
-  private async applyRoutePick(
-    ticketId: string,
-    flows: readonly FlowDef[],
-    pick: StewardRoutePick | undefined,
-    routePromptId?: string,
-  ): Promise<void> {
-    if (pick?.worktree !== undefined) {
-      await this.ctx.dshManagerBoard.updateWorktreePlan(ticketId, pick.worktree)
-    }
-    if (pick === undefined || pick.none === true || (pick.flowId === undefined && pick.nodes === undefined)) {
-      const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-      const waitingOn = ticket === undefined
-        ? []
-        : unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
-      if (waitingOn.length > 0) {
-        this.note('eval-decision', `waiting (${waitingOn.length} dep) · single-step fallback · ${ticketId}`, routePromptId)
-        return
-      }
-      this.note('eval-decision', `route → single-step fallback · ${ticketId}`, routePromptId)
-      await this.routeAndDispatch(ticketId)
-      return
-    }
-    const flow = pick.flowId === undefined ? undefined : flows.find(entry => entry.id === pick.flowId)
-    if (pick.flowId !== undefined && flow === undefined && pick.nodes === undefined) {
-      this.note('eval-failed', `flow ${pick.flowId} vanished · ${ticketId}`, routePromptId)
-      return
-    }
-    if (flow !== undefined && flow.body.trim() === '' && flow.steps.length === 0 && pick.nodes === undefined) {
-      this.note('eval-failed', `flow ${flow.name} is empty · ${ticketId}`, routePromptId)
-      return
-    }
-    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-    if (ticket === undefined) return
-    if (flow?.workspaceMode === 'in-place' && pick.worktree === undefined) {
-      await this.ctx.dshManagerBoard.updateWorktreePlan(ticketId, { mode: 'in-place' })
-    }
-    if (flow !== undefined) {
-      const expectedCount = pick.nodes !== undefined
-        ? pick.nodes.length
-        : flow.steps.filter(s => !s.preflight && !s.skills.includes('align') && !/^(align|对齐|需求对齐)$/i.test(s.id) && !(pick.skipStepIds ?? []).includes(s.id)).length
-      await this.ctx.dshManagerBoard.annotateFlow(ticketId, {
-        pipelineId: flow.id,
-        pipelineName: flow.name,
-        stageIndex: 0,
-        stageCount: Math.max(1, expectedCount),
-      })
-    }
-    if (pick.dependsOn !== undefined && pick.dependsOn.length > 0) {
-      const existingIds = new Set(this.ctx.dshManagerBoard.ticketRecords().map(record => record.id))
-      const validAdditions = pick.dependsOn.filter(id => id !== ticketId && existingIds.has(id))
-      if (validAdditions.length > 0) {
-        const mergedDeps = [...new Set([...(ticket.dependsOn ?? []), ...validAdditions])]
-        try {
-          await this.ctx.dshManagerBoard.setTicketDependencies({ ticketId, dependsOn: mergedDeps })
-        } catch (error) {
-          this.ctx.logger?.warn('steward route ignored invalid dependsOn for %s: %s', ticketId, String(error))
-        }
-      }
-    }
-    const annotatedTicket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
-    const waitingOn = annotatedTicket === undefined
-      ? []
-      : unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), annotatedTicket)
-    if (waitingOn.length > 0) {
-      this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${flow?.name ?? 'plan'} · ${ticketId}`, routePromptId)
-      return
-    }
-    this.note('eval-decision', `route → ${flow?.name ?? 'custom'} · ${ticketId}`, routePromptId)
-    await this.routeAndDispatch(ticketId)
   }
 
   private portfolioLinesFor(projectId?: string, excludeTicketIds?: readonly string[]): string[] {
@@ -1087,6 +1007,7 @@ export class DshManagerSteward extends TypertRemoteService {
   private async recordIncomplete(threadId: string, evalId: string, attempts: number): Promise<void> {
     const record: DecisionRecord = {
       id: crypto.randomUUID(),
+      origin: 'eval',
       evalId,
       threadId,
       action: 'incomplete',
@@ -1182,14 +1103,19 @@ export class DshManagerSteward extends TypertRemoteService {
     readonly title?: string
     readonly scope?: string
     readonly supersededBy?: string
+    readonly dependsOn?: unknown
     readonly rationale: string
   }): EvalDecision {
+    const dependsOn = Array.isArray(args.dependsOn)
+      ? args.dependsOn.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
+      : undefined
     return {
       action: args.action,
       strength: args.strength,
       ...(args.title === undefined ? {} : { title: args.title }),
       ...(args.scope === undefined ? {} : { scope: args.scope }),
       ...(args.supersededBy === undefined ? {} : { supersededBy: args.supersededBy }),
+      ...(dependsOn === undefined || dependsOn.length === 0 ? {} : { dependsOn }),
       rationale: args.rationale,
     }
   }
@@ -1201,6 +1127,7 @@ export class DshManagerSteward extends TypertRemoteService {
   ): Promise<void> {
     const record: DecisionRecord = {
       id: crypto.randomUUID(),
+      origin: 'eval',
       evalId,
       threadId,
       action: decision.action,
@@ -1208,6 +1135,7 @@ export class DshManagerSteward extends TypertRemoteService {
       ...(decision.scope === undefined ? {} : { scope: decision.scope }),
       ...(decision.title === undefined ? {} : { title: decision.title }),
       ...(decision.supersededBy === undefined ? {} : { supersededBy: decision.supersededBy }),
+      ...(decision.dependsOn === undefined ? {} : { dependsOn: [...decision.dependsOn] }),
       rationale: decision.rationale,
       decidedAt: Date.now(),
     }
@@ -1216,16 +1144,13 @@ export class DshManagerSteward extends TypertRemoteService {
 
   private triageBatchTool(
     prepared: readonly { readonly evalId: string; readonly threadId: string }[],
-    recorded: Map<string, {
-      readonly decision: EvalDecision
-      readonly route?: StewardRoutePick
-    }>,
+    recorded: Map<string, EvalDecision>,
   ) {
     const self = this
     const byEvalId = new Map(prepared.map(item => [item.evalId, item]))
     return defineTool({
       name: 'record_triage_batch',
-      description: 'Record Eval and optional inline Route decisions for multiple evaluated thread batches in one pass.',
+      description: 'Record the intake decisions for multiple evaluated thread batches in one pass.',
       parameters: {
         items: {
           type: 'array',
@@ -1242,15 +1167,11 @@ export class DshManagerSteward extends TypertRemoteService {
               scope: { type: 'string', description: 'What the mandate covers when accepting.' },
               supersededBy: { type: 'string', description: 'Existing ticket ID that already covers/resolves this thread when ignoring.' },
               rationale: { type: 'string', required: true, description: 'The rationale kept verbatim in the audit trail.' },
-              flowId: { type: 'string', description: 'Matched Flow ID when accepting and routing inline.' },
-              ruleId: { type: 'string', description: 'Legacy alias for flowId.' },
-              none: { type: 'boolean', description: 'True when accepting and no configured flow fits (runs single-step generic fallback).' },
               dependsOn: {
                 type: 'array',
                 items: { type: 'string' },
-                description: 'Prerequisite ticket IDs when accepting and routing inline (omit to run in parallel).',
+                description: 'Prerequisite ticket IDs that must finish before this ticket dispatches (omit to run in parallel).',
               },
-              worktree: WORKTREE_PLAN_PARAM,
             },
           },
         },
@@ -1270,11 +1191,7 @@ export class DshManagerSteward extends TypertRemoteService {
             readonly scope?: unknown
             readonly supersededBy?: unknown
             readonly rationale?: unknown
-            readonly flowId?: unknown
-            readonly ruleId?: unknown
-            readonly none?: unknown
             readonly dependsOn?: unknown
-            readonly worktree?: unknown
           }
           if (typeof entry.evalId !== 'string') continue
           const target = byEvalId.get(entry.evalId)
@@ -1285,31 +1202,15 @@ export class DshManagerSteward extends TypertRemoteService {
           const supersededBy = typeof entry.supersededBy === 'string' && entry.supersededBy.trim() !== ''
             ? entry.supersededBy.trim()
             : undefined
-          const decision = self.toEvalDecision({
+          recorded.set(target.evalId, self.toEvalDecision({
             action: entry.action,
             strength,
             ...(typeof entry.title === 'string' ? { title: entry.title } : {}),
             ...(typeof entry.scope === 'string' ? { scope: entry.scope } : {}),
             ...(supersededBy === undefined ? {} : { supersededBy }),
+            dependsOn: entry.dependsOn,
             rationale,
-          })
-          const dependsOn = Array.isArray(entry.dependsOn)
-            ? entry.dependsOn.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
-            : undefined
-          const worktree = normalizeWorktreePlan(entry.worktree)
-          const pickedFlowId = typeof entry.flowId === 'string'
-            ? entry.flowId
-            : (typeof entry.ruleId === 'string' ? entry.ruleId : undefined)
-          const route = (pickedFlowId !== undefined || entry.none === true || worktree !== undefined)
-            ? {
-                ...(pickedFlowId === undefined ? {} : { flowId: pickedFlowId }),
-                ...(entry.none === true ? { none: true } : {}),
-                ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
-                ...(worktree === undefined ? {} : { worktree }),
-                rationale,
-              }
-            : undefined
-          recorded.set(target.evalId, route === undefined ? { decision } : { decision, route })
+          }))
           count += 1
         }
         return { recorded: count }
@@ -1319,10 +1220,7 @@ export class DshManagerSteward extends TypertRemoteService {
 
   private batchFallbackDecisionTool(
     prepared: readonly { readonly evalId: string; readonly threadId: string }[],
-    recorded: Map<string, {
-      readonly decision: EvalDecision
-      readonly route?: StewardRoutePick
-    }>,
+    recorded: Map<string, EvalDecision>,
   ) {
     const self = this
     const byEvalId = new Map(prepared.map(item => [item.evalId, item]))
@@ -1335,6 +1233,11 @@ export class DshManagerSteward extends TypertRemoteService {
         title: { type: 'string', description: 'The ticket title when accepting.' },
         scope: { type: 'string', description: 'What the mandate covers when accepting.' },
         supersededBy: { type: 'string', description: 'Existing ticket ID that already covers/resolves this thread when ignoring.' },
+        dependsOn: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Prerequisite ticket IDs that must finish before this ticket dispatches (omit to run in parallel).',
+        },
         rationale: { type: 'string', required: true, description: 'The rationale, kept verbatim in the audit trail.' },
         evalId: { type: 'string', required: true, description: 'The eval id from the batch.' },
       },
@@ -1345,7 +1248,7 @@ export class DshManagerSteward extends TypertRemoteService {
       async execute(args, _exec) {
         const target = byEvalId.get(args.evalId)
         if (target === undefined) return { recorded: false }
-        recorded.set(target.evalId, { decision: self.toEvalDecision(args) })
+        recorded.set(target.evalId, self.toEvalDecision(args))
         return { recorded: true }
       },
     })
@@ -1366,6 +1269,11 @@ export class DshManagerSteward extends TypertRemoteService {
         title: { type: 'string', description: 'The ticket title when accepting.' },
         scope: { type: 'string', description: 'What the mandate covers when accepting.' },
         supersededBy: { type: 'string', description: 'Existing ticket ID that already covers/resolves this thread when ignoring.' },
+        dependsOn: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Prerequisite ticket IDs that must finish before this ticket dispatches (omit to run in parallel).',
+        },
         rationale: { type: 'string', required: true, description: 'The rationale, kept verbatim in the audit trail.' },
         evalId: { type: 'string', required: true, description: 'The eval id the turn was asked to decide.' },
       },
@@ -1375,64 +1283,6 @@ export class DshManagerSteward extends TypertRemoteService {
       },
       async execute(args, _exec) {
         onRecorded(self.toEvalDecision(args))
-        return { recorded: true }
-      },
-    })
-  }
-
-  private routeTool(
-    onRecorded: (pick: StewardRoutePick) => void,
-  ) {
-    return defineTool({
-      name: 'record_route',
-      description: 'Pick the reference Flow that best carries this ticket (optionally skipping steps or supplying custom nodes and worktree plan), or declare none fits.',
-      parameters: {
-        flowId: { type: 'string', description: 'The matched reference flow id; omit when none fits.' },
-        ruleId: { type: 'string', description: 'Legacy alias for flowId.' },
-        none: { type: 'boolean', description: 'True when no configured flow fits the ticket (runs single-step fallback).' },
-        skipStepIds: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional step ids from the reference flow to omit (e.g. skip research when align-card.md already exists).',
-        },
-        nodes: {
-          type: 'array',
-          items: PLANNED_NODE_SCHEMA,
-          description: 'Optional custom node list overriding the template steps.',
-        },
-        dependsOn: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional prerequisite ticket IDs that must finish before this ticket dispatches (omit to run in parallel).',
-        },
-        worktree: WORKTREE_PLAN_PARAM,
-        rationale: { type: 'string', required: true, description: 'Why this flow/plan fits, or why fallback applies.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { recorded: { type: 'boolean' } } },
-        render: (_args, value) => [{ type: 'text', text: `recorded: ${String(value.recorded)}` }],
-      },
-      async execute(args, _exec) {
-        const dependsOn = Array.isArray(args.dependsOn)
-          ? args.dependsOn.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
-          : undefined
-        const skipStepIds = Array.isArray(args.skipStepIds)
-          ? args.skipStepIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(id => id.trim())
-          : undefined
-        const nodes = normalizePlannedNodes(args.nodes)
-        const worktree = normalizeWorktreePlan(args.worktree)
-        const flowId = typeof args.flowId === 'string'
-          ? args.flowId
-          : (typeof args.ruleId === 'string' ? args.ruleId : undefined)
-        onRecorded({
-          ...(flowId === undefined ? {} : { flowId }),
-          ...(args.none === true ? { none: true } : {}),
-          ...(skipStepIds !== undefined && skipStepIds.length > 0 ? { skipStepIds } : {}),
-          ...(nodes !== undefined ? { nodes } : {}),
-          ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
-          ...(worktree === undefined ? {} : { worktree }),
-          ...(typeof args.rationale === 'string' ? { rationale: args.rationale } : {}),
-        })
         return { recorded: true }
       },
     })

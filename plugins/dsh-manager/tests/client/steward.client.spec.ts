@@ -40,6 +40,7 @@ async function mountSteward(stewardStatus: ReturnType<typeof vi.fn>): Promise<{ 
       skillCatalog: vi.fn().mockResolvedValue({ ok: true, value: { skills: [] } }),
       // The run records section on the team page stays quiet.
       evalList: vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } }),
+      intakeList: vi.fn().mockResolvedValue({ ok: true, value: { intakes: [] } }),
       connectionList: vi.fn().mockResolvedValue({ ok: true, value: { connections: [] } }),
     },
   })
@@ -120,6 +121,7 @@ describe('steward status page', () => {
       dshManager: {
         stewardStatus,
         evalList: vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } }),
+      intakeList: vi.fn().mockResolvedValue({ ok: true, value: { intakes: [] } }),
         connectionList: vi.fn().mockResolvedValue({ ok: true, value: { connections: [] } }),
       },
     })

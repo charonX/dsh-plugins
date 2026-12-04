@@ -35,6 +35,7 @@ interface OwnerBoardPort {
 
 export interface OwnerFlowPort {
   require(flowId: string): FlowDef
+  list(): readonly FlowDef[]
 }
 
 export interface OwnerNotificationsPort {
@@ -123,9 +124,13 @@ export class DshManagerOwner extends Service {
     const ticket = this.requireTicket(ticketId)
     const prepared = await this.ensureAgent(ticket)
     const contracts = await resolveOwnerContracts(prepared.cwd)
+    const flow = this.optionalFlowOf(ticket)
     const seed = buildOwnerSeed({
       ticket,
-      flow: this.flowOf(ticket),
+      ...(flow === undefined ? {} : { flow }),
+      ...(flow === undefined
+        ? { catalog: this.flows.list().filter(entry => entry.enabled).map(entry => ({ id: entry.id, name: entry.name, when: entry.when })) }
+        : {}),
       cwd: prepared.cwd,
       scratchDir: prepared.scratchDir,
       ownerRulesText: contracts.ownerText,
@@ -195,15 +200,6 @@ export class DshManagerOwner extends Service {
       return this.flows.require(flowId)
     } catch {
       return undefined
-    }
-  }
-
-  private flowOf(ticket: TicketRecord): FlowDef {
-    const flowId = ticket.playbookId ?? 'code-dev'
-    try {
-      return this.flows.require(flowId)
-    } catch {
-      return this.flows.require('code-dev')
     }
   }
 
@@ -321,6 +317,7 @@ export class DshManagerOwner extends Service {
     return async (agentCtx: Context): Promise<void> => {
       await self.ctx.agentPresets.mount(agentCtx, OWNER_PRESET_ID)
       agentCtx.tools.register(self.askTool(ticket))
+      agentCtx.tools.register(self.selectPlaybookTool(ticket))
       agentCtx.tools.register(self.finishTool(ticket))
       void sessionId
     }
@@ -353,11 +350,52 @@ export class DshManagerOwner extends Service {
     })
   }
 
+  private selectPlaybookTool(ticket: TicketRecord) {
+    const self = this
+    return defineTool({
+      name: 'select_playbook',
+      description: 'Bind this ticket to one playbook from the seed catalog and receive its full body to follow.',
+      parameters: {
+        flowId: { type: 'string', required: true, description: 'The playbook id listed in the seed catalog.' },
+        rationale: { type: 'string', required: true, description: 'Why this playbook fits the ticket.' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            flowId: { type: 'string' },
+            name: { type: 'string' },
+            body: { type: 'string' },
+          },
+        },
+        render: (_args, value) => [{ type: 'text', text: `playbook ${String(value.flowId)} "${String(value.name)}"\n\n${String(value.body)}` }],
+      },
+      async execute(args) {
+        const flow = self.flows.require(args.flowId)
+        if (!flow.enabled) throw new Error(`playbook ${flow.id} is disabled`)
+        const steward = self.ctx.get('dshManagerSteward') as { bindPlaybook?(ticketId: string, flowId: string): Promise<void> } | undefined
+        if (steward?.bindPlaybook !== undefined) {
+          await steward.bindPlaybook(ticket.id, flow.id)
+        } else {
+          await self.board.patchTicket(ticket.id, { playbookId: flow.id } as never)
+        }
+        await self.writePhase(ticket, self.scratchDirOf(ticket), 'running', undefined, `playbook：${flow.name}（${args.rationale}）`)
+        return { flowId: flow.id, name: flow.name, body: flow.body }
+      },
+    })
+  }
+
   /**
    * Attempt to finish an owner ticket after verifying any required `verdict.md` gate.
    */
   async finishTicketFromOwner(ticketId: string, summary: string): Promise<{ readonly closed: boolean; readonly blockedReason?: string }> {
-    const ticket = this.requireTicket(ticketId)
+    let ticket = this.requireTicket(ticketId)
+    if (ticket.playbookId === undefined) {
+      const steward = this.ctx.get('dshManagerSteward') as { ensurePlaybook?(id: string): Promise<string | undefined> } | undefined
+      await steward?.ensurePlaybook?.(ticketId).catch(() => undefined)
+      ticket = this.requireTicket(ticketId)
+    }
     const scratchDir = this.scratchDirOf(ticket)
     const flow = this.optionalFlowOf(ticket)
     const gate = await checkOwnerVerdictGate({ scratchDir, requiresVerdict: flow?.requiresVerdict })
