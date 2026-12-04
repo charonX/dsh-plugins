@@ -6,7 +6,7 @@
 import { expect, test } from 'vitest'
 import { inheritMandate, mandateCovers, scopeItems } from '../../src/mandate/mandate-core.ts'
 
-const parentMandate = { strength: 'explicit' as const, scope: 'login flow, session store', policyVersion: '1' }
+const parentMandate = { strength: 'explicit' as const, scope: 'login flow, session store' }
 
 test('a scope is the comma-separated surfaces it names, trimmed and case-folded', () => {
   expect(scopeItems('Login Flow, session store')).toEqual(['login flow', 'session store'])
@@ -32,7 +32,6 @@ test('an equal-or-narrower scope mints directly with the parent mandate inherite
   expect(decision.mandate).toEqual({
     strength: 'explicit',
     scope: 'login flow',
-    policyVersion: '1',
   })
 })
 

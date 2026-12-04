@@ -101,18 +101,18 @@ test('dshIm dynamic discovery, default approval-only push, and global IM tools',
   await askAttention(ctx.dshManagerBoard.attentionStore(), {
     ticketId: attentionTicketId,
     dispatchId: 'steward',
-    kind: 'policy',
+    kind: 'approval',
     question: 'accept the WeChat task now?',
-    action: { category: 'policy-change', tool: 'propose_policy', payload: { change: 'add-preference', statement: 'prefer concise', rationale: 'test' } },
+    action: { category: 'merge-mr', tool: 'local_merge_branch', payload: { branch: 'feat-wechat', targetBranch: 'test' } },
   }, Date.now())
 
-  // Raise one pending policy attention and verify it pushes to WeChat.
+  // Raise one pending review attention and verify it pushes to WeChat.
   const att = await askAttention(ctx.dshManagerBoard.attentionStore(), {
     ticketId: '',
     dispatchId: 'steward',
-    kind: 'policy',
-    question: 'allow relaxing external comment approval?',
-    action: { category: 'policy-change', tool: 'propose_policy', payload: { change: 'add-preference', statement: 'prefer concise', rationale: 'test' } },
+    kind: 'review',
+    question: 'merge the feature branch into integration?',
+    action: { category: 'merge-mr', tool: 'local_merge_branch', payload: { branch: 'feat-wechat', targetBranch: 'test' } },
   }, Date.now())
   await ctx.dshManagerNotifications.notify({
     id: att.id,

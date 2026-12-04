@@ -37,7 +37,7 @@ cd ../../deepseek-harness
 pnpm dsh plugin --profile web add ../plugins/dsh-manager/charonx-dsh-manager-0.1.0.tgz
 ```
 
-安装成功后 profile 的 `dsh.profile.bundles` 会列出 `@charonx/dsh-manager`。启动 `dsh --profile web` 后，侧边栏出现对应管理面板入口（看板 `board` / 团队 `team` / 策略 `policy` / 运行监控 `monitor` / 设置 `settings`）。
+安装成功后 profile 的 `dsh.profile.bundles` 会列出 `@charonx/dsh-manager`。启动 `dsh --profile web` 后，侧边栏出现对应管理面板入口（看板 `board` / 团队 `team` / 运行监控 `monitor` / 设置 `settings`）。
 
 ## 开发
 

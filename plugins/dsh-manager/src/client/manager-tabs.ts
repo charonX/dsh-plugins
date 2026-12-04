@@ -1,4 +1,4 @@
-export const MANAGER_TABS = ['board', 'team', 'policy', 'monitor', 'settings'] as const
+export const MANAGER_TABS = ['board', 'team', 'monitor', 'settings'] as const
 
 export type ManagerTab = (typeof MANAGER_TABS)[number]
 
@@ -6,11 +6,10 @@ export const TAB_STORAGE_KEY = 'dsh-manager.panel.tab'
 
 export const MANAGER_TAB_LABELS: Record<
   ManagerTab,
-  'board.panel' | 'team.panel' | 'policy.panel' | 'monitor.panel' | 'settings.panel'
+  'board.panel' | 'team.panel' | 'monitor.panel' | 'settings.panel'
 > = {
   board: 'board.panel',
   team: 'team.panel',
-  policy: 'policy.panel',
   monitor: 'monitor.panel',
   settings: 'settings.panel',
 }

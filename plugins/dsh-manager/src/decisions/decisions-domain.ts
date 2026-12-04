@@ -11,14 +11,13 @@ export const decisionRecord = z.object({
   /**
    * The decision verb: the tool carried `accept` / `stop` / `ignore`; the
    * system itself records `incomplete` for a batch retired without a model
-   * decision (repeated inconclusive runs or a policy change).
+   * decision (repeated inconclusive runs).
    */
   action: z.enum(['accept', 'stop', 'ignore', 'incomplete']),
   strength: z.enum(['explicit', 'inferred']).default('inferred'),
   scope: z.string().optional(),
   title: z.string().optional(),
   supersededBy: z.string().optional(),
-  policyVersion: z.string(),
   rationale: z.string(),
   decidedAt: z.number(),
 })

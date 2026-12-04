@@ -5,7 +5,6 @@ import { SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import { BoardPage } from './BoardPage.tsx'
 import { MonitorPage } from './MonitorPage.tsx'
-import { PolicyPage } from './PolicyPage.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 import { TeamPage } from './TeamPage.tsx'
 import {
@@ -21,7 +20,6 @@ import type { EvalsInjected } from './evals-source.ts'
 import type { FlowInjected } from './flow-source.ts'
 import type { MappingsInjected } from './mappings-source.ts'
 import type { NotificationsInjected } from './notifications-source.ts'
-import type { PolicyInjected } from './policy-source.ts'
 import type { TeamConfigInjected } from './team-config-source.ts'
 import type { StewardInjected } from './steward-source.ts'
 import type { TriggersInjected } from './triggers-source.ts'
@@ -31,7 +29,7 @@ import css from './ManagerPage.module.css'
 
 export type ManagerInjected = BoardInjected & NotificationsInjected & ConnectionsInjected
   & MappingsInjected & TriggersInjected & EvalsInjected & StewardInjected
-  & UiSettingsInjected & ImSettingsInjected & FlowInjected & TeamConfigInjected & PolicyInjected
+  & UiSettingsInjected & ImSettingsInjected & FlowInjected & TeamConfigInjected
 
 export type ManagerPageProps = PropsRuntime<'main'> & InjectFace<ManagerInjected> & PropsLocale<'dshManager'>
 
@@ -69,7 +67,6 @@ export function ManagerPage(props: ManagerPageProps) {
       >
         {tab === 'board' ? <BoardPage {...props} onOpenMonitor={() => selectTab('monitor')} /> : null}
         {tab === 'team' ? <TeamPage {...props} /> : null}
-        {tab === 'policy' ? <PolicyPage {...props} /> : null}
         {tab === 'monitor' ? <MonitorPage {...props} /> : null}
         {tab === 'settings' ? <SettingsPage {...props} /> : null}
       </div>

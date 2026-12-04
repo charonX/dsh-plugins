@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Unit and slot-tier specs for Manager 5-tab IA, legacy cache migration, and Board-to-Monitor shortcut. */
+/** Unit and slot-tier specs for Manager 4-tab IA, legacy cache migration, and Board-to-Monitor shortcut. */
 import { fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -20,7 +20,7 @@ afterEach(() => {
 
 describe('resolveManagerTab & storage helpers', () => {
   test('migrates legacy steward/records to monitor and briefings/unknown to board', () => {
-    expect(MANAGER_TABS).toEqual(['board', 'team', 'policy', 'monitor', 'settings'])
+    expect(MANAGER_TABS).toEqual(['board', 'team', 'monitor', 'settings'])
     expect(resolveManagerTab('steward')).toBe('monitor')
     expect(resolveManagerTab('records')).toBe('monitor')
     expect(resolveManagerTab('briefings')).toBe('board')
@@ -70,11 +70,12 @@ async function mountManager(extras: Record<string, ReturnType<typeof vi.fn>> = {
   return { runtime, view }
 }
 
-describe('ManagerPage 5-tab navigation', () => {
-  test('renders exactly 5 top-level tabs without briefings', async () => {
+describe('ManagerPage 4-tab navigation', () => {
+  test('renders exactly 4 top-level tabs without briefings or policy', async () => {
     const { runtime, view } = await mountManager()
     const tabs = view.view.getAllByRole('tab').map(el => el.textContent?.trim())
-    expect(tabs).toEqual(['Board', 'Team & Flows', 'Policy', 'Monitor', 'Settings'])
+    expect(tabs).toEqual(['Board', 'Team & Flows', 'Monitor', 'Settings'])
+    expect(view.container.querySelector('#dsh-manager-tab-policy')).toBeNull()
     expect(view.container.querySelector('#dsh-manager-tab-briefings')).toBeNull()
     expect(view.container.querySelector('#dsh-manager-tab-monitor')).not.toBeNull()
     await runtime.dispose()

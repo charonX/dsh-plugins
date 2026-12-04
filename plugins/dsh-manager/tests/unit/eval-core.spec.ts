@@ -1,7 +1,7 @@
 /** Eval domain-core spec: serial evals, batching, idempotent acceptance. */
 import { describe, expect, test } from 'vitest'
 import {
-  abandonEval, defaultAcceptPolicy, dropRunningEvals, finishEval, pendingBacklog, startEval,
+  abandonEval, defaultAcceptPolicy, finishEval, pendingBacklog, startEval,
   type EvalStorePort,
 } from '../../src/evals/eval-core.ts'
 import type { EvalRecord, TicketRecord } from '../../src/board-domain.ts'
@@ -49,7 +49,7 @@ describe('pendingBacklog', () => {
   test('triggers covered by a settled or running eval are not pending', () => {
     const evals: EvalRecord[] = [{
       id: 'eval-1', threadId: 'thr-1', triggerIds: ['trg-1'], status: 'accepted',
-      startedAt: 0, finishedAt: 1, policyVersion: '1',
+      startedAt: 0, finishedAt: 1,
     }]
     const backlog = pendingBacklog([
       { id: 'trg-1', threadId: 'thr-1' },
@@ -61,7 +61,7 @@ describe('pendingBacklog', () => {
   test('a failed eval re-queues its triggers for the next batch', () => {
     const evals: EvalRecord[] = [{
       id: 'eval-1', threadId: 'thr-1', triggerIds: ['trg-1'], status: 'failed',
-      startedAt: 0, finishedAt: 1, policyVersion: '1',
+      startedAt: 0, finishedAt: 1,
     }]
     const backlog = pendingBacklog([{ id: 'trg-1', threadId: 'thr-1' }], evals)
     expect(backlog).toEqual([{ threadId: 'thr-1', triggerIds: ['trg-1'] }])
@@ -70,7 +70,7 @@ describe('pendingBacklog', () => {
   test('an incomplete eval retires its triggers', () => {
     const evals: EvalRecord[] = [{
       id: 'eval-1', threadId: 'thr-1', triggerIds: ['trg-1'], status: 'incomplete',
-      startedAt: 0, finishedAt: 1, policyVersion: '1',
+      startedAt: 0, finishedAt: 1,
     }]
     const backlog = pendingBacklog([{ id: 'trg-1', threadId: 'thr-1' }], evals)
     expect(backlog).toEqual([])
@@ -129,14 +129,6 @@ describe('startEval', () => {
     const other = await startEval(store, 'thr-2', ['trg-9'], 'eval-2', 1000)
     expect(other.threadId).toBe('thr-2')
   })
-
-  test('the eval records the Policy version it runs under', async () => {
-    const store = memoryStore()
-    const record = await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000, '2')
-    expect(record.policyVersion).toBe('2')
-    const defaulted = await startEval(store, 'thr-2', ['trg-9'], 'eval-2', 1000)
-    expect(defaulted.policyVersion).toBe('1')
-  })
 })
 
 describe('finishEval', () => {
@@ -151,14 +143,7 @@ describe('finishEval', () => {
       threadId: 'thr-1',
       state: 'todo',
     })
-    expect(ticket?.mandate).toEqual({ strength: 'explicit', scope: 'project alpha', policyVersion: '1' })
-  })
-
-  test('the mandate carries the Policy version the eval ran under', async () => {
-    const store = memoryStore()
-    await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000, '2')
-    const { ticket } = await finishEval(store, 'eval-1', ACCEPT, undefined, 'auto', 1500)
-    expect(ticket?.mandate).toMatchObject({ policyVersion: '2' })
+    expect(ticket?.mandate).toEqual({ strength: 'explicit', scope: 'project alpha' })
   })
 
   test('the minted ticket carries its external origin facts', async () => {
@@ -270,7 +255,7 @@ describe('finishEval', () => {
     expect(ticket).toMatchObject({
       title: 'Fix the login flow',
       state: 'todo',
-      mandate: { strength: 'explicit', scope: 'project alpha', policyVersion: '1' },
+      mandate: { strength: 'explicit', scope: 'project alpha' },
     })
   })
 
@@ -309,32 +294,5 @@ describe('abandonEval', () => {
     await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000)
     await abandonEval(store, 'eval-1', 'failed', 1500)
     await expect(abandonEval(store, 'eval-1', 'incomplete', 2000)).rejects.toThrow('not running')
-  })
-})
-
-describe('dropRunningEvals', () => {
-  test('a policy version change retires running evals from other versions and re-queues their triggers', async () => {
-    const store = memoryStore()
-    await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000, '1')
-    await startEval(store, 'thr-2', ['trg-2'], 'eval-2', 1000, '2')
-    const dropped = await dropRunningEvals(store, '2', 1500)
-    expect(dropped.map(record => record.id)).toEqual(['eval-1'])
-    // A `failed` drop is inconclusive: the batch re-queues under the new version.
-    expect(dropped[0]?.status).toBe('failed')
-    // The current-version eval still runs; the dropped batch re-queues.
-    expect(store.getEval('eval-2')?.status).toBe('running')
-    const backlog = pendingBacklog([
-      { id: 'trg-1', threadId: 'thr-1' },
-      { id: 'trg-2', threadId: 'thr-2' },
-    ], store.listEvals())
-    expect(backlog).toEqual([{ threadId: 'thr-1', triggerIds: ['trg-1'] }])
-  })
-
-  test('an all-current sweep drops nothing', async () => {
-    const store = memoryStore()
-    await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000, '2')
-    const dropped = await dropRunningEvals(store, '2', 1500)
-    expect(dropped).toEqual([])
-    expect(store.getEval('eval-1')?.status).toBe('running')
   })
 })

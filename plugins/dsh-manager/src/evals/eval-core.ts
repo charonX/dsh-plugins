@@ -83,8 +83,6 @@ export const defaultAcceptPolicy: AcceptPolicy = (strength, mode) => {
   return strength === 'explicit' ? 'accept' : 'ask'
 }
 
-export const POLICY_VERSION = '1'
-
 export interface FinishOutcome {
   readonly eval: EvalRecord
   readonly ticket?: TicketRecord
@@ -99,7 +97,6 @@ export interface FinishOutcome {
  * @param triggerIds - the batch's trigger ids, in arrival order.
  * @param evalId - the caller's eval id.
  * @param now - epoch millis the eval started.
- * @param policyVersion - the Policy version this eval runs under.
  * @returns the running eval record.
  * @throws when the thread already has a running eval.
  */
@@ -109,7 +106,6 @@ export async function startEval(
   triggerIds: readonly string[],
   evalId: string,
   now: number,
-  policyVersion: string = POLICY_VERSION,
 ): Promise<EvalRecord> {
   const running = store.listThreadEvals(threadId).find(evalRecord => evalRecord.status === 'running')
   if (running !== undefined) {
@@ -121,7 +117,6 @@ export async function startEval(
     triggerIds: [...triggerIds],
     status: 'running',
     startedAt: now,
-    policyVersion,
   }
   await store.putEval(record)
   return record
@@ -169,7 +164,7 @@ export async function finishEval(
   const verdict = policy(decision.strength, mode)
   if (decision.action !== 'accept' || verdict !== 'accept') {
     if (decision.action === 'accept' && verdict === 'ask') {
-      // An acceptance the Policy wants a human to confirm lands as a
+      // An acceptance the eval wants a human to confirm lands as a
       // candidate in the inbox; the user's acceptance mints the ticket.
       const finished: EvalRecord = { ...evalRecord, status: 'candidate', finishedAt: now }
       await store.putEval(finished)
@@ -192,7 +187,6 @@ export async function finishEval(
     // confirmation, which is explicit by definition.
     strength: evalRecord.status === 'candidate' ? 'explicit' : decision.strength,
     scope: decision.scope ?? '',
-    policyVersion: evalRecord.policyVersion,
   }
   const existingTicketId = coveringEval?.ticketId
   const existing = existingTicketId === undefined ? undefined : store.getTicket(existingTicketId)
@@ -269,28 +263,4 @@ export async function requeueEval(
   const requeued: EvalRecord = { ...evalRecord, status: 'failed', finishedAt: now }
   await store.putEval(requeued)
   return requeued
-}
-
-/**
- * Drop every running eval that started under a different Policy version, so a
- * policy change re-evaluates in-flight batches under the new rules. Dropped
- * evals end `failed`: their triggers re-queue (no settled eval covers them),
- * and the next sweep re-runs them under the new version.
- * @param store - the eval storage port.
- * @param currentPolicyVersion - the Policy version now in force.
- * @param now - epoch millis the drop happened.
- * @returns the eval records the drop retired.
- */
-export async function dropRunningEvals(
-  store: EvalStorePort,
-  currentPolicyVersion: string,
-  now: number = Date.now(),
-): Promise<readonly EvalRecord[]> {
-  const dropped: EvalRecord[] = []
-  for (const evalRecord of store.listEvals()) {
-    if (evalRecord.status !== 'running') continue
-    if (evalRecord.policyVersion === currentPolicyVersion) continue
-    dropped.push(await abandonEval(store, evalRecord.id, 'failed', now))
-  }
-  return dropped
 }

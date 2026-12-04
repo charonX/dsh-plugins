@@ -8,7 +8,7 @@ const todoTicket: TicketRecord = {
   title: 'Old title',
   threadId: 'thread-1',
   state: 'todo',
-  mandate: { strength: 'explicit', scope: 'old scope', policyVersion: '1' },
+  mandate: { strength: 'explicit', scope: 'old scope' },
   acceptanceCriteria: '1. run tests',
   scratchDir: 'home-repos/scratch/tasks/old',
   worktree: { mode: 'worktree', repoRoot: '/workspace', baseBranch: 'main', branch: 'dsh-manager/ticket-1' },
@@ -30,7 +30,7 @@ describe('ticket-revision', () => {
     if (!result.ok) return
     expect(result.changed).toEqual(['title', 'mandate.scope', 'acceptanceCriteria', 'scratchDir', 'worktree'])
     expect(result.record.title).toBe('New title')
-    expect(result.record.mandate).toEqual({ strength: 'explicit', scope: 'new scope', policyVersion: '1' })
+    expect(result.record.mandate).toEqual({ strength: 'explicit', scope: 'new scope' })
     expect(result.record.worktree).toMatchObject({
       mode: 'worktree',
       repoRoot: '/workspace/repos/dsh',

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { ACTION_CATEGORIES, type ActionCategory } from '../approval/approval-policy.ts'
 
-export const ATTENTION_KINDS = ['question', 'approval', 'review', 'suggest-end', 'policy'] as const
+export const ATTENTION_KINDS = ['question', 'approval', 'review', 'suggest-end'] as const
 export type AttentionKind = (typeof ATTENTION_KINDS)[number]
 
 export const ATTENTION_STATUSES = ['pending', 'answered'] as const

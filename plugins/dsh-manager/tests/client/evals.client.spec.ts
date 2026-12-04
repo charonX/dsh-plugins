@@ -16,7 +16,7 @@ function pickOption(trigger: Element, label: string | RegExp): void {
   fireEvent.click(item)
 }
 
-function evalOf(overrides: Partial<EvalRecordView> & Pick<EvalRecordView, 'id' | 'threadId' | 'status' | 'startedAt' | 'policyVersion'>): EvalRecordView {
+function evalOf(overrides: Partial<EvalRecordView> & Pick<EvalRecordView, 'id' | 'threadId' | 'status' | 'startedAt'>): EvalRecordView {
   return {
     triggers: [],
     ...overrides,
@@ -55,7 +55,7 @@ describe('eval records page', () => {
     await runtime.dispose()
   })
 
-  test('renders decision badges, rationale, batch links, and policy facts', async () => {
+  test('renders decision badges, rationale, and batch links', async () => {
     const { runtime, view } = await mountEvals(
       vi.fn().mockResolvedValue({
         ok: true,
@@ -63,20 +63,18 @@ describe('eval records page', () => {
           evals: [
             evalOf({
               id: 'eval-1', threadId: 'thr-1', status: 'accepted',
-              startedAt: 1000, policyVersion: '1',
+              startedAt: 1000,
               sourceConnectionId: 'conn-1',
               decision: {
-                action: 'accept', strength: 'explicit', scope: 'the triggered change',
-                policyVersion: '1', rationale: 'the issue explicitly asks for a fix', decidedAt: 2000,
+                action: 'accept', strength: 'explicit', scope: 'the triggered change', rationale: 'the issue explicitly asks for a fix', decidedAt: 2000,
               },
               triggers: [{ id: 'trg-1', externalKey: 'PROJ-1', url: 'https://jira.example.com/browse/PROJ-1' }],
             }),
             evalOf({
               id: 'eval-2', threadId: 'thr-2', status: 'incomplete',
-              startedAt: 500, policyVersion: '1',
+              startedAt: 500,
               decision: {
-                action: 'incomplete', strength: 'inferred',
-                policyVersion: '1', rationale: 'abandoned after 2 inconclusive runs', decidedAt: 900,
+                action: 'incomplete', strength: 'inferred', rationale: 'abandoned after 2 inconclusive runs', decidedAt: 900,
               },
             }),
           ],
@@ -94,10 +92,9 @@ describe('eval records page', () => {
     // Decision badges in the localized vocabulary.
     expect(text).toContain('Accept')
     expect(text).toContain('Incomplete')
-    // The rationale, thread, policy, and strength facts.
+    // The rationale, thread, and strength facts.
     expect(text).toContain('abandoned after 2 inconclusive runs')
     expect(text).toContain('thr-1')
-    expect(text).toContain('Policy version: 1')
     expect(text).toContain('Explicit evidence')
     expect(text).toContain('Scope: the triggered change')
     // The source renders by connection name; the unnamed eval falls back to its thread.
@@ -181,10 +178,9 @@ describe('eval records page', () => {
       value: {
         evals: [evalOf({
           id: 'eval-1', threadId: 'thr-1', status: 'rejected',
-          startedAt: 1000, policyVersion: '1',
+          startedAt: 1000,
           decision: {
-            action: 'ignore', strength: 'inferred',
-            policyVersion: '1', rationale: 'not actionable', decidedAt: 1500,
+            action: 'ignore', strength: 'inferred', rationale: 'not actionable', decidedAt: 1500,
           },
         })],
       },
@@ -229,10 +225,9 @@ describe('eval records flow view', () => {
           evals: [
             evalOf({
               id: 'eval-1', threadId: 'thr-1', status: 'accepted',
-              startedAt: 1000, policyVersion: '1',
+              startedAt: 1000,
               decision: {
-                action: 'accept', strength: 'explicit', scope: 'the triggered change',
-                policyVersion: '1', rationale: 'the issue explicitly asks for a fix', decidedAt: 2000,
+                action: 'accept', strength: 'explicit', scope: 'the triggered change', rationale: 'the issue explicitly asks for a fix', decidedAt: 2000,
               },
               flow: { pipelineName: 'Test line', stageIndex: 1, stageCount: 3 },
             }),

@@ -12,7 +12,7 @@ function ticket(fields: { title?: string; scope?: string; acceptance?: string })
   return {
     id: 'T-1',
     title: fields.title ?? '',
-    mandate: { strength: 'explicit', scope: fields.scope ?? '', policyVersion: '1' },
+    mandate: { strength: 'explicit', scope: fields.scope ?? '' },
     acceptanceCriteria: fields.acceptance,
   } as unknown as TicketRecord
 }

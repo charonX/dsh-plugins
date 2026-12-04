@@ -153,7 +153,7 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
 const DEFAULT_MAX_CONCURRENT = 3
 
 export class DshManagerExecutor extends TypertRemoteService {
-  static inject = ['agents', 'agentPresets', 'sessions', 'subprocess', 'workspaceRegistry', 'sandboxPolicy', 'workspaceChanges', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerMappings', 'dshManagerEffects', 'dshManagerNotifications', 'dshManagerChannel', 'dshManagerPolicy', 'dshManagerFlow']
+  static inject = ['agents', 'agentPresets', 'sessions', 'subprocess', 'workspaceRegistry', 'sandboxPolicy', 'workspaceChanges', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerMappings', 'dshManagerEffects', 'dshManagerNotifications', 'dshManagerChannel', 'dshManagerFlow']
 
   static Config: z<ExecutorConfig> = ExecutorConfig
 
@@ -498,16 +498,6 @@ export class DshManagerExecutor extends TypertRemoteService {
         }, Date.now())
         await this.ctx.dshManagerBoard.reopenStageTicket(targetTicketId, { reason: opinion, author: 'user' })
         await this.dispatchIfIdleAndUnblocked(targetTicketId)
-      }
-      return this.attentionViewOf(answered)
-    }
-    if (answered.kind === 'policy') {
-      if (input.answer.startsWith('approved')) {
-        const payload = answered.action?.payload as { readonly change: string; readonly statement: string } | undefined
-        const change = payload?.change
-        if (payload !== undefined && (change === 'add-preference' || change === 'add-rejection' || change === 'relax-approval')) {
-          await this.ctx.dshManagerPolicy.applyConfirmedProposal({ change, statement: payload.statement }, Date.now())
-        }
       }
       return this.attentionViewOf(answered)
     }

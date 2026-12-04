@@ -1,20 +1,22 @@
-/** Approval-policy decisions: which action categories the executor must not run unapproved. */
+/** Action-level approval: which tool calls the executor must not run unapproved. */
 import { describe, expect, test } from 'vitest'
 import {
-  ACTION_CATEGORIES, DEFAULT_APPROVAL_POLICY, categorizeTool, requiresApproval,
-  type ApprovalPolicy,
+  ACTION_CATEGORIES, categorizeTool, requiresApproval,
 } from '../../src/approval/approval-policy.ts'
 
 describe('approval policy', () => {
-  test('every external-write category requires approval under the default policy', () => {
-    for (const category of ACTION_CATEGORIES) {
+  const EXPECTED_CATEGORIES = [
+    'comment', 'push-branch', 'open-mr', 'merge-mr', 'jira-transition',
+    'rerun-pipeline', 'delete-data', 'modify-credentials', 'mandate-expansion',
+  ] as const
+
+  test('approval covers every external-write category, with no relax path', () => {
+    expect([...ACTION_CATEGORIES].sort()).toEqual([...EXPECTED_CATEGORIES].sort())
+    for (const category of EXPECTED_CATEGORIES) {
       expect(requiresApproval(category)).toBe(true)
     }
-  })
-
-  test('the default policy carries a version and covers all categories', () => {
-    expect(DEFAULT_APPROVAL_POLICY.version).toBe('1')
-    expect(DEFAULT_APPROVAL_POLICY.categories).toEqual(ACTION_CATEGORIES)
+    // The removed, runtime-configurable category no longer exists.
+    expect(requiresApproval('policy-change' as never)).toBe(false)
   })
 
   test('executor external-action tools classify into their categories', () => {
@@ -33,11 +35,5 @@ describe('approval policy', () => {
     expect(categorizeTool('present')).toBeUndefined()
     expect(categorizeTool('submit_report')).toBeUndefined()
     expect(categorizeTool('ask_user')).toBeUndefined()
-  })
-
-  test('a narrower policy allows a category the default would gate', () => {
-    const policy: ApprovalPolicy = { version: '2', categories: ['merge-mr'] }
-    expect(requiresApproval('comment', policy)).toBe(false)
-    expect(requiresApproval('merge-mr', policy)).toBe(true)
   })
 })

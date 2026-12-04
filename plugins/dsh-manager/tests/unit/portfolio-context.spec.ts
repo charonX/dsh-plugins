@@ -5,7 +5,7 @@ import { buildPortfolioSnapshot, formatPortfolioPromptLines } from '../../src/st
 function ticket(overrides: Partial<TicketRecord> & Pick<TicketRecord, 'id' | 'title' | 'state'>): TicketRecord {
   return {
     threadId: 'thr-1',
-    mandate: { strength: 'explicit', scope: 'board feature', policyVersion: '1' },
+    mandate: { strength: 'explicit', scope: 'board feature' },
     createdAt: 1000,
     updatedAt: 1000,
     ...overrides,

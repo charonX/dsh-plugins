@@ -13,7 +13,6 @@ import { createConnectionsSource } from './connections-source.ts'
 import { createEvalsSource } from './evals-source.ts'
 import { createFlowSource } from './flow-source.ts'
 import { createMappingsSource } from './mappings-source.ts'
-import { createPolicySource } from './policy-source.ts'
 import { createTeamConfigSource } from './team-config-source.ts'
 import { createNotificationsSource } from './notifications-source.ts'
 import { createStewardSource } from './steward-source.ts'
@@ -269,10 +268,6 @@ export function registerUi(ctx: ClientContext): void {
     },
     pollMs: 2000,
   })
-  const policySource = createPolicySource({
-    list: async () => await dsh.policyList(),
-    update: async input => await dsh.policyUpdate(input),
-  })
   ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
@@ -289,7 +284,6 @@ export function registerUi(ctx: ClientContext): void {
       ...imSettingsSource,
       ...flowSource,
       ...teamConfigSource,
-      ...policySource,
       hooks: {
         ...boardSource.hooks,
         ...notificationsSource.hooks,
@@ -302,7 +296,6 @@ export function registerUi(ctx: ClientContext): void {
         ...imSettingsSource.hooks,
         ...flowSource.hooks,
         ...teamConfigSource.hooks,
-        ...policySource.hooks,
       },
     }),
   }, ManagerPage)), 'dsh-manager: manager panel')

@@ -283,7 +283,6 @@ export function buildExecutorContinuationPrompt(input: ExecutorContinuationPromp
 
 export function buildStewardBatchEvalPrompt(input: {
   readonly items: readonly string[]
-  readonly decisions: readonly string[]
   readonly portfolio: readonly string[]
   readonly repoContext: readonly string[]
   readonly flows: readonly string[]
@@ -293,7 +292,6 @@ export function buildStewardBatchEvalPrompt(input: {
   return [
     `Batch-triage ${count} pending threads (Evaluate and route each item in one pass).`,
     ...input.items,
-    ...input.decisions,
     ...input.portfolio,
     ...input.repoContext,
     'Dedup rule: If an incoming thread is already resolved or actively covered by a portfolio ticket above, pass action="ignore" with supersededBy="<ticketId>".',
@@ -308,13 +306,11 @@ export function buildStewardEvalPrompt(input: {
   readonly threadId: string
   readonly evalId: string
   readonly triggers: readonly string[]
-  readonly decisions: readonly string[]
   readonly portfolio: readonly string[]
 }): string {
   return [
     `Evaluate the pending changes of thread ${input.threadId} (eval ${input.evalId}).`,
     ...input.triggers,
-    ...input.decisions,
     ...input.portfolio,
     'Dedup rule: If this thread is already resolved or being handled by an active/recent portfolio ticket above, call record_decision with action="ignore" and supersededBy="<ticketId>".',
     'Decide through the record_decision tool: accept the work explicitly supported by the triggers, or ignore or stop it.',

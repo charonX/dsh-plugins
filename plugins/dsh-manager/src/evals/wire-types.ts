@@ -16,7 +16,6 @@ export interface DecisionView {
   readonly strength?: 'explicit' | 'inferred'
   readonly scope?: string
   readonly supersededBy?: string
-  readonly policyVersion: string
   readonly rationale: string
   readonly decidedAt: number
 }
@@ -30,7 +29,6 @@ export interface EvalRecordView {
   readonly status: EvalStatus
   readonly startedAt: number
   readonly finishedAt?: number
-  readonly policyVersion: string
   readonly decision?: DecisionView
   readonly sourceConnectionId?: string
   readonly flow?: { readonly pipelineName: string; readonly stageIndex: number; readonly stageCount: number }

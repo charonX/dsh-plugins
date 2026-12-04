@@ -19,7 +19,6 @@ export type Strength = (typeof STRENGTHS)[number]
 export const mandateRecord = z.object({
   strength: z.enum(STRENGTHS),
   scope: z.string(),
-  policyVersion: z.string(),
 })
 
 export type Mandate = z.infer<typeof mandateRecord>
@@ -98,10 +97,10 @@ export const evalRecord = z.object({
   triggerIds: z.array(z.string()),
   /**
    * `running` is in flight; `accepted` minted a ticket; `candidate` recorded
-   * an acceptance the Policy wants a human to confirm; `rejected` was
+   * an acceptance the eval wants a human to confirm; `rejected` was
    * declined; `failed` was inconclusive and its triggers re-queue;
-   * `incomplete` ended without a decision after repeated inconclusive runs or
-   * a policy change, and its triggers stay retired.
+   * `incomplete` ended without a decision after repeated inconclusive runs,
+   * and its triggers stay retired.
    */
   status: z.enum(['running', 'accepted', 'candidate', 'rejected', 'failed', 'incomplete']),
   ticketId: z.string().optional(),
@@ -109,7 +108,6 @@ export const evalRecord = z.object({
   startedAt: z.number(),
   /** Epoch millis the eval finished, when finished. */
   finishedAt: z.number().optional(),
-  policyVersion: z.string().default('1'),
 })
 
 export type EvalRecord = z.infer<typeof evalRecord>
@@ -162,7 +160,7 @@ export interface TicketView {
   readonly sourceConnectionName?: string
   readonly externalKey?: string
   readonly url?: string
-  readonly mandate?: { readonly strength: 'explicit' | 'inferred'; readonly scope: string; readonly policyVersion: string }
+  readonly mandate?: { readonly strength: 'explicit' | 'inferred'; readonly scope: string }
   readonly flow?: TicketFlow
   readonly worktree?: TicketWorktreePlan
   readonly scratchDir?: string

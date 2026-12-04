@@ -20,7 +20,7 @@ import { DshManagerChannel } from './channel-service.ts'
 import { DshManagerTeamConfig } from './team-config-service.ts'
 import { DshManagerFlow } from './flow-service.ts'
 import { DshManagerEffects } from './effects-service.ts'
-import { pendingBacklog, POLICY_VERSION } from './evals/eval-core.ts'
+import { pendingBacklog } from './evals/eval-core.ts'
 import { fanInViewOf } from './evals/subscription.ts'
 import { createDomainEvalStore, type DomainEvalStore } from './evals/storage-store.ts'
 import { DshManagerExecutor, ExecutorConfig as ExecutorConfigSchema, type ExecutorConfig } from './executor-service.ts'
@@ -28,7 +28,6 @@ import { DshManagerOwner } from './owner/owner-service.ts'
 import { DshManagerIm } from './im-bridge-service.ts'
 import { DshManagerMappings } from './mappings-service.ts'
 import { DshManagerNotifications } from './notifications-service.ts'
-import { DshManagerPolicy } from './policy-service.ts'
 import { DshManagerSettings } from './settings-service.ts'
 import { DshManagerSources } from './sources-service.ts'
 import { DshManagerSteward, StewardConfig as StewardConfigSchema, type StewardConfig } from './steward-service.ts'
@@ -453,7 +452,7 @@ export class DshManagerBoard extends TypertRemoteService {
       threadId: parent.threadId,
       ...(parent.projectId === undefined ? {} : { projectId: parent.projectId }),
       state: 'todo',
-      mandate: { strength: parent.mandate.strength, scope: input.scope, policyVersion: parent.mandate.policyVersion },
+      mandate: { strength: parent.mandate.strength, scope: input.scope },
       followUpOf: parent.id,
       ...(parent.sourceConnectionId === undefined ? {} : { sourceConnectionId: parent.sourceConnectionId }),
       ...(parent.handoffSessionId === undefined ? {} : { handoffSessionId: parent.handoffSessionId }),
@@ -490,7 +489,7 @@ export class DshManagerBoard extends TypertRemoteService {
       threadId: '',
       ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
       state: 'todo',
-      mandate: { strength: 'explicit', scope: input.scope, policyVersion: POLICY_VERSION },
+      mandate: { strength: 'explicit', scope: input.scope },
       ...(input.handoffSessionId === undefined ? {} : { handoffSessionId: input.handoffSessionId }),
       ...(input.acceptanceCriteria === undefined ? {} : { acceptanceCriteria: input.acceptanceCriteria }),
       ...(input.scratchDir === undefined ? {} : { scratchDir: input.scratchDir }),
@@ -719,7 +718,6 @@ export class DshManagerBundle extends Service {
     await this.ctx.plugin(DshManagerSources)
     await this.ctx.plugin(DshManagerNotifications)
     await this.ctx.plugin(DshManagerChannel)
-    await this.ctx.plugin(DshManagerPolicy)
     await this.ctx.plugin(DshManagerSettings)
     const playbookCwd = this.config.executor?.cwd
     await this.ctx.plugin(

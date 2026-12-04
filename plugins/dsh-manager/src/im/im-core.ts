@@ -103,7 +103,6 @@ const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   question: '待回复',
   review: '待验收',
   'suggest-end': '待结单确认',
-  policy: '策略变更确认',
 }
 
 export interface FormatImNotificationOptions {
@@ -175,7 +174,7 @@ export function resolveAttentionAnswer(
   text?: string,
 ): { readonly ok: true; readonly answer: string } | { readonly ok: false; readonly reason: string } {
   const note = text?.trim() ?? ''
-  if (attention.kind === 'approval' || attention.kind === 'review' || attention.kind === 'policy') {
+  if (attention.kind === 'approval' || attention.kind === 'review') {
     if (action === 'approve') return { ok: true, answer: 'approved' }
     if (action === 'reject') return { ok: true, answer: note === '' ? 'rejected' : `rejected: ${note}` }
     return { ok: false, reason: `attention ${attention.id} (${attention.kind}) expects approve or reject` }

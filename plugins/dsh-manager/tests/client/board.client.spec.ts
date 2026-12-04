@@ -119,7 +119,7 @@ describe('board page', () => {
           id: 'ticket-1', title: 'Fix the login flow', state: 'todo',
           sourceConnectionId: 'conn-1', externalKey: 'PROJ-1',
           projectId: 'proj-alpha', threadId: 'thr-1',
-          mandate: { strength: 'explicit', scope: 'the triggered change', policyVersion: '1' },
+          mandate: { strength: 'explicit', scope: 'the triggered change' },
         }),
         dispatches: [],
         deliverables: [],
@@ -137,7 +137,7 @@ describe('board page', () => {
               id: 'ticket-1', title: 'Fix the login flow', state: 'todo',
               sourceConnectionId: 'conn-1', externalKey: 'PROJ-1',
               projectId: 'proj-alpha', threadId: 'thr-1',
-              mandate: { strength: 'explicit', scope: 'the triggered change', policyVersion: '1' },
+              mandate: { strength: 'explicit', scope: 'the triggered change' },
             }),
             ticketOf({ id: 'ticket-2', title: 'Ship the report', state: 'running', threadId: 'thr-2' }),
           ],
@@ -348,17 +348,15 @@ describe('board page', () => {
         evals: [
           {
             id: 'eval-1', threadId: 'thr-1', status: 'incomplete', startedAt: 100, finishedAt: 200,
-            policyVersion: '1',
             triggers: [{ id: 'trg-1', externalKey: 'PROJ-11', url: 'https://jira.example.com/browse/PROJ-11' }],
           },
           {
             id: 'eval-2', threadId: 'thr-2', status: 'failed', startedAt: 300, finishedAt: 400,
-            policyVersion: '1',
-            decision: { action: 'skip', policyVersion: '1', rationale: 'the change is a duplicate of PROJ-3', decidedAt: 400 },
+            decision: { action: 'skip', rationale: 'the change is a duplicate of PROJ-3', decidedAt: 400 },
             triggers: [{ id: 'trg-2', externalKey: 'PROJ-12', url: 'https://jira.example.com/browse/PROJ-12' }],
           },
           // A live status is not pool material; it must not render.
-          { id: 'eval-3', threadId: 'thr-3', status: 'accepted', startedAt: 500, policyVersion: '1', triggers: [] },
+          { id: 'eval-3', threadId: 'thr-3', status: 'accepted', startedAt: 500, triggers: [] },
         ],
       },
     })
@@ -391,11 +389,10 @@ describe('board page', () => {
         evals: [
           {
             id: 'eval-1', threadId: 'thr-1', status: 'incomplete', startedAt: 100, finishedAt: 200,
-            policyVersion: '1',
             triggers: [{ id: 'trg-1', externalKey: 'PROJ-11', url: 'https://jira.example.com/browse/PROJ-11' }],
           },
           {
-            id: 'eval-2', threadId: 'thr-2', status: 'failed', startedAt: 300, finishedAt: 400, policyVersion: '1',
+            id: 'eval-2', threadId: 'thr-2', status: 'failed', startedAt: 300, finishedAt: 400,
             triggers: [{ id: 'trg-2', externalKey: 'PROJ-12', url: 'https://jira.example.com/browse/PROJ-12' }],
           },
         ],
@@ -1233,8 +1230,7 @@ describe('board page', () => {
         evals: [
           {
             id: 'eval-2', threadId: 'thr-pool', status: 'failed', startedAt: 100, finishedAt: 200,
-            policyVersion: '1',
-            decision: { action: 'skip', policyVersion: '1', rationale: 'Full pool failure reason', decidedAt: 200 },
+            decision: { action: 'skip', rationale: 'Full pool failure reason', decidedAt: 200 },
             triggers: [{ id: 'trg-9', externalKey: 'PROJ-88' }],
           },
         ],

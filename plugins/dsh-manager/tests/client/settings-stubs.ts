@@ -51,8 +51,5 @@ export function settingsStubs(): Record<string, ReturnType<typeof vi.fn>> {
     evalList: vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } }),
     connectionList: vi.fn().mockResolvedValue({ ok: true, value: { connections: [] } }),
     stewardStatus: vi.fn().mockResolvedValue({ ok: true, value: { busy: false, backlog: 0, mode: 'auto', activity: [] } }),
-    policyList: vi.fn().mockResolvedValue({ ok: true, value: { policies: [] } }),
-    policyUpdate: vi.fn().mockResolvedValue({ ok: false }),
-    policyDiff: vi.fn().mockResolvedValue({ ok: false }),
   }
 }

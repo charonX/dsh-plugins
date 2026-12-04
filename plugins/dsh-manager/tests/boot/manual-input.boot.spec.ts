@@ -121,7 +121,7 @@ test(
       state: expect.stringMatching(/^(todo|running)$/),
       projectId: 'proj-alpha',
       threadId,
-      mandate: { strength: 'explicit', scope: 'the release documents', policyVersion: '1' },
+      mandate: { strength: 'explicit', scope: 'the release documents' },
     })
     expect(tickets[0]!.externalKey).toMatch(/^manual-/)
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(0)

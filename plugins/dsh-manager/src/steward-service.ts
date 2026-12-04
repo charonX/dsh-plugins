@@ -12,7 +12,7 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { resolveAgentModelOptions } from './agent-model-options.ts'
 import type { EvalRecord, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
 import { effectiveClosePolicy, mergeApproval } from './review/close-policy.ts'
-import { POLICY_VERSION, abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
+import { abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
 import {
   acceptCandidateInputSchema,
   evalListInputSchema,
@@ -31,7 +31,6 @@ import {
 import { decisionsDomain, type DecisionRecord } from './decisions/decisions-domain.ts'
 import { askAttention, classifyConfirmationAnswer, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
 import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
-import type { PolicyProposalChange } from './policy/policy-core.ts'
 import { inheritMandate } from './mandate/mandate-core.ts'
 import { SessionGovernor, SessionInconclusiveError } from './session/governor.ts'
 import { externalObjectEnded } from './triggers/trigger-core.ts'
@@ -302,7 +301,7 @@ export function listSubRepoDirs(reposDir: string): readonly Dirent[] {
 }
 
 export class DshManagerSteward extends TypertRemoteService {
-  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
+  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
 
   static Config: z<StewardConfig> = StewardConfig
 
@@ -524,7 +523,6 @@ export class DshManagerSteward extends TypertRemoteService {
         strength: decisionRecord.strength,
         ...(decisionRecord.scope === undefined ? {} : { scope: decisionRecord.scope }),
         ...(decisionRecord.supersededBy === undefined ? {} : { supersededBy: decisionRecord.supersededBy }),
-        policyVersion: decisionRecord.policyVersion,
         rationale: decisionRecord.rationale,
         decidedAt: decisionRecord.decidedAt,
       }
@@ -537,7 +535,6 @@ export class DshManagerSteward extends TypertRemoteService {
         status: evalRecord.status,
         startedAt: evalRecord.startedAt,
         ...(evalRecord.finishedAt === undefined ? {} : { finishedAt: evalRecord.finishedAt }),
-        policyVersion: evalRecord.policyVersion,
         ...(decision === undefined ? {} : { decision }),
         ...(connectionId === undefined ? {} : { sourceConnectionId: connectionId }),
         ...(ticketFlow === undefined ? {} : { flow: { pipelineName: ticketFlow.pipelineName, stageIndex: ticketFlow.stageIndex, stageCount: ticketFlow.stageCount } }),
@@ -710,8 +707,6 @@ export class DshManagerSteward extends TypertRemoteService {
       await startEval(store, item.threadId, item.triggerIds, item.evalId, now)
     }
     const flows = this.ctx.dshManagerFlow.list().filter(flow => flow.enabled)
-    const decisions = this.ctx.dshManagerPolicy.currentPolicy().decisions
-    const recordLines = decisions.map(entry => `- [${entry.kind}] ${entry.statement}`)
     const threadBlocks = prepared.map((item, idx) => {
       const triggerLines = item.triggers.map(trigger => {
         const detail = describePayload(trigger.payload)
@@ -734,7 +729,6 @@ export class DshManagerSteward extends TypertRemoteService {
     const repoContextLines = this.workspaceRepoContextLines(batchProjectId)
     const promptBody = buildStewardBatchEvalPrompt({
       items: ['Items:', ...threadBlocks],
-      decisions: ['Decision records (binding):', ...(recordLines.length > 0 ? recordLines : ['- none recorded'])],
       portfolio: portfolioLines,
       repoContext: repoContextLines,
       flows: flowLines.length > 0 ? ['Available flows:', ...flowLines] : ['Available flows: none (accepted tasks run single-step fallback)'],
@@ -832,7 +826,6 @@ export class DshManagerSteward extends TypertRemoteService {
       action: 'accept',
       strength: 'explicit',
       ...(decision.scope === undefined ? {} : { scope: decision.scope }),
-      policyVersion: decision.policyVersion,
       rationale: confirmed.rationale,
       decidedAt: Date.now(),
     }
@@ -1068,17 +1061,12 @@ export class DshManagerSteward extends TypertRemoteService {
       const detail = describePayload(trigger.payload)
       return `- [${trigger.externalKey}] ${trigger.url} (collected ${new Date(trigger.collectedAt).toISOString()}${detail === undefined ? '' : `; ${detail}`})`
     })
-    // The decision records are binding eval input: an explicit rejection on
-    // file decides the same kind of trigger without a fresh judgment call.
-    const decisions = this.ctx.dshManagerPolicy.currentPolicy().decisions
-    const recordLines = decisions.map(entry => `- [${entry.kind}] ${entry.statement}`)
     const payloadProject = (triggers[0]?.payload as { readonly projectId?: unknown } | undefined)?.projectId
     const portfolioLines = this.portfolioLinesFor(typeof payloadProject === 'string' && payloadProject !== '' ? payloadProject : undefined)
     const promptBody = buildStewardEvalPrompt({
       threadId,
       evalId,
       triggers: ['Triggers:', ...lines],
-      decisions: ['Decision records (binding):', ...(recordLines.length > 0 ? recordLines : ['- none recorded'])],
       portfolio: portfolioLines,
     })
     const { text: promptText, promptId } = this.recordStewardPrompt('steward.eval', promptBody)
@@ -1103,7 +1091,6 @@ export class DshManagerSteward extends TypertRemoteService {
       threadId,
       action: 'incomplete',
       strength: 'inferred',
-      policyVersion: POLICY_VERSION,
       rationale: `the eval was abandoned after ${attempts} inconclusive runs`,
       decidedAt: Date.now(),
     }
@@ -1172,10 +1159,7 @@ export class DshManagerSteward extends TypertRemoteService {
     const handle = await this.ctx.agents.create({
       sessionId,
       agentOptions,
-      setup: agentCtx => {
-        agentCtx.tools.register(this.proposePolicyTool())
-        setup(agentCtx)
-      },
+      setup,
     })
     const timeoutMs = this.config.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS
     const timer = setTimeout(() => {
@@ -1224,7 +1208,6 @@ export class DshManagerSteward extends TypertRemoteService {
       ...(decision.scope === undefined ? {} : { scope: decision.scope }),
       ...(decision.title === undefined ? {} : { title: decision.title }),
       ...(decision.supersededBy === undefined ? {} : { supersededBy: decision.supersededBy }),
-      policyVersion: POLICY_VERSION,
       rationale: decision.rationale,
       decidedAt: Date.now(),
     }
@@ -1750,39 +1733,6 @@ export class DshManagerSteward extends TypertRemoteService {
       async execute(_args, _exec) {
         onRecorded()
         return { kept: true }
-      },
-    })
-  }
-
-  private proposePolicyTool() {
-    const self = this
-    return defineTool({
-      name: 'propose_policy',
-      description: 'Propose a Policy change for the user\'s confirmation: record a long-term preference or an explicit rejection, or relax an approval category. You cannot write the Policy directly — only this proposal path.',
-      parameters: {
-        change: { type: 'string', required: true, enum: ['add-preference', 'add-rejection', 'relax-approval'], description: 'The proposed change.' },
-        statement: { type: 'string', required: true, description: 'The decision record\'s statement, or the approval category to relax.' },
-        rationale: { type: 'string', required: true, description: 'Which exchange revealed this, so the user can judge the proposal.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { proposed: { type: 'boolean' }, attentionId: { type: 'string' } } },
-        render: (_args, value) => [{ type: 'text', text: `proposed: ${String(value.proposed)}` }],
-      },
-      async execute(args, _exec) {
-        const attention = await askAttention(self.attentionStore(), {
-          ticketId: '',
-          dispatchId: 'steward',
-          kind: 'policy',
-          question: `policy change proposed: ${args.change} — ${args.statement}`,
-          details: args.rationale,
-          action: {
-            category: 'policy-change',
-            tool: 'propose_policy',
-            payload: { change: args.change as PolicyProposalChange, statement: args.statement, rationale: args.rationale },
-          },
-        }, Date.now())
-        await self.publish(attention)
-        return { proposed: true, attentionId: attention.id }
       },
     })
   }

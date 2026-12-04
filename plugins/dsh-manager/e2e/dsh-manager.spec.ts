@@ -54,7 +54,7 @@ async function selectDshMenuOption(page: Page, trigger: Locator, optionPattern: 
 }
 
 test.describe.serial('@charonx/dsh-manager E2E', () => {
-  test('renders sidebar entry and switches cleanly across all 5 primary tabs without page errors', async ({ page }) => {
+  test('renders sidebar entry and switches cleanly across all 4 primary tabs without page errors', async ({ page }) => {
     const pageErrors: string[] = []
     page.on('pageerror', err => pageErrors.push(err.message))
 
@@ -73,9 +73,7 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     await page.locator('#dsh-team-view-skills').click()
     await expect(page.locator('#dsh-team-skills')).toBeVisible()
 
-    await page.locator('#dsh-manager-tab-policy').click()
-    await expect(page.locator('#dsh-manager-panel-policy')).toBeVisible()
-    await expect(page.getByRole('button', { name: /添加决策规则|Add policy rule/ })).toBeVisible()
+    await expect(page.locator('#dsh-manager-tab-policy')).toHaveCount(0)
 
     await page.locator('#dsh-manager-tab-monitor').click()
     await expect(page.locator('#dsh-manager-panel-monitor')).toBeVisible()
@@ -163,37 +161,6 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     const flowCard = page.locator('#dsh-team-flows article', { hasText: 'E2E-知识创作流' }).first()
     await flowCard.getByRole('button', { name: /^(删除|Remove)$/ }).click()
     await expect(page.locator('#dsh-team-flows')).not.toContainText('E2E-知识创作流')
-
-    expect(pageErrors).toEqual([])
-  })
-
-  test('Policy tab creates a versioned decision rule, persists on reload, and removes it', async ({ page }) => {
-    const pageErrors: string[] = []
-    page.on('pageerror', err => pageErrors.push(err.message))
-
-    await openManager(page)
-    await page.locator('#dsh-manager-tab-policy').click()
-    await expect(page.locator('#dsh-manager-panel-policy')).toBeVisible()
-
-    const ruleText = 'E2E 策略规则：优先保留已有行为测试并拒绝未验证改动'
-    await page.getByRole('button', { name: /添加决策规则|Add policy rule/ }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog).toBeVisible()
-    await dialog.locator('textarea').fill(ruleText)
-    await dialog.getByRole('button', { name: /保存为新版本|Save as new version/ }).click()
-    await expect(dialog).toBeHidden()
-
-    await expect(page.locator('#dsh-manager-panel-policy')).toContainText(ruleText)
-
-    // Reload and confirm the rule persisted in Host storage.
-    await openManager(page)
-    await page.locator('#dsh-manager-tab-policy').click()
-    const panel = page.locator('#dsh-manager-panel-policy')
-    await expect(panel).toContainText(ruleText)
-
-    const ruleCard = panel.locator('li', { hasText: ruleText }).first()
-    await ruleCard.getByRole('button', { name: /^(移除|Remove)$/ }).click()
-    await expect(panel).not.toContainText(ruleText)
 
     expect(pageErrors).toEqual([])
   })

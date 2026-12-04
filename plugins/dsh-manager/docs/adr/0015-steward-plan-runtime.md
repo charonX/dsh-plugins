@@ -40,7 +40,8 @@
 - 删除了对审阅轮的依赖：`reviewBacklog()` 返回空，新的 job 票不会进入旧的
   review/acceptance 路径；`closePolicy` schema 保留但仅作历史兼容。
 - 依赖审阅轮的两个能力一并下线：自动后续工单提议、从拒绝中提炼 Policy 提议。需要时由人
-  手动建票或维护 Policy；ADR 0013 的自动收口语义不再适用于新票。
+  手动建票；ADR 0013 的自动收口语义不再适用于新票。
+  （2026-12-04 更新：Policy 与决策记录已整体移除，长期偏好改由 `AGENTS.md` 与流程 Skill 承载。）
 - 在途旧票仍可按旧数据结束；新票一律走 job runtime。
 - 新增 `dsh_manager_job` storage domain，升级时自动建表；旧看板数据无需迁移。
 - 测试改为按 job 语义断言：单票多节点、失败重试一次、可选/验收门、关单由人确认。

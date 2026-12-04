@@ -1,4 +1,4 @@
-/* Board page and the shared detail/policy styling, on the DSH alias tokens.
+/* Board page and the shared detail styling, on the DSH alias tokens.
    The tabbed ManagerPage owns the outer layout; `.page` only spaces content.
    Inputs follow the official control recipe (32px, hairline l4 border, layer-1
    fill, business-primary focus); buttons mirror the Button primitive's sm
@@ -12,7 +12,7 @@
   padding: 4px clamp(24px, 4vw, 48px) 24px;
 }
 
-/* Embedded variant (the policy section inside the eval page): same stack,
+/* Embedded variant (the eval page's embedded section): same stack,
    no page padding. */
 .embedded {
   display: flex;
@@ -21,7 +21,7 @@
   min-width: 0;
 }
 
-/* Section heading (the policy page's version title). */
+/* Section heading. */
 .pageTitle {
   margin: 0;
   font-size: 16px;

@@ -80,7 +80,6 @@ export function applyTicketRevision(
       ...next,
       mandate: {
         strength: next.mandate?.strength ?? 'explicit',
-        policyVersion: next.mandate?.policyVersion ?? '1',
         scope,
       },
     }

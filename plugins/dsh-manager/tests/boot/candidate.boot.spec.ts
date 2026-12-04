@@ -156,7 +156,7 @@ test(
     expect(tickets[0]).toMatchObject({
       title: 'Fix the login flow',
       state: expect.stringMatching(/^(todo|running)$/),
-      mandate: { strength: 'explicit', scope: 'the triggered change', policyVersion: '1' },
+      mandate: { strength: 'explicit', scope: 'the triggered change' },
     })
     // AC-1: accepting a candidate mints the ticket and starts its owner session.
     await vi.waitFor(() => {

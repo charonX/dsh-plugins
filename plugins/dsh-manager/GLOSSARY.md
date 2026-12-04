@@ -52,9 +52,9 @@ _Avoid_: 分析
 Eval 的结果：接单、停止、忽略或未完成。
 _Avoid_: 结论
 
-**Policy（策略）**:
-有版本的规则：接单规则、每个 Source 各自的部分（如谁可以在那里发起工作），以及哪些动作类别需要 Approval。
-_Avoid_: 规则集、rules
+**接单规则（Accept rules）**:
+确认哪些 Trigger 可以转成工单的规则；来源是 Source instance 配置与项目映射，没有可编辑的全局策略版本。
+_Avoid_: Policy、规则集、rules
 
 **Strength（强度）**:
 Eval 或 Mandate 依据的强弱：明确（如工单指派给我）或推断（如一条相关评论）。
@@ -65,12 +65,12 @@ Source instance 接单的方式：关闭、观察（只记录本会接单的候�
 _Avoid_: 自主等级
 
 **Mandate（授权）**:
-一次接单授予的内容：强度、范围以及所依据的 Policy 版本。后续工单继承前一工单的 Mandate，范围不得扩大。
+一次接单授予的内容：强度与范围。后续工单继承前一工单的 Mandate，范围不得扩大。
 _Avoid_: 权限、许可
 
-**决策记录**:
-Policy 中记录人的长期偏好与明确拒绝事项的部分；主 Session 只能提议条目，经人确认后生效。
-_Avoid_: 记忆、Memory、黑名单
+**审批类别（Action category）**:
+执行器工具调用层判定的对外写类别；清单固定在代码中，命中即生成 Approval。
+_Avoid_: 决策记录、Policy、黑名单
 
 ## 工单
 

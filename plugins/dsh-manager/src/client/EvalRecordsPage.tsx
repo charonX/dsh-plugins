@@ -98,7 +98,7 @@ function EvalRow({ record, connectionName, t }: {
       {decision !== undefined ? <p className={css.rationale}>{decision.rationale}</p> : null}
       {decision?.scope !== undefined ? <p className={css.meta}>{t('records.scope')}: {decision.scope}</p> : null}
       <p className={css.meta}>
-        {t('records.thread')}: {record.threadId} · {t('records.policy')}: {record.policyVersion}
+        {t('records.thread')}: {record.threadId}
         {decision?.strength === undefined ? '' : ` · ${t(`records.strength.${decision.strength}`)}`}
       </p>
       {record.triggers.length > 0

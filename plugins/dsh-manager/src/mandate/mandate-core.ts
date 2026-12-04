@@ -28,7 +28,6 @@ export function inheritMandate(parent: Mandate, proposedScope: string): FollowUp
   const mandate = mandateRecord.parse({
     strength: parent.strength,
     scope: proposedScope,
-    policyVersion: parent.policyVersion,
   })
   return mandateCovers(parent.scope, proposedScope)
     ? { path: 'direct', mandate }

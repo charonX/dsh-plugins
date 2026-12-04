@@ -1,32 +1,15 @@
 /**
- * Every action category that can need a human's approval: the executor's
- * external writes, the Steward's mandate expansion when a follow-up ticket
- * would widen its parent's Mandate (spec story 62), and its Policy-change
- * proposals (spec stories 45–48).
+ * Every action category that always needs a human's approval: the executor's
+ * external writes and the Steward's mandate expansion when a follow-up ticket
+ * would widen its parent's Mandate (spec story 62).
  */
 export const ACTION_CATEGORIES = [
   'comment', 'push-branch', 'open-mr', 'merge-mr',
   'jira-transition', 'rerun-pipeline',
   'delete-data', 'modify-credentials',
-  'mandate-expansion', 'policy-change',
+  'mandate-expansion',
 ] as const
 export type ActionCategory = (typeof ACTION_CATEGORIES)[number]
-
-export interface ApprovalPolicy {
-  readonly version: string
-  /** The categories that require approval; everything outside them flows. */
-  readonly categories: readonly ActionCategory[]
-}
-
-/**
- * The default policy: every external-write category needs approval. Reading,
- * analyzing, editing inside the worktree, running tests, and drafting
- * deliverables are not categories at all — they never hit this decision.
- */
-export const DEFAULT_APPROVAL_POLICY: ApprovalPolicy = {
-  version: '1',
-  categories: ACTION_CATEGORIES,
-}
 
 export const TOOL_CATEGORIES: Readonly<Record<string, ActionCategory>> = {
   'post_mr_comment': 'comment',
@@ -45,6 +28,6 @@ export function categorizeTool(toolName: string): ActionCategory | undefined {
   return TOOL_CATEGORIES[toolName]
 }
 
-export function requiresApproval(category: ActionCategory, policy: ApprovalPolicy = DEFAULT_APPROVAL_POLICY): boolean {
-  return policy.categories.includes(category)
+export function requiresApproval(category: ActionCategory): boolean {
+  return ACTION_CATEGORIES.includes(category)
 }

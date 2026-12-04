@@ -76,7 +76,6 @@ import {
   teamConfigImportYamlInputSchema,
   type TeamConfigImportYamlInput,
 } from './team-config/wire-types.ts'
-import { policyDiffInputSchema, policyUpdateInputSchema, type PolicyDiff, type PolicyDiffInput, type PolicyRecord, type PolicyUpdateInput } from './policy/wire-types.ts'
 import type { FlowTimelineView } from './flow/flow-core.ts'
 import {
   mappingRemoveInputSchema,
@@ -177,9 +176,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly flows: readonly FlowDef[]
       readonly yaml: string
     }>>
-    policyList: () => Promise<RemoteResult<{ readonly policies: readonly PolicyRecord[] }>>
-    policyDiff: (input: PolicyDiffInput) => Promise<RemoteResult<{ readonly diff: PolicyDiff }>>
-    policyUpdate: (input: PolicyUpdateInput) => Promise<RemoteResult<{ readonly policy: PolicyRecord }>>
   }
   interface TypertRemoteNamespaceMap {
     dshManager: TypertRemoteNamespaceDshManager
@@ -1374,65 +1370,6 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           typeSymbol: 'AgentKindOptions',
           create: () => z.any(),
           decode: value => value as { readonly kinds: readonly AgentKindOption[] },
-        },
-      },
-      'dshManager/policyList': {
-        service: 'dshManagerPolicy',
-        invocation: { kind: 'direct' },
-        parameters: [],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'PolicyListResult',
-          create: () => z.any(),
-          decode: value => value as { readonly policies: readonly PolicyRecord[] },
-        },
-      },
-      'dshManager/policyDiff': {
-        service: 'dshManagerPolicy',
-        invocation: { kind: 'direct' },
-        parameters: [{
-          name: 'rawInput',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: 'PolicyDiffInput',
-            create: () => policyDiffInputSchema,
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: 'PolicyDiffInput',
-            create: () => policyDiffInputSchema,
-          },
-        }],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'PolicyDiffResult',
-          create: () => z.any(),
-          decode: value => value as { readonly diff: PolicyDiff },
-        },
-      },
-      'dshManager/policyUpdate': {
-        service: 'dshManagerPolicy',
-        invocation: { kind: 'direct' },
-        parameters: [{
-          name: 'rawInput',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: 'PolicyUpdateInput',
-            create: () => policyUpdateInputSchema,
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: 'PolicyUpdateInput',
-            create: () => policyUpdateInputSchema,
-          },
-        }],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'PolicyUpdateResult',
-          create: () => z.any(),
-          decode: value => value as { readonly policy: PolicyRecord },
         },
       },
       'dshManager/teamConfigStatus': {
