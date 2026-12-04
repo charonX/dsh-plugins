@@ -60,10 +60,34 @@ describe('team page hot-reload sync and error banner', () => {
       }
     })
 
+    const flowSyncWorkspace = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        flows,
+        added: 1,
+        updated: 0,
+        status: { filePath: '/tmp/team-config.yaml', revision: 2, loadedAt: 250 },
+      },
+    })
     runtime.remote.provideNamespaces({
       dshManager: {
         flowList,
         skillCatalog: vi.fn().mockResolvedValue({ ok: true, value: { skills: [] } }),
+        playbookCatalog: vi.fn().mockResolvedValue({
+          ok: true,
+          value: {
+            playbooks: [{
+              id: 'investigation',
+              name: 'Workspace Investigation',
+              when: 'read-only trace',
+              source: 'workspace',
+              ref: 'skills/playbooks/investigation.md',
+              path: 'skills/playbooks/investigation.md',
+              hash: 'hash-inv',
+            }],
+          },
+        }),
+        flowSyncWorkspace,
         modelOptions: vi.fn().mockResolvedValue({ ok: true, value: { providers: [] } }),
         agentKindOptions: vi.fn().mockResolvedValue({ ok: true, value: { kinds: [{ kind: 'builtin', command: '', available: true }] } }),
         flowAdd: vi.fn().mockResolvedValue({ ok: false }),
@@ -86,6 +110,12 @@ describe('team page hot-reload sync and error banner', () => {
 
     await vi.waitFor(() => {
       expect(view.container.textContent).toContain('Initial Flow')
+      expect(view.container.textContent).toContain('Workspace Investigation')
+    })
+
+    fireEvent.click(view.view.getByRole('button', { name: 'Sync workspace playbooks' }))
+    await vi.waitFor(() => {
+      expect(flowSyncWorkspace).toHaveBeenCalledTimes(1)
     })
 
     // Simulate external YAML edit -> revision bumps and lastError appears.

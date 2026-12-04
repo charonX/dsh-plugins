@@ -161,6 +161,12 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     }>>
     skillCatalog: (input?: { readonly cwd?: string }) => Promise<RemoteResult<{ readonly skills: readonly DiscoveredSkill[] }>>
     playbookCatalog: (input?: { readonly cwd?: string }) => Promise<RemoteResult<{ readonly playbooks: readonly DiscoveredPlaybook[] }>>
+    flowSyncWorkspace: (input?: { readonly cwd?: string }) => Promise<RemoteResult<{
+      readonly flows: readonly FlowDef[]
+      readonly added: number
+      readonly updated: number
+      readonly status: TeamConfigStatusView
+    }>>
     modelOptions: () => Promise<RemoteResult<{ readonly providers: readonly ModelProviderOptions[] }>>
     agentKindOptions: (input?: { readonly refresh?: boolean }) => Promise<RemoteResult<{ readonly kinds: readonly AgentKindOption[] }>>
     teamConfigStatus: () => Promise<RemoteResult<TeamConfigStatusView>>
@@ -1318,6 +1324,28 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           typeSymbol: 'PlaybookCatalogResult',
           create: () => z.any(),
           decode: value => value as { readonly playbooks: readonly DiscoveredPlaybook[] },
+        },
+      },
+      'dshManager/flowSyncWorkspace': {
+        service: 'dshManagerFlow',
+        invocation: { kind: 'direct' },
+        parameters: [{
+          name: 'rawInput',
+          source: 'json',
+          acceptsUndefined: true,
+          codec: { mode: 'strict', typeSymbol: 'FlowSyncWorkspaceInput', create: () => z.object({ cwd: z.string().optional() }).optional() },
+          strictCodec: { mode: 'strict', typeSymbol: 'FlowSyncWorkspaceInput', create: () => z.object({ cwd: z.string().optional() }).optional() },
+        }],
+        result: {
+          mode: 'strict',
+          typeSymbol: 'FlowSyncWorkspaceResult',
+          create: () => z.any(),
+          decode: value => value as {
+            readonly flows: readonly FlowDef[]
+            readonly added: number
+            readonly updated: number
+            readonly status: TeamConfigStatusView
+          },
         },
       },
       'dshManager/modelOptions': {

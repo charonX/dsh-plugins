@@ -239,6 +239,9 @@ export function registerUi(ctx: ClientContext): void {
     ...(typeof dsh.playbookCatalog === 'function'
       ? { playbookCatalog: async () => await dsh.playbookCatalog({}) }
       : {}),
+    ...(typeof dsh.flowSyncWorkspace === 'function'
+      ? { syncWorkspace: async () => await dsh.flowSyncWorkspace({}) }
+      : {}),
     ...(typeof dsh.agentKindOptions === 'function'
       ? { agentKindOptions: async input => await dsh.agentKindOptions(input ?? {}) }
       : {}),

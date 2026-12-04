@@ -138,4 +138,35 @@ describe('team-config-core (Flow IR v3)', () => {
     expect(result.doc.flows[0]?.steps).toHaveLength(2)
     expect(result.warnings.length).toBeGreaterThanOrEqual(2)
   })
+
+  test('round-trips body-only Playbook manifests with requiresVerdict and empty steps', () => {
+    const yaml = [
+      'version: 3',
+      'flows:',
+      '  - id: investigation',
+      '    name: 只读排查',
+      '    enabled: true',
+      '    when: 源码追踪与机制分析',
+      '    requiresVerdict: false',
+      '    body: |',
+      '      # 只读排查 Playbook',
+      '      1. 溯源调用链。',
+      '    source:',
+      '      kind: file',
+      '      ref: skills/playbooks/investigation.md',
+      '      hash: abc123',
+      '      compiledAt: 100',
+    ].join('\n')
+
+    const parsed = parseTeamConfigYaml(yaml, 100)
+    expect(parsed.flows).toHaveLength(1)
+    expect(parsed.flows[0]?.steps).toEqual([])
+    expect(parsed.flows[0]?.requiresVerdict).toBe(false)
+    expect(parsed.flows[0]?.body).toContain('# 只读排查 Playbook')
+
+    const reparsed = parseTeamConfigYaml(serializeTeamConfigYaml(parsed), 200)
+    expect(reparsed.flows[0]?.steps).toEqual([])
+    expect(reparsed.flows[0]?.requiresVerdict).toBe(false)
+    expect(reparsed.flows[0]?.body).toContain('1. 溯源调用链。')
+  })
 })
