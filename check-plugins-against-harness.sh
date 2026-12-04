@@ -56,9 +56,12 @@ if [ ${#plugins[@]} -eq 0 ]; then
 fi
 
 # ---- 前置条件：harness 必须已构建，且构建产物不比源码旧 ---------------------
-marker="$harness/packages/client/ui-slots/lib/types/index.d.ts"
+ui_slots="$harness/packages/client/ui-slots"
+declared=$(node -e 'try { process.stdout.write(require(process.argv[1]).types || "") } catch {}' "$ui_slots/package.json" 2>/dev/null)
+marker="$ui_slots/${declared#./}"
+[ -n "$declared" ] || marker="$ui_slots/lib/types/index.d.ts"
 if [ ! -f "$marker" ]; then
-  echo "harness is not built (missing $marker)." >&2
+  echo "harness is not built (missing $marker, the types entry ui-slots declares)." >&2
   echo "run: (cd \"$harness\" && pnpm run build)" >&2
   exit 1
 fi
