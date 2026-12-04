@@ -4,7 +4,7 @@
  * rotation, and the credentials-store seam.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, test } from 'vitest'
@@ -124,6 +124,22 @@ test(
     expect(rotated.status).toBe('ok')
     expect(seenAuthHeaders.filter(value => value === 'Bearer good-pat').length).toBeGreaterThan(0)
     expect(seenAuthHeaders.at(-1)).toBe('Bearer fresh-pat')
+
+    // A source and a mapping on one connection are counted, then removed with it.
+    const cascaded = await ctx.dshManagerConnections.connectionAdd({
+      connector: 'jira', name: 'cascaded', deployment: 'server-dc', baseUrl: okUrl, authMethod: 'pat', secret: 'cascade-pat',
+    })
+    const projectDir = join(home, 'projects', 'alpha')
+    await mkdir(projectDir, { recursive: true })
+    const project = await ctx.workspaceRegistry.create(projectDir, 'alpha')
+    const source = await ctx.dshManagerSources.sourceAdd({ connectionId: cascaded.id })
+    await ctx.dshManagerSources.sourceUpdate({ id: source.id, enabled: false })
+    await ctx.dshManagerMappings.mappingSet({ connectionId: cascaded.id, external: 'PROJ', projectId: project.id })
+    expect(await ctx.dshManagerConnections.connectionDeleteInfo(cascaded.id)).toEqual({ sources: 1, mappings: 1 })
+    await ctx.dshManagerConnections.connectionRemove(cascaded.id)
+    expect((await ctx.dshManagerSources.sourceList()).sources.some(row => row.id === source.id)).toBe(false)
+    expect((await ctx.dshManagerMappings.mappingList()).mappings).toHaveLength(0)
+    expect((await ctx.dshManagerConnections.connectionList()).connections.find(view => view.id === cascaded.id)).toBeUndefined()
 
     // The delete preview is wired; nothing to orphan yet.
     const deleteInfo = await ctx.dshManagerConnections.connectionDeleteInfo(forbidden.id)

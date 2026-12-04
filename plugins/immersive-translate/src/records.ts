@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { appendPluginRecord, SessionId, type Session } from '@deepseek-ai/dsh-session'
 import type { CachedItemEntry, TranslateItem } from './shared/api.js'
 import type { Logger } from './prefs.js'
-import { isValidTranslation } from './resultValidation.js'
+import { isPlausibleLegacyTranslation, isValidTranslation } from './resultValidation.js'
 
 export { isValidTranslation } from './resultValidation.js'
 export type { CachedItemEntry } from './shared/api.js'
@@ -73,16 +73,6 @@ export interface BatchIdentity {
   readonly items: readonly TranslateItem[]
 }
 
-/**
- * Content key of one batch request: the same identity always yields the same key.
- *
- * The recipe is part of the digest because the answer depends on the prompt:
- * keying only on text plus route would serve a translation produced by an older
- * instruction after the prompt changes, which is exactly the bug a cache is
- * supposed to make impossible.
- * @param identity - what decides the answer.
- * @returns a stable hex digest.
- */
 export function batchKey(identity: BatchIdentity): string {
   const { recipe, targetLanguage, provider, model, items } = identity
   const canonical = JSON.stringify([
@@ -146,6 +136,7 @@ export class ItemArchive {
   }
 
   private load(): void {
+    let migrated = false
     try {
       if (existsSync(this.path)) {
         const raw = readFileSync(this.path, 'utf8')
@@ -153,30 +144,25 @@ export class ItemArchive {
         if (typeof parsed === 'object' && parsed !== null) {
           for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
             if (typeof v === 'string') {
-              // Legacy format: string translation only
-              if (/[a-zA-Z]{3,}/u.test(v) && !/\p{Script=Han}/u.test(v)) {
-                continue
+              const entry = parseLegacyEntry(k, v)
+              if (entry !== undefined) {
+                this.memory.set(k, entry)
+                migrated = true
               }
-              this.memory.set(k, {
-                key: k,
-                targetLanguage: 'zh-CN',
-                sourceText: '',
-                translation: v,
-                updatedAt: 0,
-              })
             } else if (typeof v === 'object' && v !== null) {
               const entry = v as Partial<CachedItemEntry>
               if (typeof entry.translation === 'string' && entry.translation.trim() !== '') {
                 this.memory.set(k, {
                   key: k,
                   targetLanguage: entry.targetLanguage ?? 'zh-CN',
-                  sourceText: entry.sourceText ?? '',
+                  sourceText: typeof entry.sourceText === 'string' && entry.sourceText !== '' ? entry.sourceText : null,
                   translation: entry.translation,
                   updatedAt: entry.updatedAt ?? 0,
                 })
               }
             }
           }
+          if (migrated) this.save()
         }
       }
     } catch (error) {
@@ -192,11 +178,14 @@ export class ItemArchive {
       this.memory.delete(key)
       return undefined
     }
-    // If sourceText wasn't stored (legacy format), backfill it in memory
-    if (entry.sourceText === '') {
-      this.memory.set(key, { ...entry, sourceText: text.trim().replace(/\s+/gu, ' ') })
-    }
+    if (entry.sourceText === null) this.rememberSource(key, text)
     return entry.translation
+  }
+
+  private rememberSource(key: string, text: string): void {
+    const entry = this.memory.get(key)
+    if (entry === undefined) return
+    this.memory.set(key, { ...entry, sourceText: text.trim().replace(/\s+/gu, ' ') })
   }
 
   setMany(targetLanguage: string, entries: readonly { text: string; translation: string }[]): void {
@@ -264,7 +253,7 @@ export class ItemArchive {
     if (filter?.search) {
       const q = filter.search.toLowerCase()
       entries = entries.filter(e =>
-        e.sourceText.toLowerCase().includes(q) || e.translation.toLowerCase().includes(q)
+        (e.sourceText ?? '').toLowerCase().includes(q) || e.translation.toLowerCase().includes(q)
       )
     }
     entries.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -332,7 +321,7 @@ export class ItemArchive {
                     updatedAt: now,
                   })
                   count += 1
-                } else if (existing.sourceText === '') {
+                } else if (existing.sourceText === null) {
                   this.memory.set(key, {
                     ...existing,
                     sourceText: src,
@@ -392,6 +381,11 @@ interface SessionStoreLike {
 
 function frozen(record: TranslateBatchRecord): TranslateBatchRecord {
   return Object.freeze({ ...record })
+}
+
+function parseLegacyEntry(key: string, value: string): CachedItemEntry | undefined {
+  if (!isPlausibleLegacyTranslation(value)) return undefined
+  return { key, targetLanguage: 'zh-CN', sourceText: null, translation: value, updatedAt: 0 }
 }
 
 function messageOf(error: unknown): string {

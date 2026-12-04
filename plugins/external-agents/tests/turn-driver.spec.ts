@@ -16,7 +16,7 @@ import TokenMeterPlugin from '@deepseek-ai/dsh-token-meter'
 import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
 import { installTestToolRegistry } from './tool-registry-boot.ts'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExternalResumeRejectedError, type ExternalAgentAdapter, type ExternalAsyncEvent, type ExternalTurnEvent } from '../src/adapters/base.ts'
 import type { ExternalAgentId } from '../src/types.ts'
 import { ExternalSessionStore } from '../src/session-store.ts'
@@ -1347,5 +1347,281 @@ describe('external turn driver', () => {
     expect(store.get('sess-transient-1')?.externalSessionId).toBe('healthy-ext-9')
     expect(errors).toHaveLength(1)
     expect(String(errors[0])).toContain('HTTP 503')
+  })
+})
+
+describe('external turn driver recovery paths', () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0).reverse()) {
+      await fn()
+    }
+  })
+
+  async function setup(): Promise<{ ctx: Context; dir: string; events: SessionEvent[]; errors: unknown[] }> {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-recovery-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => {
+      events.push(event)
+    }, { global: true })
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => {
+      errors.push(error)
+    }, { global: true })
+    return { ctx, dir, events, errors }
+  }
+
+  function fakeAdapter(runTurn: ExternalAgentAdapter['runTurn']): ExternalAgentAdapter {
+    return {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn,
+    }
+  }
+
+  it('settles the remaining pending tools when a tool/result append throws', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-1', 'agy')
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'a-1', name: 'read_file', arguments: '{}' })
+            await request.onEvent({ type: 'tool_start', callId: 'a-2', name: 'read_file', arguments: '{}' })
+            throw new Error('adapter crashed mid-tool')
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-1'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      const attempted: string[] = []
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'tool/result') {
+          const callId = (data as { message?: { toolCallId?: string } }).message?.toolCallId
+          if (callId !== undefined) attempted.push(callId)
+          if (callId === 'a-1') throw new Error('append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Run two tools' }],
+        source: { kind: 'user' },
+      }))
+      await handle.agent.whenIdle()
+
+      expect(errors).toHaveLength(1)
+      expect(String(errors[0])).toContain('adapter crashed mid-tool')
+      expect(attempted).toEqual(['a-1', 'a-2'])
+      expect(events.filter(e => e.type === 'tool/result').map(e => e.data.message.toolCallId)).toEqual(['a-2'])
+      expect(warn.mock.calls.some(call => String(call[0]).includes('failed tool/result'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('closes the open step once and still rethrows when step/end append fails', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-2', 'agy')
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'b-1', name: 'read_file', arguments: '{}' })
+            throw new Error('adapter crashed after tool start')
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-2'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      let stepEndAttempts = 0
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'step/end') {
+          stepEndAttempts += 1
+          throw new Error('step/end append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Crash with an open step' }],
+        source: { kind: 'user' },
+      }))
+      await handle.agent.whenIdle()
+
+      expect(stepEndAttempts).toBe(1)
+      expect(errors).toHaveLength(1)
+      expect(String(errors[0])).toContain('adapter crashed after tool start')
+      expect(events.filter(e => e.type === 'turn/end')).toHaveLength(1)
+      expect(warn.mock.calls.some(call => String(call[0]).includes('step/end after error'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('drops pre-tool narration for both synthetic subagent cards and direct tool starts', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-recover-3', 'agy')
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+        ['agy', fakeAdapter(async (_subprocess, request) => {
+          await request.onEvent({ type: 'text_delta', delta: 'Let me look around first.' })
+          await request.onEvent({
+            type: 'task_started',
+            taskId: 'task-1',
+            description: 'Explore the repo',
+            subagentType: 'Explore',
+            isBackgrounded: false,
+          })
+          await request.onEvent({ type: 'text_delta', delta: 'Final answer.' })
+          await request.onEvent({ type: 'task_completed', taskId: 'task-1', status: 'completed', summary: 'done' })
+          return { finalText: 'Final answer.', terminalConfirmed: true }
+        })],
+      ]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-recover-3'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Inspect and answer' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toEqual([])
+    assertV4ToolStepLifecycle(events)
+    const messages = events.filter((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const finalTexts = (messages.at(-1)?.data.message.content ?? [])
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+    expect(finalTexts).toEqual(['Final answer.'])
+  })
+
+  it('keeps flushing interrupted tool results when one append throws', async () => {
+    const { ctx, dir, events } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-4', 'agy')
+      let resolveStarted!: () => void
+      const startedPromise = new Promise<void>((resolve) => { resolveStarted = resolve })
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'c-1', name: 'read_file', arguments: '{}' })
+            await request.onEvent({ type: 'tool_start', callId: 'c-2', name: 'read_file', arguments: '{}' })
+            resolveStarted()
+            await new Promise<void>((_resolve, reject) => {
+              request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+            })
+            return { finalText: '' }
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-4'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      const attempted: string[] = []
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'tool/result') {
+          const callId = (data as { message?: { toolCallId?: string } }).message?.toolCallId
+          if (callId !== undefined) attempted.push(callId)
+          if (callId === 'c-1') throw new Error('append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Abort with two open tools' }],
+        source: { kind: 'user' },
+      }))
+      await startedPromise
+      handle.agent.cancel({ kind: 'user' })
+      await handle.agent.whenIdle()
+
+      expect(attempted).toEqual(['c-1', 'c-2'])
+      const results = events.filter(e => e.type === 'tool/result')
+      expect(results.map(e => e.data.message.toolCallId)).toEqual(['c-2'])
+      expect(results[0]?.type === 'tool/result' ? results[0].data.error?.code : undefined).toBe('interrupted')
+      expect(warn.mock.calls.some(call => String(call[0]).includes('interrupted tool/result'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

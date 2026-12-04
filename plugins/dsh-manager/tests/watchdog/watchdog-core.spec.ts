@@ -107,6 +107,16 @@ describe('hasPendingFinding', () => {
     details: 'watchdog:stall:d-1',
   }
 
+  test('a bundle-wide finding without a ticket dedupes by key', () => {
+    const bundleWide: WatchdogFinding = {
+      key: 'watchdog:connection:c-1',
+      question: 'connection unhealthy',
+      details: 'watchdog:connection:c-1',
+    }
+    const pending = { id: 'att-2', ticketId: '', dispatchId: 'watchdog', kind: 'question' as const, question: 'connection unhealthy', details: 'watchdog:connection:c-1', status: 'pending' as const, createdAt: 1, updatedAt: 1 }
+    expect(hasPendingFinding([pending], bundleWide)).toBe(true)
+  })
+
   test('a pending attention carrying the key dedupes; answered ones do not', () => {
     const pending = { id: 'att-1', ticketId: 't-1', dispatchId: 'watchdog', kind: 'question' as const, question: 'no progress', details: 'watchdog:stall:d-1', status: 'pending' as const, createdAt: 1, updatedAt: 1 }
     expect(hasPendingFinding([pending], finding)).toBe(true)

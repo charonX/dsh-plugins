@@ -390,7 +390,7 @@ async function runWinPowerShell(script: string, timeout = 5000): Promise<string>
 }
 
 async function runNetsh(args: readonly string[], timeout = 5000): Promise<string> {
-  // Run netsh via PowerShell with UTF-8 OutputEncoding so non-ASCII SSIDs never garble in CP936/CP437
+  // netsh prints in the console code page; PowerShell with UTF-8 OutputEncoding keeps non-ASCII SSIDs intact.
   const escaped = args.map(a => `'${escapePowerShellSingleQuote(a)}'`).join(' ')
   try {
     return await runWinPowerShell(`& netsh.exe ${escaped}`, timeout)

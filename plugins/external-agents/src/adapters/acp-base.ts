@@ -1448,6 +1448,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     }
 
     let deliverableText = ''
+    let lastToolBoundaryAt = 0
     let sawOutputText = false
     let sawThinking = false
     let sawToolOrPermission = false
@@ -1458,7 +1459,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       sawToolOrPermission = true
     }
     session.onUnknownUpdate = () => {
-      deliverableText = ''
+      lastToolBoundaryAt = deliverableText.length
     }
     session.activeSink = async (evt) => {
       if (evt.type === 'text_delta') {
@@ -1470,8 +1471,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       } else if (evt.type === 'thinking_delta') {
         sawThinking = true
       } else if (evt.type === 'tool_start') {
-        // Clear interim pre-tool narration so it can never be mistaken for the final answer.
-        deliverableText = ''
+        lastToolBoundaryAt = deliverableText.length
         sawToolOrPermission = true
       } else if (evt.type === 'tool_result') {
         sawToolOrPermission = true
@@ -1535,8 +1535,9 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       }
 
       const pendingToolCallIds = isPersistent ? [...session.inFlightTools] : undefined
+      const finalText = deliverableText.slice(lastToolBoundaryAt)
       const hasEmptyCompletion =
-        deliverableText.trim() === ''
+        finalText.trim() === ''
         && !sawOutputText
         && !sawToolOrPermission
         && session.inFlightTools.size === 0
@@ -1548,7 +1549,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
 
       return {
         externalSessionId: session.externalSessionId,
-        finalText: deliverableText,
+        finalText,
         terminalConfirmed: true,
         ...(pendingToolCallIds !== undefined && pendingToolCallIds.length > 0 ? { pendingToolCallIds } : {}),
       }

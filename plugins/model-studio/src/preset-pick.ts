@@ -1,4 +1,4 @@
-import { switchFormatOf, profileOf, type ReasoningOption, type ReasoningProfile } from './dialect.ts'
+import { switchFormatOf, profileOf, type ReasoningOption, type ReasoningProfile, type ThinkingFormat } from './dialect.ts'
 import type { Preset, PresetCompat, PresetModel } from './shared/preset.ts'
 
 /** One `reasoning_options` entry as models.dev publishes it. */
@@ -122,6 +122,23 @@ export function controlClass(profile: ReasoningProfile): ControlClass {
   return 'none'
 }
 
+/** Tie-break order for the route-level class: a switch route must win a tie so `off` stays declarable. */
+const CONTROL_DOMINANCE: readonly ControlClass[] = ['switch', 'effort']
+
+/**
+ * Route-level control class that most selected models document.
+ * @param counts - documented class counts.
+ * @returns the dominant class, or `none` when no model declares reasoning.
+ */
+function dominantClass(counts: ReadonlyMap<ControlClass, number>): ControlClass {
+  const best = [...counts]
+    .filter(([, count]) => count > 0)
+    .sort(([leftKind, leftCount], [rightKind, rightCount]) =>
+      rightCount - leftCount
+      || CONTROL_DOMINANCE.indexOf(leftKind) - CONTROL_DOMINANCE.indexOf(rightKind))[0]
+  return best?.[0] ?? 'none'
+}
+
 interface Candidate {
   readonly model: ModelsDevModel
   readonly profile: ReasoningProfile
@@ -164,17 +181,7 @@ export function pickModels(provider: ModelsDevProvider): ModelsDevModel[] {
   const reasoning = ranked.filter(candidate => candidate.kind !== 'none')
   const counts = new Map<ControlClass, number>()
   for (const candidate of reasoning) counts.set(candidate.kind, (counts.get(candidate.kind) ?? 0) + 1)
-  let dominant: ControlClass = 'none'
-  let best = 0
-  for (const kind of ['switch', 'effort'] as const) {
-    const count = counts.get(kind) ?? 0
-    // `switch` wins ties: a budget/toggle gateway that also documents effort
-    // levels still needs a declared format for `off` to mean anything.
-    if (count > best) {
-      dominant = kind
-      best = count
-    }
-  }
+  const dominant = dominantClass(counts)
   const eligible = dominant === 'none' ? ranked : ranked.filter(candidate => candidate.kind === dominant)
   return eligible.slice(0, 3).map(candidate => candidate.model)
 }
@@ -198,6 +205,20 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
 }
 
 /**
+ * Route-level thinking format to declare for a profile.
+ * @param profile - aggregate control shapes of the selected models.
+ * @param detected - whether pi-ai's own detection owns this endpoint.
+ * @returns the declared format, or undefined when none is written.
+ */
+export function declaredThinkingFormat(
+  profile: ReasoningProfile,
+  detected: boolean,
+): ThinkingFormat | undefined {
+  if (detected || controlClass(profile) !== 'switch') return undefined
+  return switchFormatOf(profile)
+}
+
+/**
  * Route compatibility derived from documented shapes.
  * A declared format is written only for switch-shaped routes, and never for an
  * endpoint pi-ai already recognises; the budget flag follows the documented
@@ -207,13 +228,8 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
  * @returns the compat block a preset writes, without the role switch.
  */
 export function compatOf(profile: ReasoningProfile, detected: boolean): PresetCompat {
-  const compat: { -readonly [K in keyof PresetCompat]: PresetCompat[K] } = {}
-  // Only a switch-shaped dialect carries a wire spelling for `off`; an effort
-  // dialect would leave `off` sending nothing, which is the exact failure this
-  // plugin exists to fix.
-  const format = switchFormatOf(profile)
-  if (!detected && controlClass(profile) === 'switch' && format !== undefined) compat.thinkingFormat = format
-  return compat
+  const thinkingFormat = declaredThinkingFormat(profile, detected)
+  return thinkingFormat === undefined ? {} : { thinkingFormat }
 }
 
 /** Input modalities inside the adapter's vocabulary. */

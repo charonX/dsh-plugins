@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { getOptionalService } from './optional-service.ts'
 
 export interface ModelOptionLayer {
   readonly provider?: string
@@ -17,21 +18,17 @@ interface DefaultModelLike {
 }
 
 function hostDefaultSelection(ctx: Context): ModelOptionLayer {
-  try {
-    const service = (ctx as unknown as { get(key: string): unknown }).get('agentDefaultModel') as DefaultModelLike | undefined
-    const selection = service?.currentSelection?.()
-    if (selection !== undefined && typeof selection.provider === 'string' && selection.provider !== ''
-      && typeof selection.model === 'string' && selection.model !== '') {
-      return {
-        provider: selection.provider,
-        model: selection.model,
-        ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== ''
-          ? { reasoningEffort: selection.reasoningEffort }
-          : {}),
-      }
+  const service = getOptionalService<DefaultModelLike>(ctx, 'agentDefaultModel')
+  const selection = service?.currentSelection?.()
+  if (selection !== undefined && typeof selection.provider === 'string' && selection.provider !== ''
+    && typeof selection.model === 'string' && selection.model !== '') {
+    return {
+      provider: selection.provider,
+      model: selection.model,
+      ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== ''
+        ? { reasoningEffort: selection.reasoningEffort }
+        : {}),
     }
-  } catch {
-    // Minimal test profiles without `agentDefaultModel` rely on bundle config.
   }
   return {}
 }

@@ -5,6 +5,7 @@ import {
   type FinishReason,
   type GenerateOptions,
   type LlmCallControls,
+  type LlmFailure,
   type LlmResolvedModelInfo,
   type LlmRuntime,
   type RequestUserInput,
@@ -280,26 +281,11 @@ export function extractLinesFallback(raw: string, expectedCount: number): string
   return null
 }
 
-/**
- * One translated batch plus whether the route reasoned while producing it.
- *
- * `reasoned` is the only way to tell a route that honoured `off` from one whose
- * gateway defaulted to thinking: the adapter's effort list cannot answer that.
- * `attempts` and `durationMs` are recorded so a slow translation can be
- * explained after the fact - either the route reasoned, or a copied source text
- * forced a second request - instead of guessed at from how long the button spun.
- */
 export interface BatchAnswer {
   readonly items: readonly TranslateItem[]
   readonly reasoned: boolean
   readonly attempts: number
   readonly durationMs: number
-  /**
-   * Whether this answer may be cached.
-   *
-   * An answer that still copies its source after the retry is an echo, not a
-   * translation; caching it would serve the same untranslated text forever.
-   */
   readonly cacheable: boolean
 }
 
@@ -314,6 +300,9 @@ export interface BatchAnswer {
  * @param results - answer units, in request order.
  * @returns true when answers predominantly copy their source text.
  */
+const ECHO_SINGLE_MAX = 2
+const ECHO_BATCH_MAJORITY = 0.75
+
 export function echoesSource(
   items: readonly TranslateItem[],
   results: readonly TranslateItem[],
@@ -332,22 +321,17 @@ export function echoesSource(
     }
   }
   if (nonTrivial === 0) return false
-  return nonTrivial <= 2 ? echoed === nonTrivial : echoed / nonTrivial >= 0.75
+  return nonTrivial <= ECHO_SINGLE_MAX
+    ? echoed === nonTrivial
+    : echoed / nonTrivial >= ECHO_BATCH_MAJORITY
 }
 
 /**
  * Translate one batch through the selected route.
  *
- * An answer that copies its source text is retried once with a stricter
- * instruction: a weak route returns an echo often enough that accepting it
- * would look like a broken plugin, while a second request is cheap compared to
- * a page of untranslated text. The retry result is final - repeating it would
- * only add latency for a route that cannot do better.
- *
- * If a model drops some items from a multi-item batch (common on compact or
- * MT-specialized routes), the missing items are automatically retried once in a
- * targeted request. Any item still missing after retry falls back to source text
- * rather than aborting the entire page sweep.
+ * Echoed answers and items missing from a multi-item answer are retried once.
+ * The retry result is final; items still missing fall back to source text
+ * instead of aborting the page sweep.
  * @param llm - Host LLM runtime.
  * @param selection - provider route and model id.
  * @param targetLanguage - destination language tag.
@@ -464,13 +448,13 @@ async function runBatch(
     }
   } catch (error) {
     if (error instanceof TranslateError) throw error
-    throw new TranslateError(502, 'MODEL_FAILED', failureText(error))
+    throw new TranslateError(502, 'MODEL_FAILED', describeThrown(error))
   }
   if (terminal === undefined) {
     throw new TranslateError(502, 'INVALID_MODEL_OUTPUT', 'translation request finished without a reason')
   }
   if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-    throw new TranslateError(502, 'MODEL_FAILED', failureText(terminal.failure))
+    throw new TranslateError(502, 'MODEL_FAILED', formatLlmFailure(terminal.failure))
   }
   if (terminal.kind !== 'stop') {
     throw new TranslateError(502, 'INVALID_MODEL_OUTPUT', `translation request finished with "${terminal.kind}"`)
@@ -551,23 +535,17 @@ async function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Promi
     if (signal.aborted) {
       throw new TranslateError(504, deadlineOf(signal) ? 'TIMEOUT' : 'CANCELED', 'translation request was cancelled')
     }
-    throw new TranslateError(502, 'MODEL_FAILED', error instanceof Error ? error.message : String(error))
+    throw new TranslateError(502, 'MODEL_FAILED', describeThrown(error))
   }
 }
 
-function failureText(failure: unknown): string {
-  if (typeof failure === 'object' && failure !== null) {
-    const record = failure as { code?: unknown; message?: unknown; status?: unknown }
-    // A provider failure carries a routing code; a thrown Error carries only a
-    // message, and prefixing it with a synthetic code hides the real one.
-    if (typeof record.code === 'string') {
-      const message = typeof record.message === 'string' ? record.message : 'no message'
-      const status = typeof record.status === 'number' ? ` (HTTP ${String(record.status)})` : ''
-      return `${record.code}${status}: ${message}`
-    }
-    if (typeof record.message === 'string') return record.message
-  }
-  return failure instanceof Error ? failure.message : String(failure)
+function formatLlmFailure(failure: LlmFailure): string {
+  const status = failure.status === undefined ? '' : ` (HTTP ${String(failure.status)})`
+  return `${failure.code}${status}: ${failure.message}`
+}
+
+function describeThrown(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function deadlineOf(signal: AbortSignal): boolean {

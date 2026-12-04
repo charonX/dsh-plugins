@@ -277,8 +277,12 @@ export class DshManagerSources extends TypertRemoteService {
     for (const [, record] of this.domain!.table('sources').entries()) {
       if (!record.enabled || this.polling.has(record.id)) continue
       if (this.nextDueAt(record) > now) continue
-      void this.pollOnce(record.id).catch(() => {
-        // Poll failures are durable facts on the record, not scheduler crashes.
+      void this.pollOnce(record.id).catch(error => {
+        const detail = error instanceof Error ? error.message : String(error)
+        this.ctx.logger?.warn('dsh-manager: poll %s crashed: %s', record.id, detail)
+        void this.markError(record.id, `poll crashed: ${detail}`).catch(inner => {
+          this.ctx.logger?.warn('dsh-manager: failed to record poll failure for %s: %s', record.id, String(inner))
+        })
       })
     }
   }
@@ -309,7 +313,6 @@ export class DshManagerSources extends TypertRemoteService {
           result.reason === 'rate-limited' ? result.retryAfterMs : undefined)
         return { added: 0, duplicates: 0, error: `${result.reason}: ${result.detail}` }
       }
-      // The poller does not know the source; the ingest stamps identity here.
       const incoming = result.issues.map(issue => ({ ...issue, sourceId, connectionId: record.connectionId }))
       const store = createDomainTriggerStore(this.triggers!)
       const outcome = await ingestTriggers(store, incoming, Date.now())

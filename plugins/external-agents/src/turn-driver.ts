@@ -18,7 +18,7 @@ import {
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm/types'
-import { TOOL_NOT_STARTED, type SessionSeq, type UserMessage } from '@deepseek-ai/dsh-session'
+import { TOOL_NOT_STARTED, type SessionEventMap, type SessionSeq, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { estimateTokensFromText, resolveFallbackContextWindow } from './context-windows.ts'
 import type {
@@ -70,6 +70,28 @@ interface BgCoordinator {
   wakeupQueued: boolean
   pendingWakeupAfterRun: boolean
   readonly backgroundMeta: Map<string, BackgroundToolMeta>
+}
+
+function reportRecoveryFailure(label: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error)
+  console.warn(`[external-agents] ${label} failed: ${detail}`)
+}
+
+function appendIgnoringFailure<K extends 'tool/result' | 'step/end'>(
+  agent: Agent,
+  type: K,
+  data: SessionEventMap[K],
+  label: string,
+): void {
+  try {
+    if (type === 'tool/result') {
+      agent.session.append('tool/result', data as unknown as SessionEventMap['tool/result'], { surfaceOp: 'append' })
+    } else {
+      agent.session.append('step/end', data as unknown as SessionEventMap['step/end'])
+    }
+  } catch (error) {
+    reportRecoveryFailure(label, error)
+  }
 }
 
 function taskLabelForTool(name: string, toolName?: string, subagentType?: string): string {
@@ -678,6 +700,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       name: string,
       argumentsJson: string,
       pendingMeta: BackgroundToolMeta,
+      resetsNarration = true,
     ): boolean => {
       if (stepAdvertisedIds.has(callId) || pendingToolCalls.has(callId)) return false
       const toolBlock: ContentBlock = {
@@ -705,36 +728,49 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         arguments: argumentsJson,
       })
       startedToolIds.add(callId)
+      if (resetsNarration) streamedNarrativeText = ''
       return true
+    }
+
+    const closeStepIfOpen = (label = 'step/end'): void => {
+      if (!stepOpen) return
+      try {
+        appendIgnoringFailure(agent, 'step/end', { turn, step }, label)
+      } finally {
+        stepOpen = false
+      }
+    }
+
+    const claimPendingTool = (rawId: string): BackgroundToolMeta | undefined => {
+      const meta = pendingToolCalls.get(rawId)
+      if (meta === undefined) return undefined
+      pendingToolCalls.delete(rawId)
+      return meta
     }
 
     const flushPendingToolsBeforeStepClose = (
       mode: 'background' | 'interrupted' | 'error',
       persistentPendingSet?: ReadonlySet<string>,
     ): void => {
-      for (const [rawId, meta] of [...pendingToolCalls]) {
-        // Delete immediately so a partial failure cannot re-flush an already settled item in `catch`.
-        pendingToolCalls.delete(rawId)
+      for (const rawId of [...pendingToolCalls.keys()]) {
+        const meta = claimPendingTool(rawId)
+        if (meta === undefined) continue
         const wasStarted = startedToolIds.delete(rawId)
         const brandedCallId = brandString<ToolCallId>(rawId)
         if (!wasStarted) {
-          try {
-            agent.session.append('tool/result', {
-              turn,
-              step,
-              message: {
-                ...createToolResultMessage({
-                  callId: brandedCallId,
-                  content: [{ type: 'text', text: 'The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.' }],
-                  isError: true,
-                }),
-                id: brandString<MessageId>(`interrupted-tool-result-${rawId}-0`),
-              },
-              error: { name: 'ToolNotStartedError', code: TOOL_NOT_STARTED },
-            }, { surfaceOp: 'append' })
-          } catch {
-            // Best-effort cleanup.
-          }
+          appendIgnoringFailure(agent, 'tool/result', {
+            turn,
+            step,
+            message: {
+              ...createToolResultMessage({
+                callId: brandedCallId,
+                content: [{ type: 'text', text: 'The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.' }],
+                isError: true,
+              }),
+              id: brandString<MessageId>(`interrupted-tool-result-${rawId}-0`),
+            },
+            error: { name: 'ToolNotStartedError', code: TOOL_NOT_STARTED },
+          }, 'tool/result for an unstarted tool')
           continue
         }
         if (mode === 'background') {
@@ -743,7 +779,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
             coord.backgroundMeta.set(rawId, meta)
             upsertBackgroundTaskFromMeta(meta)
           }
-          agent.session.append('tool/result', {
+          appendIgnoringFailure(agent, 'tool/result', {
             turn,
             step,
             message: createToolResultMessage({
@@ -756,25 +792,21 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
               }],
               isError: false,
             }),
-          }, { surfaceOp: 'append' })
+          }, 'tool/result for a background tool')
         } else {
-          try {
-            agent.session.append('tool/result', {
-              turn,
-              step,
-              message: createToolResultMessage({
-                callId: brandedCallId,
-                content: [],
-                isError: true,
-              }),
-              error: {
-                name: mode === 'interrupted' ? 'Interrupted' : 'ExternalAgentError',
-                code: mode === 'interrupted' ? 'interrupted' : 'EXTERNAL_AGENT_ERROR',
-              },
-            }, { surfaceOp: 'append' })
-          } catch {
-            // Best-effort cleanup.
-          }
+          appendIgnoringFailure(agent, 'tool/result', {
+            turn,
+            step,
+            message: createToolResultMessage({
+              callId: brandedCallId,
+              content: [],
+              isError: true,
+            }),
+            error: {
+              name: mode === 'interrupted' ? 'Interrupted' : 'ExternalAgentError',
+              code: mode === 'interrupted' ? 'interrupted' : 'EXTERNAL_AGENT_ERROR',
+            },
+          }, mode === 'interrupted' ? 'interrupted tool/result' : 'failed tool/result')
         }
       }
     }
@@ -794,7 +826,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         name: resultName,
         arguments: bgMeta.arguments,
         startedAt: bgMeta.startedAt,
-      })
+      }, false)
       if (!advertised) return
       agent.session.append('tool/result', {
         turn,
@@ -902,8 +934,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
           }
           if (advertiseToolCall(brandedCallId, 'subagent', argsJson, meta)) {
             syntheticTaskCalls.set(event.taskId, syntheticId)
-            // Clear interim narration so pre-tool chatter cannot leak as post-tool answer.
-            streamedNarrativeText = ''
           }
         }
         return
@@ -992,9 +1022,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         }
         const brandedCallId = brandString<ToolCallId>(event.callId)
         advertiseToolCall(brandedCallId, event.name, event.arguments, meta)
-        // Isolate interim narration: pre-tool prose is already committed with the tool-call
-        // step and must not be mistaken for post-tool deliverable text.
-        streamedNarrativeText = ''
         if (IMMEDIATE_TASK_TOOL_RE.test(event.toolName ?? event.name)) {
           upsertBackgroundTaskFromMeta(meta)
         }
@@ -1119,8 +1146,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       const finalUsage = buildFinalUsage()
 
       if (stepHasTools) {
-        agent.session.append('step/end', { turn, step })
-        stepOpen = false
+        closeStepIfOpen()
         if (streamedNarrativeText !== '' || fallbackText.trim() !== '') {
           openStep(step + 1)
           agent.session.append('step/start', { turn, step })
@@ -1129,20 +1155,17 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
             attempt.pushTextDelta(fallbackText)
           }
           attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
-          agent.session.append('step/end', { turn, step })
-          stepOpen = false
+          closeStepIfOpen()
         }
       } else {
         if (!attempt.hasAnyOutput() && fallbackText.trim() !== '') {
           attempt.pushTextDelta(fallbackText)
         }
         if (isWakeupRun && !attempt.hasAnyOutput() && fallbackText.trim() === '') {
-          agent.session.append('step/end', { turn, step })
-          stepOpen = false
+          closeStepIfOpen()
         } else {
           attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
-          agent.session.append('step/end', { turn, step })
-          stepOpen = false
+          closeStepIfOpen()
         }
       }
 
@@ -1166,13 +1189,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       } else {
         attempt.abandonIfStarted()
       }
-      if (stepOpen) {
-        try {
-          agent.session.append('step/end', { turn, step })
-        } catch {
-          // Best-effort step closure before ReactLoopAgent logs turn/end.
-        }
-      }
+      closeStepIfOpen(signal.aborted ? 'step/end after interrupt' : 'step/end after error')
       throw explainExecFormatError(error)
     } finally {
       releaseLock()

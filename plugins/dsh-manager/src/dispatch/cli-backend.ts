@@ -180,10 +180,6 @@ export async function queryAgentKindOptions(
 
 const SLASH_COMMAND_LINE_RE = /^\s*(\/[A-Za-z0-9][A-Za-z0-9:_-]*(?=\s|$)[^\r\n]*)(?:\r?\n([\s\S]*))?$/
 
-/**
- * Extract a leading CLI `/command ...` line if `text` starts with one. Paths such
- * as `/Users/foo` contain `/` inside the first token and do not match.
- */
 export function extractLeadingSlashCommand(text: string | undefined): {
   readonly commandLine: string
   readonly remainder?: string

@@ -68,7 +68,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class DshManagerOwner extends Service {
-  static inject = ['agents', 'agentPresets', 'sessions', 'sandboxPolicy']
+  static inject = ['agents', 'agentPresets', 'sessions', 'sandboxPolicy', 'dshManagerBoard', 'dshManagerFlow']
   private readonly live = new Map<string, AgentHandle>()
   private readonly runs = new Set<Promise<void>>()
   private readonly driving = new Map<string, Promise<void>>()
@@ -78,17 +78,10 @@ export class DshManagerOwner extends Service {
     super(ctx, 'dshManagerOwner')
   }
 
-  /** Resolve a sibling service lazily so mounting order never blocks this plugin. */
-  private service<T>(name: string): T {
-    const value = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.(name)
-    if (value === undefined) throw new Error(`dsh-manager owner requires service ${name}`)
-    return value as T
-  }
-
-  private get board(): OwnerBoardPort { return this.service<OwnerBoardPort>('dshManagerBoard') }
-  private get flows(): OwnerFlowPort { return this.service<OwnerFlowPort>('dshManagerFlow') }
+  private get board(): OwnerBoardPort { return this.ctx.dshManagerBoard }
+  private get flows(): OwnerFlowPort { return this.ctx.dshManagerFlow }
   private get notifications(): OwnerNotificationsPort | undefined {
-    return (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('dshManagerNotifications') as OwnerNotificationsPort | undefined
+    return this.ctx.get('dshManagerNotifications') as OwnerNotificationsPort | undefined
   }
 
   protected async [Service.init](): Promise<void> {
@@ -111,13 +104,10 @@ export class DshManagerOwner extends Service {
       for (const handle of this.live.values()) await handle.dispose().catch(() => {})
       this.live.clear()
     }, 'dsh-manager: dispose owner sessions')
-    // Recovery needs the board; it may mount after this plugin in some profiles.
-    try {
-      for (const ticket of this.board.ticketRecords()) {
-        if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
-        void this.recover(ticket)
-      }
-    } catch {  }
+    for (const ticket of this.board.ticketRecords()) {
+      if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
+      void this.recover(ticket)
+    }
   }
 
   private track(run: Promise<void>): void {
@@ -216,18 +206,14 @@ export class DshManagerOwner extends Service {
   private workspaceOf(ticket: TicketRecord): OwnerWorkspace | undefined {
     const projectId = ticket.projectId
     if (projectId === undefined || projectId === '') return undefined
-    const registry = this.service<{ get?(id: string): OwnerWorkspace | undefined } | undefined>('workspaceRegistry') ?? undefined
+    const registry = this.ctx.get('workspaceRegistry') as { get?(id: string): OwnerWorkspace | undefined } | undefined
     const workspace = registry?.get?.(projectId)
     if (workspace === undefined) return undefined
     return workspace.path === '' ? undefined : workspace
   }
 
   private workingDirectoryService(): { set?(agent: Agent, path: string): Promise<string> } | undefined {
-    try {
-      return this.service<{ set?(agent: Agent, path: string): Promise<string> }>('workingDirectory')
-    } catch {
-      return undefined
-    }
+    return this.ctx.get('workingDirectory') as { set?(agent: Agent, path: string): Promise<string> } | undefined
   }
 
   private workingDirOf(ticket: TicketRecord): string {

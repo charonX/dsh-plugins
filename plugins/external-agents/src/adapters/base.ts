@@ -161,6 +161,7 @@ export interface ExternalProbeResult {
   readonly executablePath?: string
   readonly version?: string
   readonly reason?: string
+  readonly probeError?: string
   readonly models: readonly AgentModelOption[]
   readonly modelContextWindows?: Readonly<Record<string, number>>
   readonly defaultModel: string

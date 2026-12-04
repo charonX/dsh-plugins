@@ -4,8 +4,8 @@ import type { AttentionRecord } from '../attention/attention-core.ts'
 export interface WatchdogFinding {
   /** Stable anomaly key; the dedupe marker carried in the attention details. */
   key: string
-  /** The ticket the finding is about; `''` when it is bundle-wide. */
-  ticketId: string
+  /** The ticket the finding is about; absent when it is bundle-wide. */
+  ticketId?: string
   question: string
   /** Diagnostic detail; doubles as the dedupe marker. */
   details: string

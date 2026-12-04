@@ -20,6 +20,31 @@ interface PersistedFileShape {
   readonly sessions: Readonly<Record<string, PersistedSessionBinding>>
 }
 
+function parsePersistedFile(raw: unknown): PersistedFileShape | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined
+  const candidate = raw as { readonly version?: unknown; readonly lastNativeModel?: unknown; readonly sessions?: unknown }
+  if (candidate.version !== 1 || typeof candidate.sessions !== 'object' || candidate.sessions === null) return undefined
+  const sessions: Record<string, PersistedSessionBinding> = {}
+  for (const [sessionId, entry] of Object.entries(candidate.sessions as Record<string, unknown>)) {
+    if (entry !== null && typeof entry === 'object' && typeof (entry as { readonly agentId?: unknown }).agentId === 'string') {
+      sessions[sessionId] = entry as PersistedSessionBinding
+    }
+  }
+  const lastNativeModel = candidate.lastNativeModel
+  const validLastNativeModel = lastNativeModel !== undefined
+    && lastNativeModel !== null
+    && typeof lastNativeModel === 'object'
+    && typeof (lastNativeModel as { readonly provider?: unknown }).provider === 'string'
+    && typeof (lastNativeModel as { readonly model?: unknown }).model === 'string'
+    ? lastNativeModel as SavedModelSelection
+    : undefined
+  return {
+    version: 1,
+    ...(validLastNativeModel === undefined ? {} : { lastNativeModel: validLastNativeModel }),
+    sessions,
+  }
+}
+
 export class ConcurrentExternalSessionError extends Error {
   readonly code = 'external-agent/busy'
   constructor(message: string) {
@@ -47,19 +72,28 @@ export class ExternalSessionStore {
 
   private load(): void {
     if (!existsSync(this.filePath)) return
+    let parsed: PersistedFileShape | undefined
     try {
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedFileShape>
-      if (raw.version !== 1 || typeof raw.sessions !== 'object' || raw.sessions === null) return
-      if (raw.lastNativeModel !== undefined && typeof raw.lastNativeModel.provider === 'string' && typeof raw.lastNativeModel.model === 'string') {
-        this.lastNativeModel = raw.lastNativeModel
-      }
-      for (const [sessionId, entry] of Object.entries(raw.sessions)) {
-        if (entry != null && typeof entry.agentId === 'string') {
-          this.bindings.set(sessionId, entry)
-        }
-      }
+      parsed = parsePersistedFile(JSON.parse(readFileSync(this.filePath, 'utf8')))
     } catch {
-      // Corrupt store starts clean rather than blocking host startup.
+      parsed = undefined
+    }
+    if (parsed === undefined) {
+      this.quarantineCorruptFile()
+      return
+    }
+    if (parsed.lastNativeModel !== undefined) this.lastNativeModel = parsed.lastNativeModel
+    for (const [sessionId, entry] of Object.entries(parsed.sessions)) {
+      this.bindings.set(sessionId, entry)
+    }
+  }
+
+  private quarantineCorruptFile(): void {
+    try {
+      renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.warn(`[external-agents] could not quarantine corrupt session store ${this.filePath}: ${detail}`)
     }
   }
 

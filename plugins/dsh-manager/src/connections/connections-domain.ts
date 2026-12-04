@@ -7,7 +7,6 @@ export type ConnectionId = Branded<'ConnectionId'>
 export const CONNECTOR_KINDS = ['jira', 'gitlab'] as const
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number]
 
-/** Deployment kinds; Cloud support is reserved for a later slice. */
 export const DEPLOYMENT_KINDS = ['server-dc', 'cloud'] as const
 export type DeploymentKind = (typeof DEPLOYMENT_KINDS)[number]
 
@@ -21,13 +20,11 @@ export const connectionRecord = z.object({
   id: z.string(),
   connector: z.enum(CONNECTOR_KINDS),
   name: z.string(),
-  /** Deployment family; `cloud` is stored but its connector support is reserved. */
   deployment: z.enum(DEPLOYMENT_KINDS),
   baseUrl: z.string(),
   authMethod: z.enum(AUTH_METHODS),
   /** Non-secret identity for Basic auth: the username (Server/DC) or email (Cloud). */
   authIdentity: z.string().optional(),
-  /** Whether the connection is active; disabled ones stop their Source instances. */
   enabled: z.boolean().default(true),
   status: z.enum(CONNECTION_STATUSES),
   /** Epoch millis of the last connectivity test; absent while never tested. */

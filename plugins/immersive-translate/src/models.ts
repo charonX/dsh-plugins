@@ -8,18 +8,6 @@ import type {
   TranslatePrefs,
 } from './shared/api.js'
 
-/**
- * List every advertised provider and its models.
- *
- * Only what the selector draws is read: the catalog is two adapter calls per
- * provider (`listProviders`, `listModels`). The reasoning metadata is deliberately
- * not resolved here - selection is the engine's business (`preferNoThinking`
- * reads it at call time) and resolving it per model made `/api/state` wait on a
- * round trip for every model the reader would never pick.
- * @param llm - Host LLM runtime.
- * @param signal - optional cancellation for adapter-owned catalog lookups.
- * @returns provider groups in registration order, each with at least one model.
- */
 export async function listCatalog(llm: LlmRuntime, signal?: AbortSignal): Promise<ProviderGroupView[]> {
   const groups: ProviderGroupView[] = []
   for (const provider of llm.listProviders()) {

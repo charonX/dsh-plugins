@@ -14,7 +14,6 @@ export const triggerRecord = z.object({
   sourceId: z.string(),
   /** The Thread the trigger belongs to (one external object = one Thread). */
   threadId: z.string(),
-  /** Connector family the trigger came from (`manual` = the user's own input). */
   connector: z.enum(['jira', 'gitlab', 'manual']),
   externalKey: z.string(),
   fingerprint: z.string(),
@@ -32,7 +31,6 @@ export type TriggerRecord = z.infer<typeof triggerRecord>
 export const threadRecord = z.object({
   id: z.string(),
   connectionId: z.string(),
-  /** Connector family (`manual` = the user's own input). */
   connector: z.enum(['jira', 'gitlab', 'manual']),
   externalKey: z.string(),
   title: z.string(),

@@ -105,7 +105,7 @@ export class DshManagerWatchdog extends Service {
     for (const finding of [...dispatchFindings, ...connectionFindings, ...sessionFindings]) {
       if (hasPendingFinding(pending, finding)) continue
       minted.push(await askAttention(store, {
-        ticketId: finding.ticketId,
+        ticketId: finding.ticketId ?? '',
         dispatchId: 'watchdog',
         kind: 'question',
         question: finding.question,
@@ -135,7 +135,6 @@ export class DshManagerWatchdog extends Service {
     }
     return storms.map(storm => ({
       key: storm.key,
-      ticketId: '',
       question: storm.question,
       details: storm.key,
     }))
@@ -150,7 +149,6 @@ export class DshManagerWatchdog extends Service {
       if (result.ok) continue
       findings.push({
         key: `watchdog:connection:${connection.id}`,
-        ticketId: '',
         question: `Connection ${connection.name} (${connection.connector}) is unhealthy: ${result.reason}.`,
         details: `watchdog:connection:${connection.id}`,
       })

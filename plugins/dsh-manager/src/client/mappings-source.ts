@@ -7,7 +7,6 @@ export interface MappingsSnapshot {
   readonly mappings?: readonly MappingView[]
   readonly projects?: readonly ProjectRef[]
   readonly connections?: readonly ConnectionView[]
-  readonly lastError?: string
   readonly busy?: boolean
 }
 
@@ -19,11 +18,19 @@ export interface MappingsRemote {
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
 }
 
+export type MappingSetResult =
+  | { readonly ok: true; readonly mapping: MappingView }
+  | { readonly ok: false; readonly error: string }
+
+export type MappingRemoveResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string }
+
 export interface MappingsInjected {
   readonly hooks: { readonly mappings: HostObservable<MappingsSnapshot> }
-  /** Create or overwrite one mapping; rejects into lastError on failure. */
-  readonly onSet: (input: MappingSetInput) => Promise<MappingView | undefined>
-  readonly onMappingRemove: (id: string) => Promise<void>
+  /** Create or overwrite one mapping; a failure is returned to the caller. */
+  readonly onSet: (input: MappingSetInput) => Promise<MappingSetResult>
+  readonly onMappingRemove: (id: string) => Promise<MappingRemoveResult>
   readonly onMappingsRetry: () => void
 }
 
@@ -96,19 +103,16 @@ export function createMappingsSource(deps: {
       },
     },
     async onSet(input) {
-      const { lastError: _cleared, ...rest } = snapshot
-      publish({ ...rest, busy: true })
+      publish({ ...snapshot, busy: true })
       try {
         const result = await deps.set(input)
-        if (!result.ok) {
-          publish({ ...snapshot, busy: false, lastError: errorText(result.error) })
-          return undefined
+        if (!result.ok || result.value === undefined) {
+          return { ok: false, error: errorText(result.error) }
         }
         await read()
-        return result.value
+        return { ok: true, mapping: result.value }
       } catch (error) {
-        publish({ ...snapshot, busy: false, lastError: errorText(error) })
-        return undefined
+        return { ok: false, error: errorText(error) }
       } finally {
         publish({ ...snapshot, busy: false })
       }
@@ -116,9 +120,12 @@ export function createMappingsSource(deps: {
     async onMappingRemove(id) {
       publish({ ...snapshot, busy: true })
       try {
-        await deps.remove({ id })
+        const result = await deps.remove({ id })
+        if (!result.ok) return { ok: false, error: errorText(result.error) }
         await read()
-      } catch {
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorText(error) }
       } finally {
         publish({ ...snapshot, busy: false })
       }

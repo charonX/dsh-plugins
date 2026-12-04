@@ -27,7 +27,7 @@ import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
 import { cancelDispatch, enqueueDispatch, latestExternalSession, rebindDispatchSession, recordDispatchPrompt, recordExternalSession, recordReport, startDispatch, touchDispatch, interruptDispatch, type DispatchPromptRecord, type DispatchRecord, type DispatchStorePort } from './dispatch/dispatch-core.ts'
 import { buildExternalCliPrompt, resolveExternalAgentsPort, runDelegatedCliBackend, type ExternalAgentKind } from './dispatch/cli-backend.ts'
-import type { FlowDef } from './flow/flow-ir.ts'
+import type { AgentKind, FlowDef, FlowStepDef } from './flow/flow-ir.ts'
 import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorContinuationPrompt, buildExecutorTurnPrompt, truncateUtf8Bytes } from './prompt/prompt-builder.ts'
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
 import { renderHandoffPointer, sourceContextPathOf } from './dispatch/source-context.ts'
@@ -108,20 +108,6 @@ export const ExecutorConfig: z<ExecutorConfig> = z.object({
 const DISPATCH_EFFECT_KIND = 'dispatch-start'
 
 const ANSWER_EFFECT_KIND = 'attention-answer'
-
-/**
- * Transitional shims for the owner migration: the owner model has no step
- * list, so these types survive only until the prompt layer drops them.
- */
-type AgentKind = 'builtin' | 'claude-code' | 'codex' | 'agy' | 'cursor' | 'pi'
-interface FlowStepDef {
-  readonly id: string
-  readonly name: string
-  readonly skills: readonly string[]
-  readonly goal?: string
-  readonly readOnly?: boolean
-  readonly agent?: { readonly kind: AgentKind; readonly provider?: string; readonly model?: string }
-}
 
 const EXECUTOR_PRESET_ID = 'dsh-manager-executor'
 

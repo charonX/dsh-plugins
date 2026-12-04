@@ -191,12 +191,6 @@ export class ExternalAgentsService extends TypertRemoteService {
               id: presetIdForAgent(id),
               name: adapter.label,
               description: `Direct session execution via ${adapter.label} (${adapter.command})`,
-              // The MCP bridge executes passthrough tools inside the caller
-              // session's Agent scope. Mount `tool-schedule` here so that scope
-              // really owns `schedule_*`: otherwise the bridge had to borrow
-              // another live Agent, and `schedule_create`/`schedule_edit` with
-              // `target: 'this_session'` landed on that Agent's session instead
-              // of the third-party CLI session that made the call.
               plugins: [
                 { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
               ],

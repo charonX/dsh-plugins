@@ -19,6 +19,7 @@ import { TicketDetailPanel } from './TicketDetail.tsx'
 import { DshSelect } from './DshSelect.tsx'
 import { SlashInput, type SlashCommandGroup } from './SlashInput.tsx'
 import { hasExternalUrl } from './url.ts'
+import { POOL_DRAG_TYPE, readPoolDragIds } from './board-drag.ts'
 import css from './BoardPage.module.css'
 
 export type BoardPageProps = PropsRuntime<'main'>
@@ -325,14 +326,9 @@ function BoardColumns({ snapshot, t, onAccept, onRequeue, onOpenTicket, onAnswer
   const dropIds = (event: DragEvent): void => {
     event.preventDefault()
     setDropping(false)
-    const raw = event.dataTransfer.getData(POOL_DRAG_TYPE)
-    if (raw === '') return
-    try {
-      const ids = JSON.parse(raw) as string[]
-      requeueIds(Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [])
-    } catch {
-      // A malformed payload is a foreign drag; ignore it.
-    }
+    const ids = readPoolDragIds(event.dataTransfer)
+    if (ids.length === 0) return
+    requeueIds([...ids])
   }
   return (
     <>
@@ -434,8 +430,6 @@ function BoardColumns({ snapshot, t, onAccept, onRequeue, onOpenTicket, onAnswer
 function isCardInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('a, button, input, textarea, label, [data-no-card-open]') !== null
 }
-
-const POOL_DRAG_TYPE = 'application/x-dsh-manager-pool'
 
 function CandidateCard({ candidate, t, onAccept, onOpen }: {
   candidate: CandidateView

@@ -86,3 +86,14 @@ export function isValidTranslation(
 ): boolean {
   return !isLikelyUntranslatedResponse(source, translation, targetLanguage)
 }
+
+/**
+ * Whether a translation stored by the legacy format is plausible.
+ *
+ * Legacy entries are assumed zh-CN and carry no source text to compare against.
+ * @param text - stored translation.
+ * @returns false for text with a Latin word and no Han character.
+ */
+export function isPlausibleLegacyTranslation(text: string): boolean {
+  return !(/[a-zA-Z]{3,}/u.test(text) && !/\p{Script=Han}/u.test(text))
+}

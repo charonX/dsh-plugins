@@ -243,6 +243,29 @@ describe('git sources', () => {
     }
   })
 
+  it('rejects a transport rewritten after cloning, before pulling', async () => {
+    const tree = tempTree()
+    try {
+      initRepo(tree.path('remote'))
+      writeSkill(tree.path('remote', 'skills', 'alpha'), skillFields('alpha'))
+      commitAll(tree.path('remote'), 'first')
+      const options = { libraryDir: tree.path('library'), allowFileProtocol: true }
+      const slug = await installGitSource(newJob(), options, `file://${tree.path('remote')}`)
+      const clone = tree.path('library', slug)
+      const head = git(clone, ['rev-parse', 'HEAD'])
+
+      git(clone, ['remote', 'set-url', 'origin', 'ftp://example.com/evil.git'])
+      writeSkill(tree.path('remote', 'skills', 'beta'), skillFields('beta'))
+      commitAll(tree.path('remote'), 'second')
+
+      await expect(updateGitSource(newJob(), options, clone))
+        .rejects.toMatchObject({ code: 'SKILL_SOURCE_INVALID' })
+      expect(git(clone, ['rev-parse', 'HEAD'])).toBe(head)
+    } finally {
+      tree.cleanup()
+    }
+  })
+
   it('clones a specific branch or tag when specified via ref', async () => {
     const tree = tempTree()
     try {

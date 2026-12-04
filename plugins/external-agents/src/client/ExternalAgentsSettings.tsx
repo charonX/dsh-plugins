@@ -143,7 +143,7 @@ function QuotaSection({
   )
 }
 
-function AgentConfigCard({
+export function AgentConfigCard({
   agent,
   settings,
   refreshing,
@@ -168,7 +168,6 @@ function AgentConfigCard({
     setCustomDraft(formatCustomModelsText(settings.customModels))
   }, [settings.customModels])
 
-  const extId = agent.id as ExternalAgentId
   const efforts = agent.reasoning?.efforts ?? []
   const models = useMemo(() => {
     if (agent.models.length > 0) return agent.models
@@ -176,7 +175,7 @@ function AgentConfigCard({
   }, [agent.models, t])
 
   return (
-    <article className={css.card}>
+    <article className={css.card} data-external-agent={agent.id}>
       <div className={css.cardHeader}>
         <div className={css.cardTitleGroup}>
           <h3 className={css.cardTitle}>{agent.label}</h3>
@@ -203,6 +202,9 @@ function AgentConfigCard({
         )}
         {!agent.available && (
           <span className={css.fieldHint}>{t('settingsNotInstalledHint', { command: agent.command })}</span>
+        )}
+        {agent.probeError !== undefined && (
+          <span className={css.errorText}>{t('settingsProbeFailedHint', { message: agent.probeError })}</span>
         )}
       </div>
 
@@ -277,9 +279,6 @@ function AgentConfigCard({
           </button>
         </div>
       </div>
-
-      {/* Keep reference to extId to verify per-card identity in DOM inspections. */}
-      <span data-external-agent={extId} hidden />
     </article>
   )
 }
@@ -319,8 +318,6 @@ export function ExternalAgentsSettings({
       setHostToolDraft(draftFromHostTools(tools))
       setHostToolsError(null)
     } catch (err) {
-      // A bridge that cannot enumerate host tools degrades to an empty card
-      // with its own error, without blanking the rest of the settings page.
       setHostToolsError(t('settingsHostToolsLoadError', { message: err instanceof Error ? err.message : String(err) }))
     }
   }, [fetchHostTools, t])

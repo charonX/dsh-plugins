@@ -36,8 +36,8 @@ export interface CompatSuggestion {
   readonly budget?: { readonly min?: number; readonly max?: number }
 }
 
-/** Shapes whose dialects dispatch a bare on/off switch. */
-const TOGGLE_FORMATS: readonly ThinkingFormat[] = [
+/** Dialects whose wire spelling carries an explicit on/off switch, most preferred first. */
+export const SWITCH_DIALECTS: readonly [ThinkingFormat, ...ThinkingFormat[]] = [
   'qwen',
   'zai',
   'deepseek',
@@ -45,6 +45,9 @@ const TOGGLE_FORMATS: readonly ThinkingFormat[] = [
   'chat-template',
   'string-thinking',
 ]
+
+/** Switch dialect a route declares when it must be able to spell `off`. */
+export const DEFAULT_SWITCH_FORMAT: ThinkingFormat = SWITCH_DIALECTS[0]
 
 /** Shapes whose dialects dispatch a named level. */
 const EFFORT_FORMATS: readonly ThinkingFormat[] = [
@@ -99,22 +102,20 @@ export function profileOf(options: readonly ReasoningOption[] | undefined): Reas
  */
 export function candidateFormats(profile: ReasoningProfile): readonly ThinkingFormat[] {
   if (profile.shapes.length === 0) return []
-  const first = profile.shapes.includes('effort') ? EFFORT_FORMATS : TOGGLE_FORMATS
-  const second = profile.shapes.includes('effort') ? TOGGLE_FORMATS : EFFORT_FORMATS
+  const first = profile.shapes.includes('effort') ? EFFORT_FORMATS : SWITCH_DIALECTS
+  const second = profile.shapes.includes('effort') ? SWITCH_DIALECTS : EFFORT_FORMATS
   return [...new Set([...first, ...second])]
 }
 
 /**
- * First switch-shaped dialect worth declaring for one profile.
+ * Switch dialect a route declares so `off` has a wire spelling.
  *
- * A profile can document both shapes; only the switch family carries a wire
- * spelling for `off`, so a route that must be able to turn thinking off is
- * configured with one of these even when an effort ladder is documented too.
+ * Only the switch family spells `off`; an effort dialect would send nothing.
  * @param profile - documented control shapes.
- * @returns the first switch dialect, or undefined when the model does not reason.
+ * @returns the declared switch dialect, or undefined when the model does not reason.
  */
 export function switchFormatOf(profile: ReasoningProfile): ThinkingFormat | undefined {
-  return candidateFormats(profile).find(format => TOGGLE_FORMATS.includes(format))
+  return profile.shapes.length === 0 ? undefined : DEFAULT_SWITCH_FORMAT
 }
 
 /**

@@ -50,14 +50,26 @@ interface ToolsCompat {
   executable?(name: string, scope?: unknown): ToolDefinition | undefined
 }
 
+let reportedUnlistableScope = false
+
+function isUnlistableScopeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /unlistable scope|(?:no|without)(?: a)? (?:selected )?root/iu.test(message)
+}
+
 function listVisibleTools(tools: ToolsService, scope?: Agent): readonly ToolDefinition[] {
   const compat = tools as unknown as ToolsCompat
   const read = compat.getAll ?? compat.definitions
   if (read === undefined) return []
   try {
     return read.call(tools, scope)
-  } catch {
-    // A scope without a selected root still offers the sessions it owns; skip it.
+  } catch (error) {
+    if (!isUnlistableScopeError(error)) throw error
+    if (!reportedUnlistableScope) {
+      reportedUnlistableScope = true
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[external-agents] skipping a host tool scope that cannot enumerate tools: ${message}`)
+    }
     return []
   }
 }

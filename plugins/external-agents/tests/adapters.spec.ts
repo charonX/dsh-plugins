@@ -48,7 +48,7 @@ import {
   stripPiToolCallMarkup,
 } from '../src/adapters/index.ts'
 import { classifyAcpMcpPermission } from '../src/adapters/acp-base.ts'
-import { resolveClaudeAllowedMcpTools, type ClaudeParseState } from '../src/adapters/claude.ts'
+import { deliverableText, resolveClaudeAllowedMcpTools, type ClaudeParseState } from '../src/adapters/claude.ts'
 import type { PiParseState } from '../src/adapters/pi.ts'
 import type { CodexParseState } from '../src/adapters/codex.ts'
 
@@ -82,7 +82,7 @@ describe('external agent stream parsers and probes', () => {
       type: 'stream_event',
       event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done!' } },
     }), state)).toEqual([{ type: 'text_delta', delta: 'Done!' }])
-    expect(state.lastText).toBe('Done!')
+    expect(deliverableText(state)).toBe('Done!')
   })
 
   it('parses pi --list-models and --mode json events', () => {
@@ -310,7 +310,7 @@ describe('external agent stream parsers and probes', () => {
         lastToolName: 'Grep',
       },
     ])
-    expect(state.lastText).toBe('')
+    expect(deliverableText(state)).toBe('')
 
     expect(parseClaudeLine(JSON.stringify({
       type: 'system',
@@ -1517,7 +1517,7 @@ describe('external agent stream parsers and probes', () => {
       type: 'assistant',
       message: { content: [{ type: 'text', text: 'Let me check...' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
     }), overflowState)
-    expect(overflowState.lastText).toBe('')
+    expect(deliverableText(overflowState)).toBe('')
     parseClaudeLine(JSON.stringify({
       type: 'result',
       subtype: 'success',
@@ -2303,4 +2303,184 @@ describe('environment sanitizing and Cursor adapter', () => {
 
       await cursor.dispose()
     })
+})
+
+describe('external agent narration boundaries and probe errors', () => {
+  async function runAgyNarrationTurn(updates: readonly Record<string, unknown>[]): Promise<{ finalText: string }> {
+    const clientToAgent = new PassThrough()
+    const agentToClient = new PassThrough()
+    let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+    const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((r) => {
+      doneResolve = r
+    })
+    let buf = ''
+    clientToAgent.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (line !== '') {
+          const msg = JSON.parse(line) as { id?: number | string; method?: string }
+          if (msg.method === 'initialize') {
+            agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })}\n`)
+          } else if (msg.method === 'session/new') {
+            agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-boundary-1' } })}\n`)
+          } else if (msg.method === 'session/set_mode') {
+            agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+          } else if (msg.method === 'session/prompt') {
+            for (const update of updates) {
+              agentToClient.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: { sessionId: 'acp-boundary-1', update },
+              })}\n`)
+            }
+            agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })}\n`)
+          }
+        }
+        nl = buf.indexOf('\n')
+      }
+    })
+    clientToAgent.once('finish', () => {
+      agentToClient.end()
+      doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+    })
+    const fakeHandle = {
+      stdin: clientToAgent,
+      stdout: agentToClient,
+      done,
+      terminate: async () => {
+        agentToClient.end()
+        doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+      },
+    } as unknown as SubprocessHandle
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/agy',
+      spawn: () => fakeHandle,
+    } as unknown as SubprocessRuntime
+    return new AgyAdapter().runTurn(fakeSubprocess, {
+      prompt: 'Inspect the repository',
+      cwd: '/tmp',
+      model: 'default',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    })
+  }
+
+  it('returns only the ACP narration that follows the last tool boundary', async () => {
+    const outcome = await runAgyNarrationTurn([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me inspect the files first.' } },
+      { sessionUpdate: 'tool_call', toolCallId: 'tc-boundary-1', title: 'Read', kind: 'read' },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'tc-boundary-1', status: 'completed', content: [] },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The final answer.' } },
+    ])
+    expect(outcome.finalText).toBe('The final answer.')
+  })
+
+  it('returns empty ACP finalText when the turn ends after a tool boundary', async () => {
+    const outcome = await runAgyNarrationTurn([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me inspect the files first.' } },
+      { sessionUpdate: 'tool_call', toolCallId: 'tc-boundary-2', title: 'Read', kind: 'read' },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'tc-boundary-2', status: 'completed', content: [] },
+    ])
+    expect(outcome.finalText).toBe('')
+  })
+
+  it('separates claude pre-tool narration from the deliverable answer', () => {
+    const state: ClaudeParseState = { sawStreamDeltas: false, lastText: '' }
+    expect(parseClaudeLine(JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'text', text: 'Let me inspect the files first.' },
+          { type: 'tool_use', id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } },
+        ],
+      },
+    }), state)).toEqual([
+      { type: 'text', text: 'Let me inspect the files first.' },
+      { type: 'tool_start', callId: 'tc-1', name: 'Read', arguments: '{"file_path":"a.ts"}' },
+    ])
+    expect(deliverableText(state)).toBe('')
+    parseClaudeLine(JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: 'The final answer.' }] },
+    }), state)
+    expect(deliverableText(state)).toBe('The final answer.')
+  })
+
+  function claudeProbeRuntime(writeCatalog: (stdout: PassThrough) => void, failRead: boolean): SubprocessRuntime {
+    const runtime = {
+      resolveExecutable: async () => '/usr/local/bin/claude',
+      spawn: (opts: { argv?: readonly string[] }) => {
+        const argv = opts.argv ?? []
+        if (argv[1] === '--version') {
+          return {
+            stdin: undefined,
+            stdout: new PassThrough(),
+            done: Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+            collected: { stdout: { readFrom: () => ({ text: '2.0.0 (Claude Code)' }) }, stderr: { readFrom: () => ({ text: '' }) } },
+            terminate: async () => {},
+          } as unknown as SubprocessHandle
+        }
+        if (argv[1] === 'auth') {
+          return {
+            stdin: undefined,
+            stdout: new PassThrough(),
+            done: Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' }),
+            collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } },
+            terminate: async () => {},
+          } as unknown as SubprocessHandle
+        }
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        let resolveDone!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((r) => {
+          resolveDone = r
+        })
+        const terminate = async (): Promise<void> => {
+          stdout.destroy(new Error('probe terminated'))
+          resolveDone({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+        }
+        stdin.once('data', () => {
+          if (failRead) {
+            stdout.destroy(new Error('probe read failed'))
+            resolveDone({ exitCode: 1, signal: null, stdout: '', stderr: '' })
+            return
+          }
+          writeCatalog(stdout)
+        })
+        return { stdin, stdout, done, terminate } as unknown as SubprocessHandle
+      },
+    }
+    return runtime as unknown as SubprocessRuntime
+  }
+
+  it('keeps a collected claude catalog when terminate rejects the stdout read', async () => {
+    const runtime = claudeProbeRuntime((stdout) => {
+      stdout.write(`${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          response: {
+            commands: [{ name: 'align', description: 'Project skill', builtin: false }],
+            models: [{ id: 'opus', display_name: 'Opus' }],
+          },
+        },
+      })}\n`)
+    }, false)
+    const result = await new ClaudeCodeAdapter().probe(runtime)
+    expect(result.available).toBe(true)
+    expect(result.commands).toEqual([{ name: 'align', description: 'Project skill', source: 'custom' }])
+    expect(result.probeError).toBeUndefined()
+  })
+
+  it('reports an unrelated claude catalog read failure as probeError', async () => {
+    const runtime = claudeProbeRuntime(() => {}, true)
+    const result = await new ClaudeCodeAdapter().probe(runtime)
+    expect(result.available).toBe(true)
+    expect(result.commands).toEqual([])
+    expect(result.probeError).toBe('probe read failed')
+  })
 })

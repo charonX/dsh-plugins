@@ -16,19 +16,6 @@ export interface SubmitKeyInput {
   readonly keyCode: number
 }
 
-/**
- * Whether one keydown in the translate box should start a translation.
- *
- * The rule is applied to the textarea itself, never globally: a frame-wide
- * hotkey would fire while the reader is typing in the conversation, in the
- * settings page, or in another plugin's form, which is exactly the kind of
- * shortcut this plugin must not own. The reader chooses between "Enter"
- * (Shift+Enter stays a line break) and "Ctrl/Cmd+Enter" (Enter stays a line
- * break); the mode changes nothing outside that box.
- * @param event - the keydown fields to judge.
- * @param mode - which key the reader picked.
- * @returns true when the event should submit the box.
- */
 export function isTranslateShortcut(
   event: SubmitKeyInput,
   mode: SubmitKey = DEFAULT_SUBMIT_KEY,

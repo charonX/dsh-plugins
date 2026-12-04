@@ -1,4 +1,5 @@
 import type { TicketRecord } from '../board-domain.ts'
+import type { TriggerRecord } from '../triggers/triggers-domain.ts'
 
 export interface FanItem {
   readonly id: string
@@ -8,15 +9,7 @@ export interface FanItem {
   readonly collectedAt: number
 }
 
-export interface FanTrigger {
-  readonly id: string
-  readonly externalKey: string
-  readonly url: string
-  // `| undefined` keeps zod-inferred records (whose optional fields read as
-  // `number | undefined`) assignable under exactOptionalPropertyTypes.
-  readonly occurredAt?: number | undefined
-  readonly collectedAt: number
-}
+export type FanTrigger = Pick<TriggerRecord, 'id' | 'externalKey' | 'url' | 'occurredAt' | 'collectedAt'>
 
 /**
  * Derive the fan-in of one ticket: the thread's triggers that the accepting

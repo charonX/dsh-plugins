@@ -19,6 +19,7 @@ export function MappingsPage(props: MappingsPageProps) {
   const [external, setExternal] = useState('')
   const [projectId, setProjectId] = useState('')
   const [formOpen, setFormOpen] = useState(false)
+  const [submitError, setSubmitError] = useState<string>()
   const formValid = connectionId !== '' && external.trim() !== '' && projectId !== ''
 
   if (snapshot.status === 'error') {
@@ -38,6 +39,7 @@ export function MappingsPage(props: MappingsPageProps) {
 
   const closeForm = (): void => {
     setFormOpen(false)
+    setSubmitError(undefined)
     setConnectionId('')
     setExternal('')
     setProjectId('')
@@ -50,8 +52,10 @@ export function MappingsPage(props: MappingsPageProps) {
       external: external.trim(),
       projectId,
     }
-    void onSet(input).then((created) => {
-      if (created !== undefined) closeForm()
+    setSubmitError(undefined)
+    void onSet(input).then((result) => {
+      if (result.ok) closeForm()
+      else setSubmitError(result.error)
     })
   }
 
@@ -112,8 +116,8 @@ export function MappingsPage(props: MappingsPageProps) {
             onChange={setProjectId}
           />
         </label>
-        {snapshot.lastError !== undefined && snapshot.lastError !== ''
-          ? <p className={css.invalid}>{t('mappings.failed', { reason: snapshot.lastError })}</p>
+        {submitError !== undefined && submitError !== ''
+          ? <p className={css.invalid}>{t('mappings.failed', { reason: submitError })}</p>
           : null}
         <footer className={css.modalFooter}>
           <button type="button" className={css.action} onClick={closeForm}>{t('mappings.cancel')}</button>

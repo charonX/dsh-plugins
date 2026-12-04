@@ -4,7 +4,6 @@ import type { ThreadId, TriggerId } from './triggers-domain.ts'
 export interface IncomingTrigger {
   readonly sourceId: string
   readonly connectionId: string
-  /** Connector family the trigger came from (`manual` = the user's own input). */
   readonly connector: 'jira' | 'gitlab' | 'manual'
   readonly externalKey: string
   readonly fingerprint: string

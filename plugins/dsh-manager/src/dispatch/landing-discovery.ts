@@ -96,7 +96,6 @@ async function readDocExcerpts(repoRoot: string): Promise<DiscoveredDoc[]> {
           mentionsLandingWorkflow: DOC_LANDING_HINT_PATTERN.test(trimmed),
         })
       } catch {
-        // Ignore unreadable docs; discovery must never block dispatch.
       }
     }
   }
@@ -113,6 +112,18 @@ function chooseDefaultBaseBranch(
     return stripped
   }
   return existingBranches[0]
+}
+
+export function recommendLandingFallback(facts: {
+  readonly forge: RemoteForgeKind
+  readonly hasExplicitLandingPolicy: boolean
+  readonly defaultBaseBranch?: string
+}): LandingFallbackMode {
+  if (!facts.hasExplicitLandingPolicy) return 'manual'
+  if (facts.forge === 'gitlab') return 'remote-mr'
+  if (facts.forge === 'github') return 'remote-pr'
+  if (facts.forge === 'none' && facts.defaultBaseBranch !== undefined) return 'local-merge'
+  return 'manual'
 }
 
 export async function discoverProjectLandingFacts(
@@ -162,15 +173,11 @@ export async function discoverProjectLandingFacts(
   const hasExplicitLandingPolicy = repoDocExplicit || deliverySkills.length > 0
   const defaultBaseBranch = chooseDefaultBaseBranch(originHead, existingBaseBranches)
 
-  // Conservative safe fallback: when neither repo docs nor project-local skills
-  // declare a landing rule, stay on the branch/worktree (`manual`) instead of
-  // autonomously pushing or mutating `main`.
-  let recommendedFallback: LandingFallbackMode = 'manual'
-  if (hasExplicitLandingPolicy) {
-    if (forge === 'gitlab') recommendedFallback = 'remote-mr'
-    else if (forge === 'github') recommendedFallback = 'remote-pr'
-    else if (forge === 'none' && defaultBaseBranch !== undefined) recommendedFallback = 'local-merge'
-  }
+  const recommendedFallback = recommendLandingFallback({
+    forge,
+    hasExplicitLandingPolicy,
+    ...(defaultBaseBranch === undefined ? {} : { defaultBaseBranch }),
+  })
 
   return {
     repoRoot,

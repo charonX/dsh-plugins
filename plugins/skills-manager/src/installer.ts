@@ -129,6 +129,19 @@ export function assertGitIdentifier(identifier: string, allowFile: boolean): str
 }
 
 /**
+ * Read a clone's origin and validate its transport.
+ * The remote is external mutable state, so every network operation revalidates it.
+ * @param sourceDir - absolute git clone directory.
+ * @param allowFile - whether a `file://` remote is allowed.
+ * @returns the resolved remote, or undefined when the clone has no origin.
+ * @throws {SkillManagerError} with `SKILL_SOURCE_INVALID` when the transport is not allowed.
+ */
+export function readAllowedGitRemote(sourceDir: string, allowFile: boolean): string | undefined {
+  const remote = readGitRemote(sourceDir)
+  return remote === undefined ? undefined : assertGitIdentifier(remote, allowFile)
+}
+
+/**
  * Ensure a `git` executable is available.
  * @throws {SkillManagerError} with `GIT_UNAVAILABLE` when git cannot be started.
  */
@@ -267,10 +280,7 @@ export async function updateGitSource(
       'Local skill sources cannot be updated automatically; reinstall the source with overwrite enabled',
     )
   }
-  // The remote lives in a file inside the library and could have been rewritten
-  // to an executable transport; revalidate before any fetch.
-  const remote = readGitRemote(sourceDir)
-  if (remote !== undefined) assertGitIdentifier(remote, options.allowFileProtocol)
+  readAllowedGitRemote(sourceDir, options.allowFileProtocol)
   await ensureGitAvailable()
   try {
     const { stdout, stderr } = await execFileAsync('git', ['-C', sourceDir, 'pull', '--ff-only'], { timeout: 120_000 })

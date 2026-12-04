@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -30,6 +30,32 @@ describe('ExternalSessionStore', () => {
     expect(loaded?.agentId).toBe('agy')
     expect(loaded?.externalSessionId).toBe('agy-conv-123')
     expect(loaded?.nativeFallbackModel).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
+  })
+
+  it('quarantines an unparsable store file and starts with an empty binding table', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-agents-corrupt-'))
+    dirs.push(dir)
+    const file = join(dir, 'sessions.json')
+    writeFileSync(file, '{not json', 'utf8')
+
+    const store = new ExternalSessionStore(file)
+    expect(store.get('s-1')).toBeUndefined()
+    expect(existsSync(file)).toBe(false)
+    const quarantined = readdirSync(dir).filter(name => name.startsWith('sessions.json.corrupt-'))
+    expect(quarantined).toHaveLength(1)
+    expect(readFileSync(join(dir, quarantined[0]!), 'utf8')).toBe('{not json')
+  })
+
+  it('quarantines a store file from an unsupported schema version', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-agents-version-'))
+    dirs.push(dir)
+    const file = join(dir, 'sessions.json')
+    writeFileSync(file, JSON.stringify({ version: 2, sessions: { 's-1': { agentId: 'agy' } } }), 'utf8')
+
+    const store = new ExternalSessionStore(file)
+    expect(store.get('s-1')).toBeUndefined()
+    expect(existsSync(file)).toBe(false)
+    expect(readdirSync(dir).filter(name => name.startsWith('sessions.json.corrupt-'))).toHaveLength(1)
   })
 
   it('rejects concurrent execution on the same DSH or external conversation id', () => {

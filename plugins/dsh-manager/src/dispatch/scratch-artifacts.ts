@@ -60,14 +60,6 @@ export function extractScratchPrototypeDirFromText(text: string | undefined, bas
   return root === undefined ? undefined : join(root, 'prototypes', slug)
 }
 
-/**
- * Resolve an explicit relative scratch dir. Tickets are commonly written as
- * `home-repos/scratch/tasks/<slug>` although `basePath` already is `home-repos`,
- * and resolving that verbatim produced `home-repos/home-repos/scratch/...`,
- * a path the executor could never read its `align-card.md` from. Any
- * `[<prefix>/]scratch/<tasks|prototypes>/<slug>` form now anchors on the
- * workspace scratch root discovered above `basePath`.
- */
 function resolveExplicitScratchDir(explicit: string, basePath: string): string {
   const base = resolve(basePath)
   const normalized = explicit.replace(/^\.\//, '').replace(/\/+$/, '')

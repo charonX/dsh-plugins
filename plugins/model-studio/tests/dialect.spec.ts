@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_SWITCH_FORMAT,
+  SWITCH_DIALECTS,
   THINKING_FORMATS,
   candidateFormats,
   compatSuggestion,
   profileOf,
   reasoningEffortsOf,
+  switchFormatOf,
   type ReasoningOption,
 } from '../src/dialect.ts'
 
@@ -61,6 +64,20 @@ describe('candidateFormats', () => {
       expect(new Set(candidates).size).toBe(candidates.length)
       for (const candidate of candidates) expect(THINKING_FORMATS).toContain(candidate)
     }
+  })
+})
+
+describe('switchFormatOf', () => {
+  it('declares the same switch dialect for toggle-only and toggle+effort profiles', () => {
+    const toggleOnly = switchFormatOf(profileOf([toggle]))
+    const mixed = switchFormatOf(profileOf([toggle, effort('low')]))
+    expect(toggleOnly).toBe(mixed)
+    expect(toggleOnly).toBe(DEFAULT_SWITCH_FORMAT)
+    expect(SWITCH_DIALECTS).toContain(toggleOnly)
+  })
+
+  it('declares nothing for a model without reasoning', () => {
+    expect(switchFormatOf(profileOf([]))).toBeUndefined()
   })
 })
 

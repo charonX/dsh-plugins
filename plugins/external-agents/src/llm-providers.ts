@@ -231,6 +231,7 @@ export class ExternalAgentCatalog {
         ...(probe.executablePath === undefined ? {} : { executablePath: probe.executablePath }),
         ...(probe.version === undefined ? {} : { version: probe.version }),
         ...(probe.reason === undefined ? {} : { reason: probe.reason }),
+        ...(probe.probeError === undefined ? {} : { probeError: probe.probeError }),
         defaultModel: probe.defaultModel,
         models: probe.models,
         ...(probe.reasoning === undefined ? {} : { reasoning: probe.reasoning }),

@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { readGitRemote, type WarnLogger } from './library.js'
+import { type WarnLogger } from './library.js'
 import { SkillManagerError } from './errors.js'
-import { assertGitIdentifier, ensureGitAvailable } from './installer.js'
+import { ensureGitAvailable, readAllowedGitRemote } from './installer.js'
 import { execFileAsync } from './process.js'
 
 export interface UpdateCheck {
@@ -81,11 +81,9 @@ export async function checkGitSource(sourceDir: string, options: CheckOptions): 
       'Local skill sources have no upstream; reinstall the source with overwrite enabled to pick up changes',
     )
   }
-  const remote = readGitRemote(sourceDir)
-  if (remote === undefined) {
+  if (readAllowedGitRemote(sourceDir, options.allowFileProtocol) === undefined) {
     throw new SkillManagerError(400, 'SKILL_CHECK_UNSUPPORTED', 'This git source has no origin remote to check')
   }
-  assertGitIdentifier(remote, options.allowFileProtocol)
   await ensureGitAvailable()
 
   const checkedAt = new Date().toISOString()

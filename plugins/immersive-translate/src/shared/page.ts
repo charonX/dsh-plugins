@@ -133,7 +133,6 @@ export interface PageBlock {
   readonly text: string
 }
 
-/** A plan that connects page blocks to requests and requests to batches. */
 export interface PagePlan {
   /** Requests grouped into batches, in page order. */
   readonly batches: readonly (readonly BlockRequest[])[]
@@ -151,17 +150,6 @@ export interface PagePlan {
   readonly skipped: readonly string[]
 }
 
-/**
- * Plan one page sweep: de-duplicate text, assign request ids, split into batches.
- *
- * Identical strings are sent once and shared by every block that carries them,
- * which is most of the saving on a settings page. A block above the per-item
- * limit is skipped rather than truncated: half a sentence translated is worse
- * than an untranslated one.
- * @param blocks - blocks the adapter found, in page order.
- * @param limits - request ceilings.
- * @returns the batches, the block-to-request map, and the skipped keys.
- */
 export function planPage(blocks: readonly PageBlock[], limits: PageLimits): PagePlan {
   const size = Math.max(1, Math.floor(limits.maxItemsPerBatch))
   const requestOf = new Map<string, string>()

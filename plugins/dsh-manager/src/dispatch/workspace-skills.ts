@@ -126,7 +126,6 @@ export async function discoverWorkspaceSkills(
         })
       }
     } catch {
-      // Host skill discovery failure must never break dispatch.
     }
   }
 

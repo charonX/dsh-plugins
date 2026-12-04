@@ -13,8 +13,8 @@ export interface TicketRevisionPatch {
   readonly mandateScope?: string | undefined
   readonly acceptanceCriteria?: string | undefined
   readonly scratchDir?: string | undefined
-  /** `human` (default) or `auto`; an empty string resets to the default. */
-  readonly closePolicy?: 'human' | 'auto' | '' | undefined
+  /** `human` (default) or `auto`; `null` resets to the flow default. */
+  readonly closePolicy?: 'human' | 'auto' | null
   readonly worktree?: Partial<TicketWorktreePlan> | undefined
 }
 
@@ -36,6 +36,20 @@ function mergeWorktreePlan(
     ...((patch.mergeTarget ?? current?.mergeTarget) === undefined ? {} : { mergeTarget: patch.mergeTarget ?? current?.mergeTarget }),
     ...((patch.path ?? current?.path) === undefined ? {} : { path: patch.path ?? current?.path }),
   }
+}
+
+function setOrClear<K extends 'closePolicy' | 'acceptanceCriteria'>(
+  record: TicketRecord,
+  key: K,
+  value: NonNullable<TicketRecord[K]> | null,
+): TicketRecord {
+  const next: TicketRecord = { ...record }
+  if (value === null) {
+    delete next[key]
+  } else {
+    next[key] = value
+  }
+  return next
 }
 
 /**
@@ -74,31 +88,18 @@ export function applyTicketRevision(
   }
 
   if (patch.closePolicy !== undefined) {
-    // `human` is explicit so a ticket can opt out of its flow's `auto`; only
-    // the empty string clears the field back to "inherit the flow default".
-    const policy = patch.closePolicy === '' ? undefined : patch.closePolicy
-    if (policy !== record.closePolicy) {
-      if (policy === undefined) {
-        const cleared: TicketRecord = { ...next }
-        delete cleared.closePolicy
-        next = cleared
-      } else {
-        next = { ...next, closePolicy: policy }
-      }
+    // `human` is explicit so a ticket can opt out of its flow's `auto`.
+    const policy = patch.closePolicy ?? null
+    if (policy !== (record.closePolicy ?? null)) {
+      next = setOrClear(next, 'closePolicy', policy)
       changed.push('closePolicy')
     }
   }
   if (patch.acceptanceCriteria !== undefined) {
     const acceptance = patch.acceptanceCriteria.trim()
-    const normalized = acceptance === '' ? undefined : acceptance
-    if (normalized !== record.acceptanceCriteria) {
-      if (normalized === undefined) {
-        const cleared: TicketRecord = { ...next }
-        delete cleared.acceptanceCriteria
-        next = cleared
-      } else {
-        next = { ...next, acceptanceCriteria: normalized }
-      }
+    const normalized = acceptance === '' ? null : acceptance
+    if (normalized !== (record.acceptanceCriteria ?? null)) {
+      next = setOrClear(next, 'acceptanceCriteria', normalized)
       changed.push('acceptanceCriteria')
     }
   }

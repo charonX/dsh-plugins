@@ -201,15 +201,7 @@ export class DshManagerIm extends TypertRemoteService {
     }
 
     if (!shouldSendNotification(current, notification)) return
-    // Avoid duplicate delivery when origin delivery already posted to the same bot & matching DM/group target.
-    if (originDelivered && originDescribed !== null && originDescribed.botId === current.botId) {
-      const targetMeta = await this.findTargetMeta(current.botId!, current.targetId!)
-      const isDirectOrigin = originDescribed.chatType === 'dm'
-        || (originDescribed.conversationKey?.startsWith('p2p:') ?? false)
-        || (originDescribed.conversationKey?.startsWith('direct:') ?? false)
-      if (isDirectOrigin && targetMeta?.kind === 'user') return
-      if (!isDirectOrigin && targetMeta?.kind === 'group') return
-    }
+    if (originDelivered && originDescribed !== null && await this.originThreadIsDeliveryTarget(originDescribed, current)) return
 
     const botChannel = await this.resolveBotChannel(current.botId!)
     const format = prefersMarkdownFormat(botChannel) ? 'markdown' : 'plain'
@@ -256,6 +248,15 @@ export class DshManagerIm extends TypertRemoteService {
     } catch {
       return undefined
     }
+  }
+
+  private async originThreadIsDeliveryTarget(origin: ImDescribedConversation, current: ImSettingsRecord): Promise<boolean> {
+    if (origin.botId !== current.botId) return false
+    const targetMeta = await this.findTargetMeta(current.botId!, current.targetId!)
+    const originIsDirect = origin.chatType === 'dm'
+      || (origin.conversationKey?.startsWith('p2p:') ?? false)
+      || (origin.conversationKey?.startsWith('direct:') ?? false)
+    return originIsDirect ? targetMeta?.kind === 'user' : targetMeta?.kind === 'group'
   }
 
   private resolveProjectId(explicitProjectId: string | undefined, sessionId?: string, sessionCwd?: string): string | undefined {
@@ -329,9 +330,11 @@ export class DshManagerIm extends TypertRemoteService {
       async execute() {
         const summary = await self.ctx.dshManagerBoard.summary({})
         const columns = summary.columns.map(column => ({ id: column.id, count: column.count }))
-        const pendingAttentions = self.ctx.dshManagerBoard.attentionStore().listAttentions()
+        const pendingItems = self.ctx.dshManagerBoard.attentionStore().listAttentions()
           .filter(item => item.status === 'pending')
           .sort((left, right) => right.createdAt - left.createdAt)
+        const pendingTicketIds = new Set(pendingItems.map(item => item.ticketId))
+        const pendingAttentions = pendingItems
           .slice(0, 12)
           .map(item => ({
             id: item.id,
@@ -340,16 +343,14 @@ export class DshManagerIm extends TypertRemoteService {
             question: item.question,
             ...(item.details === undefined ? {} : { details: item.details }),
           }))
-        // Projected views, not raw records: a ticket whose only attention is a
-        // pending acceptance still reads `todo` in storage, and reporting that
-        // next to an `attention` column count of 1 made the board look stuck.
         const activeTickets = (await self.ctx.dshManagerBoard.ticketList({})).tickets
           .filter(ticket => ticket.state !== 'ended')
           .slice(0, 12)
           .map(ticket => ({
             id: ticket.id,
             title: ticket.title,
-            state: ticket.state,
+            state: pendingTicketIds.has(ticket.id) ? 'attention' : ticket.state,
+            pendingAttention: pendingTicketIds.has(ticket.id),
             ...(ticket.flow === undefined ? {} : {
               stage: `${ticket.flow.stageIndex + 1}/${ticket.flow.stageCount}`,
               pipeline: ticket.flow.pipelineName,

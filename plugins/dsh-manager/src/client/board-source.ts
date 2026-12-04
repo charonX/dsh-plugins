@@ -104,6 +104,55 @@ export interface BoardInjected {
   readonly onBoardRetry: () => void
 }
 
+interface BoardRead {
+  readonly summary: BoardSummary
+  readonly tickets: readonly TicketView[] | undefined
+  readonly candidates: readonly CandidateView[] | undefined
+  readonly pool: readonly EvalRecordView[] | undefined
+  readonly connections: readonly ConnectionView[] | undefined
+  readonly projects: readonly ProjectRef[] | undefined
+  readonly attentions: readonly AttentionView[] | undefined
+}
+
+/** Read every board input at once; a rejected or missing summary read fails the whole load. */
+async function loadBoard(deps: BoardDependencies, filter: BoardFilter): Promise<{ readonly ok: true; readonly board: BoardRead } | { readonly ok: false }> {
+  try {
+    const [summary, tickets, candidates, evals, connections, projects, attentions] = await Promise.all([
+      deps.read(filter),
+      deps.readTickets(filter),
+      deps.readCandidates?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      deps.readEvals?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      deps.readConnections?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      deps.readProjects?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      deps.readAttentions?.().catch(() => undefined) ?? Promise.resolve(undefined),
+    ])
+    if (summary === undefined) return { ok: false }
+    const resolvedThreads = new Set<string>([
+      ...(tickets ?? []).map(ticket => ticket.threadId),
+      ...(evals ?? [])
+        .filter(evalRecord => evalRecord.status === 'accepted' || evalRecord.status === 'candidate' || evalRecord.status === 'rejected')
+        .map(evalRecord => evalRecord.threadId),
+    ])
+    return {
+      ok: true,
+      board: {
+        summary,
+        tickets,
+        candidates,
+        pool: evals?.filter(evalRecord =>
+          (evalRecord.status === 'failed' || evalRecord.status === 'incomplete')
+          && !resolvedThreads.has(evalRecord.threadId),
+        ),
+        connections,
+        projects,
+        attentions,
+      },
+    }
+  } catch {
+    return { ok: false }
+  }
+}
+
 export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 'hooks' | 'onFilter' | 'onAcceptCandidate' | 'onEvalRequeue' | 'onManualInput' | 'onTicketDetail' | 'onFlowTimeline' | 'onTicketChangeDiff' | 'onDispatchTicket' | 'onDispatchCancel' | 'onContinueTicket' | 'onOpenSession' | 'onTicketWorktree' | 'onTicketWorktreeRemove' | 'onSetTicketDependencies' | 'onCloseTicket' | 'onAnswerAttention' | 'onBoardRetry'> {
   let snapshot: BoardSnapshot = { status: 'loading' }
   let filter: BoardFilter = loadFilter()
@@ -115,61 +164,15 @@ export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 
     for (const listener of listeners) listener()
   }
   const read = async (current: number): Promise<void> => {
-    // A rejecting transport reads as a failed read: refresh() is fired void,
-    // so the rejection must never escape this async boundary.
-    let summary: BoardSummary | undefined
-    let tickets: readonly TicketView[] | undefined
-    let candidates: readonly CandidateView[] | undefined
-    let pool: readonly EvalRecordView[] | undefined
-    let connections: readonly ConnectionView[] | undefined
-    let projects: readonly ProjectRef[] | undefined
-    let attentions: readonly AttentionView[] | undefined
-    try {
-      const [summaryResult, ticketResult, candidateResult, evalResult, connectionResult, projectResult, attentionResult] = await Promise.all([
-        deps.read(filter),
-        deps.readTickets(filter),
-        deps.readCandidates?.().catch(() => undefined) ?? Promise.resolve(undefined),
-        deps.readEvals?.().catch(() => undefined) ?? Promise.resolve(undefined),
-        deps.readConnections?.().catch(() => undefined) ?? Promise.resolve(undefined),
-        deps.readProjects?.().catch(() => undefined) ?? Promise.resolve(undefined),
-        deps.readAttentions?.().catch(() => undefined) ?? Promise.resolve(undefined),
-      ])
-      summary = summaryResult
-      tickets = ticketResult
-      candidates = candidateResult
-      const resolvedThreads = new Set<string>([
-        ...(ticketResult ?? []).map(ticket => ticket.threadId),
-        ...(evalResult ?? [])
-          .filter(evalRecord => evalRecord.status === 'accepted' || evalRecord.status === 'candidate' || evalRecord.status === 'rejected')
-          .map(evalRecord => evalRecord.threadId),
-      ])
-      pool = evalResult?.filter(evalRecord =>
-        (evalRecord.status === 'failed' || evalRecord.status === 'incomplete')
-        && !resolvedThreads.has(evalRecord.threadId),
-      )
-      connections = connectionResult
-      projects = projectResult
-      attentions = attentionResult
-    } catch {
-      summary = undefined
-    }
+    const loaded = await loadBoard(deps, filter)
     if (current !== epoch) return
-    if (summary === undefined) {
+    if (!loaded.ok) {
       publish(snapshot.summary === undefined
-        ? { status: 'error', ...(filter === undefined ? {} : { filter }) }
-        : {
-          status: 'error',
-          summary: snapshot.summary,
-          ...(snapshot.tickets === undefined ? {} : { tickets: snapshot.tickets }),
-          ...(snapshot.candidates === undefined ? {} : { candidates: snapshot.candidates }),
-          ...(snapshot.pool === undefined ? {} : { pool: snapshot.pool }),
-          ...(snapshot.attentions === undefined ? {} : { attentions: snapshot.attentions }),
-          ...(snapshot.connections === undefined ? {} : { connections: snapshot.connections }),
-          ...(snapshot.projects === undefined ? {} : { projects: snapshot.projects }),
-          filter,
-        })
+        ? { status: 'error', filter }
+        : { ...snapshot, status: 'error', filter })
       return
     }
+    const { summary, tickets, candidates, pool, attentions, connections, projects } = loaded.board
     publish({
       status: 'ready',
       summary,

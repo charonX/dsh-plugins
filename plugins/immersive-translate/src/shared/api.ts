@@ -202,7 +202,8 @@ export interface AuditListResponse {
 export interface CachedItemEntry {
   readonly key: string
   readonly targetLanguage: string
-  readonly sourceText: string
+  /** Source text for display and search; null when a legacy entry did not record it. */
+  readonly sourceText: string | null
   readonly translation: string
   readonly updatedAt: number
 }

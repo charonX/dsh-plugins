@@ -208,8 +208,6 @@ export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
   add('identity', [`工单 ${input.ticket.id}：${input.ticket.title}`])
 
   if (input.alignCardPath !== undefined) {
-    // The align card already holds scope, behaviours and slices: restating the
-    // mandate in the prompt duplicates it and pushes the budget.
     add('mandate', [`按 ${input.alignCardPath} 的顺序执行；下方编号门禁即完成标准。`])
   } else if (input.ticket.mandate !== undefined) {
     add('mandate', [`范围：${input.ticket.mandate.scope}（${input.ticket.mandate.strength}）`])

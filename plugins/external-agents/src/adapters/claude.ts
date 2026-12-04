@@ -74,6 +74,7 @@ export interface ClaudeParseState {
   externalSessionId?: string
   sawStreamDeltas: boolean
   lastText: string
+  lastTextBoundary?: number
   resultText?: string
   errorText?: string
   sawResult?: boolean
@@ -88,6 +89,10 @@ export interface ClaudeParseState {
     cacheWriteTokens: number
   }
   seenUsageMessageIds?: Set<string>
+}
+
+export function deliverableText(state: ClaudeParseState): string {
+  return state.lastText.slice(state.lastTextBoundary ?? 0)
 }
 
 function parseAnthropicUsage(
@@ -473,12 +478,13 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
       return events
     }
     if (Array.isArray(content)) {
-      let hasToolOrUnknownBlock = false
+      let sawToolUse = false
+      let sawUnknownBlock = false
       for (const item of content) {
         if (typeof item !== 'object' || item === null) continue
         const block = item as Record<string, unknown>
         if (block.type === 'tool_use' && typeof block.name === 'string') {
-          hasToolOrUnknownBlock = true
+          sawToolUse = true
           const callId = typeof block.id === 'string' && block.id !== '' ? block.id : `claude-tool-${Date.now()}`
           events.push({
             type: 'tool_start',
@@ -492,12 +498,11 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
           state.lastText += block.text
           events.push({ type: 'text', text: block.text })
         } else if (block.type !== 'text' && block.type !== 'thinking') {
-          hasToolOrUnknownBlock = true
+          sawUnknownBlock = true
         }
       }
-      if (hasToolOrUnknownBlock) {
-        // Clear pre-tool transitional narration so it cannot leak as finalText if the turn ends without final text.
-        state.lastText = ''
+      if (sawToolUse || sawUnknownBlock) {
+        state.lastTextBoundary = state.lastText.length
       }
     }
     const usageEvt = parseAnthropicUsage(msg.usage)
@@ -787,6 +792,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       defaultPermissionMode: this.defaultPermissionMode,
       permissionModes: this.permissionModes,
       commands: initCatalog.commands,
+      ...(initCatalog.error === undefined ? {} : { probeError: initCatalog.error }),
       ...(authStatus === undefined ? {} : { authStatus }),
     }
   }
@@ -839,7 +845,11 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     executablePath: string,
     cwd: string = homedir(),
     signal?: AbortSignal,
-  ): Promise<{ readonly commands: readonly AgentCommandOption[]; readonly models: readonly AgentModelOption[] }> {
+  ): Promise<{
+    readonly commands: readonly AgentCommandOption[]
+    readonly models: readonly AgentModelOption[]
+    readonly error?: string
+  }> {
     const controller = new AbortController()
     const onAbort = (): void => { controller.abort(signal?.reason) }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -872,6 +882,8 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         commands: [],
         models: [],
       }
+      let terminateRequested = false
+      let readError: string | undefined
       try {
         await readNdjsonLines(handle, async (line) => {
           let parsed: unknown
@@ -883,17 +895,24 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           const extracted = parseClaudeInitResponse(parsed)
           if (extracted.commands.length > 0 || extracted.models.length > 0) {
             catalog = extracted
+            terminateRequested = true
             try { handle.stdin?.end() } catch { /* ignore */ }
             try { handle.terminate() } catch { /* ignore */ }
           }
         })
-      } catch {
-        // Probe termination aborts stdout read cleanly.
+      } catch (error) {
+        if (!terminateRequested) {
+          readError = error instanceof Error ? error.message : String(error)
+        }
       }
       await handle.done.catch(() => {})
-      return catalog
-    } catch {
-      return { commands: [], models: [] }
+      return readError === undefined ? catalog : { ...catalog, error: readError }
+    } catch (error) {
+      return {
+        commands: [],
+        models: [],
+        error: error instanceof Error ? error.message : String(error),
+      }
     } finally {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', onAbort)
@@ -1057,7 +1076,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
 
       return {
         ...(state.externalSessionId === undefined ? {} : { externalSessionId: state.externalSessionId }),
-        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : state.lastText,
+        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : deliverableText(state),
       }
     } finally {
       if (errorLingerTimer !== undefined) {

@@ -60,8 +60,8 @@ export interface SessionAttemptStore {
 export function classifySessionFailure(error: unknown): SessionTurnOutcome {
   const message = error instanceof Error ? error.message : String(error)
   if (/\btimed out\b|timeout/i.test(message)) return 'timeout'
-  // The provider telling us the quota/credits are gone is terminal: retrying
-  // only burns the remaining allowance faster.
+  // Quota, credits and 402 are terminal provider verdicts: a retry only spends
+  // the remaining allowance.
   if (/quota|credits?|prepayment|rate limit|upgrade your subscription|resource[_ -]?exhausted|\b402\b/i.test(message)) {
     return 'provider-exhausted'
   }

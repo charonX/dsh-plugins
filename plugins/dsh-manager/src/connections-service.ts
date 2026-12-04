@@ -15,6 +15,9 @@ import { glabInstallCommand } from './connections/glab-dependency.ts'
 import type { ConnectivityResult } from './connections/wire-types.ts'
 import { createGitLabConnector } from './connections/gitlab-connector.ts'
 import { connectionAddInputSchema, connectionCredentialInputSchema, connectionUpdateInputSchema, type AuthMethod, type ConnectionAddInput, type ConnectionAuth, type ConnectionCredentialInput, type ConnectionUpdateInput, type ConnectionView } from './connections/wire-types.ts'
+import { getOptionalService } from './optional-service.ts'
+import type { DshManagerMappings } from './mappings-service.ts'
+import type { DshManagerSources } from './sources-service.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -157,18 +160,32 @@ export class DshManagerConnections extends TypertRemoteService {
     return (await this.probe(input.id)).view
   }
 
-  /** How many Source instances and mappings a removal would affect; the client prompts when nonzero. */
   @Remote
   async connectionDeleteInfo(id: string): Promise<{ sources: number; mappings: number }> {
     await this.requireRecord(id)
-    // Source instances and mappings arrive with tickets 06/07; until then a
-    // removal never orphans anything, so the preview stays all zeros.
-    return { sources: 0, mappings: 0 }
+    const sources = getOptionalService<DshManagerSources>(this.ctx, 'dshManagerSources')
+    const mappings = getOptionalService<DshManagerMappings>(this.ctx, 'dshManagerMappings')
+    return {
+      sources: (await sourceIdsUsing(sources, id)).length,
+      mappings: (await mappingIdsUsing(mappings, id)).length,
+    }
   }
 
   @Remote
   async connectionRemove(id: string): Promise<void> {
     await this.requireRecord(id)
+    const sources = getOptionalService<DshManagerSources>(this.ctx, 'dshManagerSources')
+    if (sources !== undefined) {
+      for (const sourceId of await sourceIdsUsing(sources, id)) {
+        await sources.sourceRemove({ id: sourceId })
+      }
+    }
+    const mappings = getOptionalService<DshManagerMappings>(this.ctx, 'dshManagerMappings')
+    if (mappings !== undefined) {
+      for (const mappingId of await mappingIdsUsing(mappings, id)) {
+        await mappings.mappingRemove({ id: mappingId })
+      }
+    }
     await this.ctx.credentials.deleteRecord(this.credentialKey(id))
     await this.domain!.table('connections').delete(id as ConnectionId)
   }
@@ -237,6 +254,20 @@ export class DshManagerConnections extends TypertRemoteService {
     await this.domain!.table('connections').put(id as ConnectionId, updated)
     return { view: viewOf(updated), result }
   }
+}
+
+/** Source instances bound to one connection; empty when the sources service is absent. */
+async function sourceIdsUsing(sources: DshManagerSources | undefined, connectionId: string): Promise<readonly string[]> {
+  if (sources === undefined) return []
+  const { sources: rows } = await sources.sourceList()
+  return rows.filter(source => source.connectionId === connectionId).map(source => source.id)
+}
+
+/** Mappings bound to one connection; empty when the mappings service is absent. */
+async function mappingIdsUsing(mappings: DshManagerMappings | undefined, connectionId: string): Promise<readonly string[]> {
+  if (mappings === undefined) return []
+  const { mappings: rows } = await mappings.mappingList()
+  return rows.filter(mapping => mapping.connectionId === connectionId).map(mapping => mapping.id)
 }
 
 export default DshManagerConnections

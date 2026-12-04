@@ -61,9 +61,8 @@ export function worktreeBranchFor(ticketId: string, branchOverride?: string | un
 }
 
 /**
- * Keep `.dsh-worktrees/` ignored in local `.git/info/exclude` so linked
- * worktrees never pollute `git status` in the main checkout and `workspace-changes`
- * captures file-tool edits inside them cleanly.
+ * A linked worktree shares the main checkout's `git status`, and git has no
+ * per-worktree ignore, so `.dsh-worktrees/` goes into `.git/info/exclude`.
  */
 async function ensureWorktreeExclude(subprocess: SubprocessRuntime, git: string, repoRoot: string): Promise<void> {
   const pathRes = await runGit(subprocess, git, ['rev-parse', '--git-path', 'info/exclude'], repoRoot)

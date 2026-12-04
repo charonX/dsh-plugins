@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
 
@@ -123,6 +123,27 @@ test(
     expect(manual.duplicates).toBe(2)
     expect(disabled.enabled).toBe(false)
     expect(pollCount).toBeGreaterThan(pollsBefore) // the manual poll reached the server
+
+    // A crashing scheduler poll becomes a durable source error, not a lost rejection.
+    await ctx.dshManagerSources.sourceUpdate({ id: source.id, enabled: true })
+    const internals = ctx.dshManagerSources as unknown as {
+      domain: { table(name: string): { get(id: string): { lastPollAt?: number } | undefined; put(id: string, record: unknown): Promise<void> } }
+      tick(): Promise<void>
+      pollOnce(id: string): Promise<unknown>
+    }
+    const scheduled = internals.domain.table('sources').get(source.id)!
+    await internals.domain.table('sources').put(source.id, { ...scheduled, pollIntervalMs: 10_000, lastPollAt: 0, rateLimitedUntil: 0 })
+    const originalPollOnce = internals.pollOnce
+    internals.pollOnce = async () => { throw new Error('boom') }
+    try {
+      await internals.tick()
+      await vi.waitFor(async () => {
+        const failed = (await ctx.dshManagerSources.sourceList()).sources.find(item => item.id === source.id)
+        expect(failed?.lastError).toContain('poll crashed: boom')
+      }, { timeout: 5_000 })
+    } finally {
+      internals.pollOnce = originalPollOnce
+    }
     await ctx.fiber.dispose()
   },
   300_000,

@@ -55,6 +55,7 @@ export const en = {
   settingsStatusReady: 'Ready',
   settingsStatusMissing: 'Not Installed',
   settingsNotInstalledHint: 'Command "{command}" was not found on PATH. Install it to enable this CLI.',
+  settingsProbeFailedHint: 'Probe failed: {message}',
   settingsVersionLabel: 'Version',
   settingsPathLabel: 'Executable',
   settingsAuthLabel: 'Auth',
@@ -172,6 +173,7 @@ export const zh: Record<keyof typeof en, string> = {
   settingsHostToolsSave: '保存透传配置',
   settingsHostToolsSaving: '保存中...',
   settingsHostToolsLoadError: '加载宿主机工具失败: {message}',
+  settingsProbeFailedHint: '探测失败: {message}',
 }
 
 export type ExternalAgentsLocaleKey = keyof typeof en

@@ -147,6 +147,7 @@ export interface AgentDescriptor {
   readonly executablePath?: string
   readonly version?: string
   readonly reason?: string
+  readonly probeError?: string
   readonly provider?: string
   readonly presetId?: string
   readonly defaultModel?: string

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, type Dirent } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -283,6 +283,24 @@ export function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[])
   return best?.flow
 }
 
+/** Up to 900 characters of the whitespace-collapsed head of a policy doc; undefined when it cannot be read. */
+export function readDocSnippet(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8').slice(0, 900).replace(/\s+/g, ' ')
+  } catch {
+    return undefined
+  }
+}
+
+/** Directories directly under `reposDir`; an unreadable directory yields an empty list. */
+export function listSubRepoDirs(reposDir: string): readonly Dirent[] {
+  try {
+    return readdirSync(reposDir, { withFileTypes: true }).filter(dirent => dirent.isDirectory())
+  } catch {
+    return []
+  }
+}
+
 export class DshManagerSteward extends TypertRemoteService {
   static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
 
@@ -347,8 +365,9 @@ export class DshManagerSteward extends TypertRemoteService {
     }
     const tickMs = this.config.tickMs ?? DEFAULT_TICK_MS
     this.ticker = setInterval(() => {
-      void this.runTick().catch(() => {
-        // Ignore teardown races when host services dispose mid-tick.
+      void this.runTick().catch(error => {
+        if (this.disposed) return
+        this.ctx.logger?.warn('dsh-manager: steward tick failed: %s', error instanceof Error ? error.message : String(error))
       })
     }, tickMs)
     this.ctx.effect(() => () => {
@@ -1006,28 +1025,20 @@ export class DshManagerSteward extends TypertRemoteService {
       lines.push(`- Workspace ${ws.title ?? ws.id} (${ws.path})`)
       const reposDir = join(ws.path, 'repos')
       if (!existsSync(reposDir)) continue
-      try {
-        const subdirs = readdirSync(reposDir, { withFileTypes: true }).filter(d => d.isDirectory()).slice(0, 8)
-        for (const sub of subdirs) {
-          const subPath = join(reposDir, sub.name)
-          if (!existsSync(join(subPath, '.git'))) continue
-          const flowPath = existsSync(join(subPath, 'docs', 'git-flow.md'))
-            ? join(subPath, 'docs', 'git-flow.md')
-            : existsSync(join(subPath, 'AGENTS.md')) ? join(subPath, 'AGENTS.md') : undefined
-          let hint = ''
-          if (flowPath !== undefined) {
-            try {
-              const snippet = readFileSync(flowPath, 'utf8').slice(0, 900).replace(/\s+/g, ' ')
-              const targetsTest = /\btest\b/i.test(snippet) && /main/.test(snippet)
-              if (targetsTest) hint = ' [doc hints: base=main, mergeTarget=test]'
-            } catch {
-              // Non-fatal; skip unreadable doc.
-            }
+      for (const sub of listSubRepoDirs(reposDir).slice(0, 8)) {
+        const subPath = join(reposDir, sub.name)
+        if (!existsSync(join(subPath, '.git'))) continue
+        const flowPath = existsSync(join(subPath, 'docs', 'git-flow.md'))
+          ? join(subPath, 'docs', 'git-flow.md')
+          : existsSync(join(subPath, 'AGENTS.md')) ? join(subPath, 'AGENTS.md') : undefined
+        let hint = ''
+        if (flowPath !== undefined) {
+          const snippet = readDocSnippet(flowPath)
+          if (snippet !== undefined && /\btest\b/i.test(snippet) && /main/.test(snippet)) {
+            hint = ' [doc hints: base=main, mergeTarget=test]'
           }
-          lines.push(`  - sub-repo: ${subPath}${hint}`)
         }
-      } catch {
-        // Ignore unreadable repos directory.
+        lines.push(`  - sub-repo: ${subPath}${hint}`)
       }
     }
     return lines.length === 1 ? [] : lines
