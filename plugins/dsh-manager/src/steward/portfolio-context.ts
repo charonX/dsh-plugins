@@ -1,14 +1,9 @@
-/**
- * Pure portfolio summary helpers for Steward Eval (dedup / subsumption) and
- * Route (cross-ticket conflict / sequencing via `dependsOn`).
- */
 import type { TicketRecord, TicketState } from '../board-domain.ts'
 
 const DEFAULT_RECENT_ENDED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 const DEFAULT_MAX_ACTIVE = 25
 const DEFAULT_MAX_ENDED = 15
 
-/** Compact summary of an in-flight or recently ended ticket visible to Steward. */
 export interface PortfolioTicketEntry {
   readonly id: string
   readonly title: string
@@ -22,7 +17,6 @@ export interface PortfolioTicketEntry {
   readonly updatedAt: number
 }
 
-/** Partitioned view of active vs. recently ended tickets relevant to a project. */
 export interface PortfolioSnapshot {
   readonly projectId?: string
   readonly active: readonly PortfolioTicketEntry[]
@@ -112,7 +106,6 @@ function formatEntryLine(entry: PortfolioTicketEntry): string {
   return `- ${parts.join(' | ')}`
 }
 
-/** Format a `PortfolioSnapshot` into compact Markdown lines for Steward prompts. */
 export function formatPortfolioPromptLines(snapshot: PortfolioSnapshot): string[] {
   const lines: string[] = []
   const headerSuffix = snapshot.projectId === undefined ? 'all projects' : `project ${snapshot.projectId}`

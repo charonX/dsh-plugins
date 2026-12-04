@@ -1,9 +1,3 @@
-/**
- * Composer '/' slash-command source backed by the active third-party agent's
- * probed command catalog. Emits candidates only when the session uses an
- * external agent (`agy`, `claude-code`, `pi`, `codex`, `cursor`) and inserts plain
- * `/<command> ` text so the turn driver forwards it straight to that agent.
- */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
@@ -97,7 +91,6 @@ export function createExternalSlashSource(deps: SlashCommandSourceDeps): InputTr
           catalog = await deps.fetchCatalog()
           agent = catalog.find(item => item.id === agentId)
         } catch {
-          // Return whatever cached descriptor exists on transient RPC failures.
         }
       }
       if (req.signal.aborted) return []
@@ -112,7 +105,6 @@ export function createExternalSlashSource(deps: SlashCommandSourceDeps): InputTr
           try {
             sessionCommands = await deps.fetchSessionCommands(sid, agentId)
           } catch {
-            // Fall back to cached session commands or global catalog commands.
           }
         }
         if (req.signal.aborted) return []

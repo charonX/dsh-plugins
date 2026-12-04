@@ -1,9 +1,3 @@
-/**
- * Adaptive landing rule discovery: inspects target repository instructions
- * (`AGENTS.md`, `CLAUDE.md`, `docs/verify/README.md`), project-local PR/release
- * skills, and live git remotes/branches — requiring zero static `projects:`
- * configuration while defaulting safely when rules are absent or ambiguous.
- */
 import { existsSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -17,7 +11,6 @@ const DEFAULT_BASE_BRANCH_CANDIDATES = ['main', 'master', 'test', 'develop'] as 
 const PR_SKILL_PATTERN = /\b(pr|mr|pull|merge|ship|land|release|gitflow)\b/i
 const DOC_LANDING_HINT_PATTERN = /\b(pr|mr|pull\s+request|merge\s+request|gitflow|merge\s+to\s+main|glab|gh\s+pr|ship-pr|cherry-pick)\b/i
 
-/** One documentation file discovered in the repo or enclosing workspace root. */
 export interface DiscoveredDoc {
   readonly path: string
   readonly scope: 'repo' | 'ancestor'
@@ -25,13 +18,10 @@ export interface DiscoveredDoc {
   readonly mentionsLandingWorkflow: boolean
 }
 
-/** Git forge / remote classification inferred from `origin`. */
 export type RemoteForgeKind = 'github' | 'gitlab' | 'unknown' | 'none'
 
-/** Default fallback action when repo rules do not unambiguously pick automation. */
 export type LandingFallbackMode = 'manual' | 'local-merge' | 'remote-pr' | 'remote-mr'
 
-/** Complete project landing facts discovered dynamically for a dispatch repo. */
 export interface ProjectLandingFacts {
   readonly repoRoot: string
   readonly currentBranch?: string
@@ -66,7 +56,6 @@ function ancestorDirs(startDir: string, maxDepth = 4): string[] {
   return dirs
 }
 
-/** Identity of a doc path after symlink resolution, so `CLAUDE.md -> AGENTS.md` is read once. */
 function realpathOrSelf(filePath: string): string {
   try {
     return realpathSync(filePath)
@@ -83,7 +72,6 @@ async function readDocExcerpts(repoRoot: string): Promise<DiscoveredDoc[]> {
   for (let idx = 0; idx < dirs.length; idx++) {
     const dir = dirs[idx]!
     const scope: 'repo' | 'ancestor' = idx === 0 ? 'repo' : 'ancestor'
-    // Only descend past repoRoot when an ancestor directory explicitly holds AGENTS.md (e.g. home-repos).
     if (scope === 'ancestor' && !existsSync(join(dir, 'AGENTS.md')) && !existsSync(join(dir, 'CLAUDE.md'))) {
       continue
     }
@@ -127,10 +115,6 @@ function chooseDefaultBaseBranch(
   return existingBranches[0]
 }
 
-/**
- * Dynamically probe repository docs, skills, branches, and remote metadata
- * to give Delivery / PR stages grounded landing facts without a static config.
- */
 export async function discoverProjectLandingFacts(
   subprocess: SubprocessRuntime,
   cwd: string,

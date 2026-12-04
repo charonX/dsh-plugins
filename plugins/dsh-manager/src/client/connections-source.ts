@@ -1,22 +1,16 @@
-/** Connections config-page state: the list source, form actions, and test results. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionAddInput, ConnectionUpdateInput, ConnectionView } from '../connections/wire-types.ts'
 import type { ConnectivityResult } from '../connections/wire-types.ts'
 
-/** Whole-page snapshot the connections source publishes. */export interface ConnectionsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   /** Present once a list read has succeeded; a failed read keeps the last one. */
   readonly connections?: readonly ConnectionView[]
-  /** The most recent connectivity test, keyed by connection id. */
   readonly lastTest?: { readonly id: string; readonly result: ConnectivityResult }
   /** The host's own failure message from the last rejected form action; absent after a success. */
   readonly actionError?: string | undefined
-  /** Set while a form action (add/remove/test) is in flight. */
   readonly busy?: boolean
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface ConnectionsRemote {
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
   connectionAdd: (input: ConnectionAddInput) => Promise<{ ok: boolean; value?: ConnectionView; error?: unknown }>
@@ -26,24 +20,18 @@ export interface ConnectionsRemote {
   connectionDeleteInfo: (id: string) => Promise<{ ok: boolean; value?: { sources: number; mappings: number }; error?: unknown }>
 }
 
-/** Props injected through the connections slots. */
 export interface ConnectionsInjected {
   readonly hooks: { readonly connections: HostObservable<ConnectionsSnapshot> }
   /** Add one connection; resolves to the created view or `undefined` on failure. */
   readonly onAdd: (input: ConnectionAddInput) => Promise<ConnectionView | undefined>
-  /** Edit one connection's facts, credential, or enabled flag. */
   readonly onUpdate: (input: ConnectionUpdateInput) => Promise<ConnectionView | undefined>
   /** Run a connectivity test; the result lands in the snapshot's lastTest. */
   readonly onTest: (id: string) => Promise<ConnectivityResult | undefined>
-  /** How many Source instances and mappings a removal would affect. */
   readonly onDeleteInfo: (id: string) => Promise<{ sources: number; mappings: number }>
-  /** Remove one connection. */
   readonly onConnectionRemove: (id: string) => Promise<void>
-  /** Re-read the list after a failure. */
   readonly onConnectionsRetry: () => void
 }
 
-/** Extract the host's failure message for rendering; transport errors fall back to their string form. */
 function errorText(error: unknown): string {
   if (error !== null && typeof error === 'object') {
     const record = error as { code?: unknown; message?: unknown }
@@ -53,12 +41,6 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
-/**
- * Create the connections source: the list follows subscribers, actions fold
- * their outcomes into the snapshot, and connection resets re-read.
- * @param deps - remote reads and the reset event subscription.
- * @returns the injected connections face.
- */
 export function createConnectionsSource(deps: {
   list: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
   add: ConnectionsRemote['connectionAdd']
@@ -175,7 +157,6 @@ export function createConnectionsSource(deps: {
         await deps.remove(id)
         await refresh()
       } catch {
-        // The card stays; the failure shows through a re-read error state.
       } finally {
         publish({ ...snapshot, busy: false })
       }

@@ -22,7 +22,6 @@ export type TicketRevisionResult =
   | { readonly ok: true; readonly record: TicketRecord; readonly changed: readonly string[] }
   | { readonly ok: false; readonly reason: string }
 
-/** Revision is only safe before the executor has picked the ticket up. */
 const REVISABLE_STATES: ReadonlySet<string> = new Set(['todo'])
 
 function mergeWorktreePlan(

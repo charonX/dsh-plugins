@@ -1,12 +1,7 @@
-/**
- * The storage-domain adapter for the trigger core: a TriggerStorePort plus
- * the list reads the browse page needs, all backed by the triggers domain.
- */
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { triggersDomain, ThreadRecord, TriggerRecord } from './triggers-domain.ts'
 import type { TriggerStorePort } from './trigger-core.ts'
 
-/** The trigger store over one open triggers domain. */
 export interface DomainTriggerStore extends TriggerStorePort {
   /** Every trigger, newest collection first. */
   listTriggers(): readonly TriggerRecord[]
@@ -16,7 +11,6 @@ export interface DomainTriggerStore extends TriggerStorePort {
   listThreads(): readonly ThreadRecord[]
 }
 
-/** Build the store over one open domain. */
 export function createDomainTriggerStore(domain: Domain<typeof triggersDomain>): DomainTriggerStore {
   const triggers = domain.table('triggers')
   const threads = domain.table('threads')

@@ -1,9 +1,3 @@
-/**
- * The ticket workbench timeline: one chronological log per ticket, grouped by
- * dispatch turn. Rows come from the plugin's own ledger (`ticketDetail.events`),
- * so history survives session loss; attentions render inline in the turn that
- * raised them.
- */
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { MarkdownText, Tag, type MarkdownLabels, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AttentionView } from '../attention/wire-types.ts'
@@ -25,7 +19,6 @@ const REPORT_TONE: Record<NonNullable<TimelineEvent['activity']>['category'], Ta
   file: 'info',
   error: 'warning',
 }
-
 
 /** Report → event mapping shared with the host's ledger writer. */
 function reportEvent(dispatchId: string, seq: number, report: DispatchView['reports'][number]): TimelineEvent {
@@ -59,8 +52,6 @@ export function timelineOf(detail: TicketDetailView, attentions?: readonly Atten
       id: `dispatch:${dispatch.id}:started`, seq: seq++, kind: 'system', author: 'system',
       at: dispatch.createdAt, turnId: dispatch.id, code: 'turn-started', body: '',
     })
-    // Builtin sessions expose their readable log as `messages`; older hosts have
-    // no ledger, so those rows are the only record of what the executor said.
     const spoken: TimelineEvent[] = (dispatch.messages ?? []).map((message): TimelineEvent => ({
       id: `message:${dispatch.id}:${message.id}`,
       seq: 0,
@@ -99,28 +90,17 @@ export function timelineOf(detail: TicketDetailView, attentions?: readonly Atten
   return events.sort((left, right) => left.at - right.at || left.seq - right.seq)
 }
 
-/**
- * Rows that only restate the turn header. `turn-started`/`turn-ended` exist so
- * the ledger knows when a turn began and ended, but the section header already
- * shows the state and the range, so printing the raw code reads as debug noise.
- */
 function isNoise(event: TimelineEvent): boolean {
   if (event.kind !== 'system') return false
   if (event.code === 'turn-started' || event.code === 'artifacts-scanned') return true
   return (event.code ?? '').startsWith('turn-ended')
 }
 
-/**
- * Drop a row whose sentence the previous kept row already said. A retried or
- * re-emitted assistant message and its report copy land as two events; keeping
- * both reads as if the executor repeated itself.
- */
 function collapseRepeats(events: readonly TimelineEvent[]): readonly TimelineEvent[] {
   const kept: TimelineEvent[] = []
   for (const event of events) {
     if (isNoise(event)) continue
     const previous = kept.at(-1)
-    // An assistant message and its `message` report carry the same sentence.
     const speech = (kind: string): boolean => kind === 'assistant' || kind === 'report'
     const repeated = previous !== undefined
       && previous.turnId === event.turnId
@@ -131,7 +111,6 @@ function collapseRepeats(events: readonly TimelineEvent[]): readonly TimelineEve
   return kept
 }
 
-/** One turn group or one standalone system row. */
 export interface TimelineGroup {
   readonly turnId?: string
   readonly events: readonly TimelineEvent[]
@@ -152,7 +131,6 @@ export function groupTimeline(events: readonly TimelineEvent[]): readonly Timeli
   return groups
 }
 
-/** One compact line describing a tool event: its name and target. */
 function toolLabel(event: TimelineEvent): string {
   const name = event.activity?.toolName ?? event.code?.replace(/^tool-/, '') ?? event.code ?? ''
   const target = event.activity?.target

@@ -1,5 +1,3 @@
-/** The sources-and-triggers browse section: the Source rows, the trigger
-    threads, and the add-source modal. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -12,14 +10,10 @@ import { DshSelect } from './DshSelect.tsx'
 import { hasExternalUrl } from './url.ts'
 import css from './TriggersPage.module.css'
 
-
-/** Triggers page props derived from the framework and the injected source. */
 export type TriggersPageProps = PropsRuntime<'main'> & InjectFace<TriggersInjected> & PropsLocale<'dshManager'> & {
-  /** `embedded` drops the page padding so the settings page can stack sections. */
   readonly variant?: 'page' | 'embedded'
 }
 
-/** Render the Source instances; adding runs in a modal, then the grouped trigger browse. */
 export function TriggersPage(props: TriggersPageProps) {
   const { useTriggers, onAddSource, onUpdateSource, onPoll, onRemoveSource, onExpand, onCollapse, onTriggersRetry, t, variant = 'page' } = props
   const snapshot = useTriggers(snapshot => snapshot)
@@ -170,7 +164,6 @@ export function TriggersPage(props: TriggersPageProps) {
   )
 }
 
-/** One Source instance row with its affordances. */
 function SourceRow({ source, snapshot, connectionName, t, onPoll, onUpdate, onRemove }: {
   source: SourceView
   snapshot: { readonly busy?: boolean; readonly lastPoll?: { readonly sourceId: string; readonly added: number; readonly duplicates: number; readonly error?: string } }
@@ -209,7 +202,6 @@ function SourceRow({ source, snapshot, connectionName, t, onPoll, onUpdate, onRe
   )
 }
 
-/** One thread with its expandable trigger list. */
 function ThreadRow({ thread, snapshot, t, onExpand, onCollapse }: {
   thread: ThreadView
   snapshot: { readonly expanded?: { readonly threadId: string; readonly triggers: readonly { id: string; url: string; occurredAt?: number; collectedAt: number }[] } }
@@ -250,7 +242,6 @@ function ThreadRow({ thread, snapshot, t, onExpand, onCollapse }: {
   )
 }
 
-/** Epoch millis as a locale time; a missing clock renders as the bare tick. */
 function formatTime(millis: number): string {
   return new Date(millis).toISOString()
 }

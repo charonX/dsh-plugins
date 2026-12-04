@@ -1,7 +1,3 @@
-/**
- * Claude Code CLI (`claude -p --output-format stream-json --input-format stream-json`)
- * bidirectional adapter hardened against Multica-documented failure modes.
- */
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -71,7 +67,6 @@ export interface ClaudeModelUsageEntry {
 }
 
 export interface ClaudeCodeAdapterOptions {
-  /** How long to wait after an error `result` before terminating a lingering process (e.g. background tasks). */
   readonly errorResultGraceMs?: number
 }
 
@@ -285,7 +280,6 @@ export function captureClaudeUsageBaseline(
           if (map !== undefined) return map
         }
       } catch {
-        // Ignore partial first chunk line or malformed entry.
       }
     }
   } catch {
@@ -342,7 +336,6 @@ export function buildClaudeControlResponse(
   })
 }
 
-/** Parse one Claude Code `--output-format stream-json` record. */
 export function parseClaudeLine(rawLine: string, state: ClaudeParseState): readonly ExternalTurnEvent[] {
   let parsed: unknown
   try {
@@ -605,7 +598,6 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
   return events
 }
 
-/** Parse Claude Code `control_response` (`subtype: "initialize"`) into commands + live models. */
 export function parseClaudeInitResponse(payload: unknown): {
   readonly commands: readonly AgentCommandOption[]
   readonly models: readonly AgentModelOption[]
@@ -657,7 +649,6 @@ export function parseClaudeInitResponse(payload: unknown): {
   }
 }
 
-/** Build one NDJSON `user` message carrying text + base64 image blocks for `--input-format stream-json`. */
 export function buildClaudeStreamUserMessage(prompt: string, images: readonly ExternalImageInput[]): string {
   const content: Array<Record<string, unknown>> = []
   if (prompt.trim() !== '') {
@@ -690,7 +681,6 @@ const CLAUDE_READONLY_BRIDGED_TOOLS = [
   'schedule_view',
 ] as const
 
-/** Compute `--allowedTools` entries for bridged DSH MCP servers under the active permission mode. */
 export function resolveClaudeAllowedMcpTools(
   permissionMode: string,
   permissionPolicy: ExternalTurnRequest['permissionPolicy'],
@@ -705,7 +695,6 @@ export function resolveClaudeAllowedMcpTools(
   )
 }
 
-/** Build the `claude -p` argv for one turn using bidirectional `stream-json` I/O. */
 export function buildClaudeRunArgs(
   request: Pick<ExternalTurnRequest, 'model' | 'reasoningEffort' | 'externalSessionId'>,
   permissionMode: string,

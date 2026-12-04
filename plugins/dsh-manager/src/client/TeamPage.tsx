@@ -1,4 +1,3 @@
-/** The simplified Team & Flows page: overview strip, YAML hot-reload banner, Flow IR workbench, and Skill catalog. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -14,7 +13,6 @@ export type TeamPageProps = PropsRuntime<'main'>
   & InjectFace<FlowInjected & TeamConfigInjected>
   & PropsLocale<'dshManager'>
 
-/** Render the Flow IR overview strip, YAML hot-reload banner, and Flows / Skills sub-views. */
 export function TeamPage(props: TeamPageProps) {
   const { useFlows, onSkillCatalogRefresh, onFlowImportPlaybook, t } = props
   const [subView, setSubView] = useState<TeamSubView>('flows')

@@ -1,7 +1,3 @@
-/**
- * Pure ticket-dependency domain logic: validates acyclic `dependsOn` links
- * and resolves which prerequisite tickets still block dispatch.
- */
 import type { TicketRecord } from '../board-domain.ts'
 import { flowChain } from '../flow/flow-core.ts'
 
@@ -36,7 +32,6 @@ export function validateDependencies(
     normalized.push(depId)
   }
 
-  // Detect cycles: `ticketId` must not be reachable from any dependency in `normalized`.
   const visiting = new Set<string>()
   const stack = [...normalized]
   while (stack.length > 0) {

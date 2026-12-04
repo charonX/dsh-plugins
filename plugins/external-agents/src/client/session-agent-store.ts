@@ -1,8 +1,3 @@
-/**
- * Shared client-side reactive registry for per-session agent state and catalog
- * snapshots so AgentSwitcher, ModelGate, PermissionGate, and slash commands
- * stay synchronized without patching host ModelDirectory stores.
- */
 import type {
   AgentDescriptor,
   ExternalAgentId,
@@ -47,7 +42,6 @@ export class ClientSessionAgentStore {
       try {
         listener()
       } catch {
-        // Ignore subscriber errors.
       }
     }
   }
@@ -79,7 +73,6 @@ export class ClientSessionAgentStore {
       try {
         listener()
       } catch {
-        // Ignore subscriber errors.
       }
     }
   }

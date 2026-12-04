@@ -1,14 +1,3 @@
-/**
- * Session trace and payload archive for every batch.
- *
- * The Session log receives one lightweight pointer per batch: language, route,
- * recipe, content key, and item count. The exact source and result text live in
- * the plugin's own archive, keyed by the same content hash, so the request stays
- * reconstructable without inflating the Session log.
- *
- * @module dsh-immersive-translate/records
- */
-
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -20,7 +9,6 @@ import { isValidTranslation } from './resultValidation.js'
 export { isValidTranslation } from './resultValidation.js'
 export type { CachedItemEntry } from './shared/api.js'
 
-/** One durable pointer written into the Session log for a translated batch. */
 export interface TranslateBatchRecord {
   /** Destination language tag. */
   readonly targetLanguage: string
@@ -46,12 +34,10 @@ export interface TranslateBatchRecord {
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
-    /** One translated batch: route, recipe, and where its exact payload is archived. */
     'plugin:immersive-translate/batch': TranslateBatchRecord
   }
 }
 
-/** Exact source and result of one batch, archived on disk. */
 export interface BatchPayload {
   readonly targetLanguage: string
   readonly provider: string
@@ -111,18 +97,8 @@ export function batchKey(identity: BatchIdentity): string {
 
 /** Content-addressed archive of batch payloads. */
 export class BatchArchive {
-  /**
-   * @param dir - archive root; created on first write.
-   * @param logger - warning sink for archive failures.
-   */
   constructor(private readonly dir: string, private readonly logger: Logger) {}
 
-  /**
-   * Store one payload under its content key.
-   * @param key - key returned by {@link batchKey}.
-   * @param payload - exact source and result.
-   * @returns whether the payload reached the disk.
-   */
   write(key: string, payload: BatchPayload): boolean {
     try {
       mkdirSync(this.dir, { recursive: true })
@@ -137,11 +113,6 @@ export class BatchArchive {
     }
   }
 
-  /**
-   * Read one archived payload back.
-   * @param key - content key.
-   * @returns the payload, or undefined when it is absent or unreadable.
-   */
   read(key: string): BatchPayload | undefined {
     try {
       return JSON.parse(readFileSync(join(this.dir, `${key}.json`), 'utf8')) as BatchPayload
@@ -333,11 +304,6 @@ export class ItemArchive {
     return this.memory.size
   }
 
-  /**
-   * Seed item cache from existing batch archive files if cache is empty.
-   * @param batchDir - directory containing archived batch json files.
-   * @returns number of seeded items.
-   */
   seedFromBatches(batchDir: string): number {
     try {
       if (!existsSync(batchDir)) return 0
@@ -377,7 +343,6 @@ export class ItemArchive {
             }
           }
         } catch {
-          // ignore corrupted batch file
         }
       }
       if (count > 0) {
@@ -420,7 +385,6 @@ export async function appendBatchPointer(
   }
 }
 
-/** Minimal structural view of the Host Session store this module uses. */
 interface SessionStoreLike {
   get: (id: ReturnType<typeof SessionId>) => Session | undefined
   flush: (session: Session) => Promise<boolean>

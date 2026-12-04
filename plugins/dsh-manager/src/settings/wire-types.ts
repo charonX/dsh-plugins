@@ -1,22 +1,14 @@
-/**
- * Wire-level types and input schemas of the UI-settings API — shared by the
- * host service and the client contribution.
- */
 import { z as zod } from 'zod'
 
-/** The session-governor settings the page renders. */
 export interface SessionGuardView {
   /** Failed or inconclusive turns allowed per (kind, entity) before refusing. */
   readonly maxAttempts: number
-  /** Session starts allowed per hour for one turn kind. */
   readonly perKindPerHour: number
-  /** Session starts allowed per hour across every kind. */
   readonly globalPerHour: number
   /** What a rate breach does: `pause` stops the steward, `refuse` only refuses the turn. */
   readonly onRateBreach: 'pause' | 'refuse'
 }
 
-/** The UI settings the page renders. */
 export interface UiSettingsView {
   /** The custom panel display name; absent means the localized default. */
   readonly title?: string

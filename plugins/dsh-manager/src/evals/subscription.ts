@@ -1,12 +1,5 @@
-/**
- * The subscription core: a ticket subscribes to the Thread it originated
- * from. New triggers on that Thread fan out to the subscribed ticket as
- * context — they never run through an Eval, and the fan-in is derived at
- * read time from the durable trigger records, so delivery is idempotent.
- */
 import type { TicketRecord } from '../board-domain.ts'
 
-/** One fanned-in trigger, as a ticket card sees it. */
 export interface FanItem {
   readonly id: string
   readonly externalKey: string
@@ -15,7 +8,6 @@ export interface FanItem {
   readonly collectedAt: number
 }
 
-/** The minimal trigger fact the fan-in derivation needs. */
 export interface FanTrigger {
   readonly id: string
   readonly externalKey: string

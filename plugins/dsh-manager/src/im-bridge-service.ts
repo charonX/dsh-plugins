@@ -1,10 +1,3 @@
-/**
- * The IM companion bridge: dynamically discovers `@xmanrui/dsh-im` (`ctx.dshIm`)
- * when installed, pushes configured notifications (`attention` by default, plus
- * optional `progress`) to the user's bound IM target, and
- * registers global DSH tools so ordinary chat sessions (WeChat / Web) can
- * query the board, answer/approve attentions, and create manual tickets.
- */
 import { extractSourceTurns, renderSourceContext, writeSourceContext } from './dispatch/source-context.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -42,19 +35,16 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** External IM companion service provided by `@xmanrui/dsh-im` when installed. */
     dshIm: DshImCompanionService
-    /** Dsh Manager's optional IM integration & companion-tool service. */
     dshManagerIm: DshManagerIm
   }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
-    /** The requested `dshIm` operation failed because `dsh-im` or the target is unavailable. */
     'dshManager/im-unavailable': { readonly reason: string }
   }
 }
 
-/** IM bridge facet configuration. */
 export interface ImBridgeConfig {}
 
 export const ImBridgeConfig: z<ImBridgeConfig> = z.object({})
@@ -62,7 +52,6 @@ export const ImBridgeConfig: z<ImBridgeConfig> = z.object({})
 const IM_RECORD_ID = 'im' as ImConfigId
 
 export class DshManagerIm extends TypertRemoteService {
-  /** Only depend on local bundle/core services; `dshIm` and `tools` are discovered lazily. */
   static inject = ['storageDomain', 'dshManagerNotifications', 'dshManagerBoard']
 
   static Config: z<ImBridgeConfig> = ImBridgeConfig
@@ -84,7 +73,6 @@ export class DshManagerIm extends TypertRemoteService {
     }
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close im domain')
 
-    // Optional reactive binding to `@xmanrui/dsh-im`.
     this.ctx.inject(['dshIm'], (imCtx) => {
       this.dshIm = imCtx.dshIm
       this.lastDeliveryError = undefined
@@ -93,7 +81,6 @@ export class DshManagerIm extends TypertRemoteService {
       }, 'dsh-manager: detach dshIm')
     })
 
-    // Register the IM notification outlet onto the shared notification hub.
     const disposeOutlet = this.ctx.dshManagerNotifications.registerOutlet({
       id: 'dsh-im',
       notify: async (notification) => {
@@ -102,7 +89,6 @@ export class DshManagerIm extends TypertRemoteService {
     })
     this.ctx.effect(() => disposeOutlet, 'dsh-manager: unregister dsh-im outlet')
 
-    // Expose lightweight companion tools globally so ordinary IM/Web sessions can interact with Dsh Manager.
     this.ctx.inject(['tools'], (toolsCtx) => {
       toolsCtx.effect(() => toolsCtx.tools.register(this.boardSummaryTool()), 'dsh-manager: register board summary tool')
       toolsCtx.effect(() => toolsCtx.tools.register(this.answerAttentionTool()), 'dsh-manager: register answer attention tool')
@@ -111,7 +97,6 @@ export class DshManagerIm extends TypertRemoteService {
     })
   }
 
-  /** Read the current IM settings, availability, discovered bots, and targets. */
   @Remote
   async imSettings(): Promise<ImSettingsSnapshotView> {
     const record = this.currentRecord()
@@ -124,7 +109,6 @@ export class DshManagerIm extends TypertRemoteService {
     }
   }
 
-  /** Update durable IM notification preferences and return the fresh snapshot. */
   @Remote
   async imSettingsUpdate(rawInput: ImSettingsUpdateInput): Promise<ImSettingsSnapshotView> {
     const input = imSettingsUpdateInputSchema.parse(rawInput ?? {})
@@ -147,7 +131,6 @@ export class DshManagerIm extends TypertRemoteService {
     return await this.imSettings()
   }
 
-  /** Send one immediate verification message through `ctx.dshIm.send`. */
   @Remote
   async imTestSend(rawInput?: ImTestSendInput): Promise<{ readonly sent: boolean; readonly error?: string }> {
     const input = imTestSendInputSchema.parse(rawInput ?? {})
@@ -180,7 +163,6 @@ export class DshManagerIm extends TypertRemoteService {
     }
   }
 
-  /** Deliver one notification to its origin IM topic/session (when IM-originated) and/or global IM target. */
   private async deliverNotification(notification: Parameters<Parameters<typeof this.ctx.dshManagerNotifications.registerOutlet>[0]['notify']>[0]): Promise<void> {
     if (this.dshIm === undefined || notification.origin === 'im-tool') return
     const current = this.currentRecord()
@@ -602,8 +584,6 @@ export class DshManagerIm extends TypertRemoteService {
           ...(args.closePolicy === 'auto' ? { closePolicy: 'auto' as const } : {}),
         }, Date.now())
 
-        // T2: persist the source-session snapshot next to the ticket scratch dir.
-        // Failure is non-fatal: the ticket still mints and routes.
         if (handoffSessionId !== undefined && resolvedScratchDir !== undefined) {
           try {
             const execSession = (exec as { agent?: { session?: Parameters<typeof extractSourceTurns>[0] } } | undefined)?.agent?.session

@@ -1,10 +1,8 @@
-/** Shared attention (question / approval / review / suggest-end) answer form used in compact mode on cards and full mode in the detail workbench. */
 import { useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AttentionView } from '../attention/wire-types.ts'
 import css from './BoardPage.module.css'
 
-/** One pending attention: compact preview + quick actions on a board card, or full context + action form in the detail workbench. */
 export function AttentionAnswerForm({ attention, t, onAnswerAttention, compact = false }: {
   attention: AttentionView
   t: TranslateNS<'dshManager'>

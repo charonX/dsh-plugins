@@ -1,10 +1,3 @@
-/**
- * The Steward: coordinates batched Thread Evals, pipeline routing, skip
- * decisions, Dispatch Reviews, and end suggestions through
- * short-lived isolated DSH Sessions (without `meta.cwd` so background turns do
- * not clutter the Web workspace session tree). Every decision is recorded
- * durably in storage-domain.
- */
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
@@ -50,16 +43,13 @@ import { buildPortfolioSnapshot, formatPortfolioPromptLines } from './steward/po
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** The Steward's main Session API served to the Dsh Manager client. */
     dshManagerSteward: DshManagerSteward
   }
 }
 
 /** Steward facet configuration. */
 export interface StewardConfig {
-  /** The LLM provider route the main Session uses. */
   provider?: string
-  /** The model the main Session uses. */
   model?: string
   /** The operating mode: `auto` accepts explicit evidence, `confirm` asks. */
   mode?: 'auto' | 'confirm'
@@ -103,19 +93,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Default maximum backlog threads evaluated+routed together in one Steward turn. */
 export const DEFAULT_EVAL_BATCH_SIZE = 10
 
-/** Minimum/maximum clamped batch triage size. */
 const MAX_EVAL_BATCH_SIZE = 50
 
-/** The scheduler tick while idle. */
 const DEFAULT_TICK_MS = 5_000
 
-/** The effect kind an answered skip decision (or an accepted stage) enqueues to walk the pipeline. */
 const FLOW_ADVANCE_EFFECT_KIND = 'flow-advance'
 
-/** The eval turn budget. */
 const DEFAULT_EVAL_TIMEOUT_MS = 120_000
 
 interface PlannedNodeInput {
@@ -241,11 +226,6 @@ const WORKTREE_PLAN_PARAM = {
   },
 }
 
-/**
- * One human-readable descriptor of a trigger's payload, so the main Session
- * can weigh the evidence (for example: a pipeline failure on the user's own
- * MR is explicit; a stranger's comment is only a hint).
- */
 function describePayload(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
   const record = payload as Record<string, unknown>
@@ -277,7 +257,6 @@ function describePayload(payload: unknown): string | undefined {
   return undefined
 }
 
-/** Keyword overlap between a playbook's `when` text and the ticket text. */
 /** Split a playbook trigger into ASCII words and CJK bigrams so Chinese phrases still match. */
 function whenTokensOf(when: string): string[] {
   const tokens: string[] = []
@@ -305,7 +284,6 @@ export function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[])
 }
 
 export class DshManagerSteward extends TypertRemoteService {
-  /** Host services the Steward reads; notifications publish attentions, the executor dispatches & handles rework, and Flow IR supplies active workflows. */
   static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerPolicy', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
 
   static Config: z<StewardConfig> = StewardConfig
@@ -317,26 +295,16 @@ export class DshManagerSteward extends TypertRemoteService {
   private disposed = false
   /** End-state triggers already put to a review turn, per ticket — never re-asked this process. */
   private handledEndTriggers = new Set<string>()
-  /** Set when automatic turns must stop until a human resumes (rate breach or quota exhaustion). */
   private paused: { readonly reason: string; readonly at: number } | undefined
-  /** Whether the one-off legacy-ticket-to-job migration already ran. */
   private migrated = false
-  /** Process start; the legacy migration only backfills tickets older than this. */
   private readonly startedAt = Date.now()
   private suggesting = false
-  /** The recent-activity ring the status RPC serves; capped, newest appended. */
   private activity: StewardStatusView['activity'] = []
-  /** Ring buffer of the last 20 rendered Steward turn prompts for MonitorPage inspection. */
   private recentPrompts = new Map<string, StewardPromptView>()
-  /** Consecutive model-turn failures and the cooldown/halt policy over them. */
   private circuit: StewardCircuit
-  /** The single gate every automatic session passes through (attempts, rate, artifact contract). */
   private governor!: SessionGovernor
-  /** Dispatch ids already folded into a job node; report and tick can race. */
   private settledDispatches = new Set<string>()
-  /** Per-ticket FIFO mutex serializing job plan mutations and dispatches across parallel tool calls. */
   private jobLocks = new Map<string, Promise<void>>()
-  /** Per-ticket FIFO mutex serializing Steward advance turns so concurrent events run sequentially. */
   private advanceLocks = new Map<string, Promise<void>>()
 
   private withKeyedLock<T>(locks: Map<string, Promise<void>>, key: string, fn: () => Promise<T>): Promise<T> {
@@ -350,12 +318,10 @@ export class DshManagerSteward extends TypertRemoteService {
     return run
   }
 
-  /** Serialize async job plan mutations per ticket (acquires FIFO slot synchronously before any await). */
   private withJobLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
     return this.withKeyedLock(this.jobLocks, ticketId, fn)
   }
 
-  /** Serialize `driveStewardAdvance` turns per ticket without blocking inner tool-level `withJobLock`. */
   private withAdvanceLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
     return this.withKeyedLock(this.advanceLocks, ticketId, fn)
   }
@@ -376,12 +342,9 @@ export class DshManagerSteward extends TypertRemoteService {
     this.domain = domain
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close decisions domain')
     const store = this.ctx.dshManagerBoard.evalStore()
-    // A crash mid-eval left `running` records behind; this process owns the
-    // eval loop and starts with none, so every leftover re-queues.
     for (const record of store.listEvals()) {
       if (record.status === 'running') await abandonEval(store, record.id, 'failed')
     }
-    // The Steward drives backlog evals, completed dispatch reviews, and end suggestions on each tick.
     const tickMs = this.config.tickMs ?? DEFAULT_TICK_MS
     this.ticker = setInterval(() => {
       void this.runTick().catch(() => {
@@ -400,21 +363,17 @@ export class DshManagerSteward extends TypertRemoteService {
         this.ctx.logger?.warn('dsh-manager: %s', refusal.message)
       },
       onBreach: breach => {
-        // A rate breach and an exhausted provider allowance both mean the next
-        // session only burns the remaining budget; stop until a human resumes.
         this.pause(breach.message)
       },
     })
   }
 
-  /** List the decisions recorded so far, newest first. */
   async listDecisions(): Promise<readonly DecisionRecord[]> {
     return [...this.domain!.table('decisions').entries()]
       .map(([, record]) => record)
       .sort((left, right) => right.decidedAt - left.decidedAt)
   }
 
-  /** Record one activity entry for the status feed; the ring holds the last 50. */
   private note(kind: StewardStatusView['activity'][number]['kind'], text: string, promptId?: string): void {
     this.activity = [
       ...this.activity.slice(-49),
@@ -453,7 +412,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return { text: capped.text, promptId }
   }
 
-  /** Fetch the full rendered prompt for a recent Steward activity entry. */
   @Remote
   async stewardPrompt(rawInput: StewardPromptInput): Promise<{ readonly prompt?: StewardPromptView }> {
     const input = stewardPromptInputSchema.parse(rawInput)
@@ -461,7 +419,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return { ...(prompt === undefined ? {} : { prompt }) }
   }
 
-  /** The steward's live status: what it is doing, what waits, what it just did. */
   @Remote
   async stewardStatus(): Promise<StewardStatusView> {
     const busy = this.ticking || this.suggesting
@@ -488,7 +445,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return await this.stewardStatus()
   }
 
-  /** List the acceptance candidates waiting for a human, newest first. */
   @Remote
   async candidateList(): Promise<{ readonly candidates: readonly CandidateView[] }> {
     const store = this.ctx.dshManagerBoard.evalStore()
@@ -523,15 +479,10 @@ export class DshManagerSteward extends TypertRemoteService {
     return { candidates }
   }
 
-  /**
-   * List every eval joined with its decision, batch, and source, newest
-   * first — the records behind the eval records page.
-   */
   @Remote
   async evalList(rawInput: EvalListInput): Promise<{ readonly evals: readonly EvalRecordView[] }> {
     const input = evalListInputSchema.parse(rawInput ?? {})
     const store = this.ctx.dshManagerBoard.evalStore()
-    // One decision per eval: the latest write wins.
     const decisionsByEval = new Map<string, DecisionRecord>()
     for (const [, record] of this.domain!.table('decisions').entries()) {
       const existing = decisionsByEval.get(record.evalId)
@@ -558,8 +509,6 @@ export class DshManagerSteward extends TypertRemoteService {
         rationale: decisionRecord.rationale,
         decidedAt: decisionRecord.decidedAt,
       }
-      // The flow view lets the run records present a walk's progress: the
-      // stage facts come verbatim off the accepted ticket's annotation.
       const ticketFlow = evalRecord.ticketId === undefined
         ? undefined
         : this.ctx.dshManagerBoard.ticketRecord(evalRecord.ticketId)?.flow
@@ -580,7 +529,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return { evals: views }
   }
 
-  /** Resolve the effective batch size from UI settings, config, or default (10). */
   private resolveEvalBatchSize(): number {
     const raw = this.ctx.get('dshManagerSettings')?.configuredEvalBatchSize()
       ?? this.config.evalBatchSize
@@ -589,7 +537,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return Math.max(1, Math.min(MAX_EVAL_BATCH_SIZE, Math.floor(raw)))
   }
 
-  /** Scheduled tick: evaluate trigger backlogs, review completed dispatches, and check end suggestions. */
   async runTick(): Promise<void> {
     if (this.disposed || this.paused !== undefined) return
     if (this.disposed || this.paused !== undefined) return
@@ -598,25 +545,18 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.runEndSuggestions()
   }
 
-  /** Stop every automatic turn until a human resumes (rate breach or quota exhaustion). */
   pause(reason: string): void {
     if (this.paused !== undefined) return
     this.paused = { reason, at: Date.now() }
     this.note('circuit', `paused: ${reason}`)
   }
 
-  /** Clear the pause, so the next tick may run again. */
   resume(reason: string): void {
     if (this.paused === undefined) return
     this.paused = undefined
     this.note('circuit', `resumed: ${reason}`)
   }
 
-  /**
-   * Evaluate every thread backlog pending at the start of the pass in
-   * configurable batches (default 10), combining Eval + Route into one short
-   * Steward turn whenever multiple threads await triage.
-   */
   async runPending(): Promise<void> {
     if (this.ticking || !this.circuit.canRun(Date.now())) return
     this.ticking = true
@@ -633,8 +573,6 @@ export class DshManagerSteward extends TypertRemoteService {
             await this.evaluateBatch(chunk)
           }
         } catch (error) {
-          // A failed eval (model unavailable, crashed turn) stays on the
-          // backlog; the next boot's sweep re-queues it.
           this.ctx.logger?.error(error)
           this.note('eval-failed', String(error).slice(0, 160))
           break
@@ -645,7 +583,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** The threads whose triggers no eval has covered and no live ticket subscribes, with their accept modes. */
   private currentBacklog(): readonly { threadId: string; triggerIds: readonly string[]; acceptMode: AcceptMode }[] {
     const store = this.ctx.dshManagerBoard.evalStore()
     const facts = this.ctx.dshManagerSources.listTriggerFacts()
@@ -654,12 +591,10 @@ export class DshManagerSteward extends TypertRemoteService {
     return pendingBacklog(facts, evals, tickets).map(entry => ({
       threadId: entry.threadId,
       triggerIds: entry.triggerIds,
-      // The mode rides the thread's first trigger's Source instance.
       acceptMode: facts.find(fact => fact.threadId === entry.threadId)?.acceptMode as AcceptMode ?? this.config.mode ?? 'auto',
     }))
   }
 
-  /** Abandon an inconclusive eval or retire it after repeated failures. */
   private async abandonInconclusive(threadId: string, evalId: string): Promise<void> {
     const store = this.ctx.dshManagerBoard.evalStore()
     const previousFailures = store.listThreadEvals(threadId)
@@ -674,7 +609,6 @@ export class DshManagerSteward extends TypertRemoteService {
     this.note('eval-failed', threadId)
   }
 
-  /** Persist decision audit row, finalize the eval, and route/dispatch any accepted ticket. */
   private async settleEvalOutcome(
     threadId: string,
     evalId: string,
@@ -710,7 +644,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.routeAndDispatch(outcomeTicket)
   }
 
-  /** Drive one eval turn for an already-started eval record and settle or abandon it. */
   private async runSingleEval(
     evalId: string,
     threadId: string,
@@ -734,7 +667,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.settleEvalOutcome(threadId, evalId, triggers, acceptMode, evalOutcome.decision, flows, undefined, evalOutcome.promptId)
   }
 
-  /** Drive one eval turn for one thread's triggers in an isolated short Session. */
   private async evaluateThread(threadId: string, triggerIds: readonly string[], acceptMode: AcceptMode): Promise<void> {
     const store = this.ctx.dshManagerBoard.evalStore()
     const evalId = `eval-${crypto.randomUUID()}`
@@ -744,7 +676,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.runSingleEval(evalId, threadId, triggers, acceptMode)
   }
 
-  /** Drive one combined Eval + Route triage turn over a batch of pending threads. */
   private async evaluateBatch(
     chunk: readonly { readonly threadId: string; readonly triggerIds: readonly string[]; readonly acceptMode: AcceptMode }[],
   ): Promise<void> {
@@ -860,7 +791,6 @@ export class DshManagerSteward extends TypertRemoteService {
     if (evalRecord.status !== 'candidate') {
       throw new RemoteError('dshManager/eval-not-candidate', `eval ${input.evalId} is not a candidate (status ${evalRecord.status})`, { id: input.evalId })
     }
-    // One decision per eval: the latest write wins.
     const decisions = [...this.domain!.table('decisions').entries()]
       .map(([, record]) => record)
       .filter(record => record.evalId === input.evalId)
@@ -869,7 +799,6 @@ export class DshManagerSteward extends TypertRemoteService {
     if (decision === undefined || decision.action !== 'accept') {
       throw new RemoteError('dshManager/eval-not-candidate', `eval ${input.evalId} has no recorded acceptance to confirm`, { id: input.evalId })
     }
-    // The user's confirmation upgrades the evidence to explicit and mints.
     const confirmed: EvalDecision = {
       action: 'accept',
       strength: 'explicit',
@@ -904,7 +833,6 @@ export class DshManagerSteward extends TypertRemoteService {
     if (confirmedTicket !== undefined) await this.routeAndDispatch(confirmedTicket)
   }
 
-  /** Resolve the ticket's scratch directory (if configured or derivable). */
   private scratchDirOf(ticket: TicketRecord): string | undefined {
     const basePath = this.fallbackJobRootOf(ticket)
     const hasHint = (ticket.scratchDir !== undefined && ticket.scratchDir.trim() !== '')
@@ -933,7 +861,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return this.ctx.dshManagerBoard.flowsRoot()
   }
 
-  /** Build prompt hint lines describing the ticket's scratch directory & existing files. */
   private scratchContextLines(ticket: TicketRecord): { readonly scratchDir?: string; readonly lines: readonly string[] } {
     const scratchDir = this.scratchDirOf(ticket)
     if (scratchDir === undefined) return { lines: [] }
@@ -955,7 +882,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** Route and dispatch a directly handed-off ticket, returning whether a flow or job plan was attached. */
   async routeDirectTicket(ticketId: string): Promise<boolean> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return false
@@ -965,10 +891,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return this.ctx.dshManagerBoard.ticketRecord(ticketId)?.flow !== undefined
   }
 
-  /**
-   * Route one accepted ticket onto a playbook and start its owner session.
-   * Dependencies are still checked here; the executor is no longer consulted.
-   */
   private async routeAndDispatch(ticketId: string): Promise<void> {
     const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
     if (ticket === undefined) return
@@ -983,14 +905,11 @@ export class DshManagerSteward extends TypertRemoteService {
       return
     }
     this.note('eval-decision', `owner start · ${chosen?.id ?? 'none'} · ${ticketId}`)
-    // Kick the owner in the background: minting must return before the first
-    // turn finishes so board reads see the durable ticket immediately.
     void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
       this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${String(error)}`)
     })
   }
 
-  /** Apply a routing decision (inline from batch triage or dedicated route turn). */
   private async applyRoutePick(
     ticketId: string,
     flows: readonly FlowDef[],
@@ -1062,8 +981,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.routeAndDispatch(ticketId)
   }
 
-
-  /** Build compact same-project portfolio lines for Steward Eval / Route prompts. */
   private portfolioLinesFor(projectId?: string, excludeTicketIds?: readonly string[]): string[] {
     const snapshot = buildPortfolioSnapshot(this.ctx.dshManagerBoard.ticketRecords(), {
       ...(projectId === undefined ? {} : { projectId }),
@@ -1072,7 +989,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return formatPortfolioPromptLines(snapshot)
   }
 
-  /** Build compact workspace & sub-repo git-flow hints so Steward plans target repoRoot & branches accurately. */
   private workspaceRepoContextLines(projectId?: string): string[] {
     const registry = (this.ctx as unknown as {
       get?: (name: string) => {
@@ -1131,7 +1047,6 @@ export class DshManagerSteward extends TypertRemoteService {
     this.note('eval-start', `requeued ${evalRecord.threadId}`)
   }
 
-  /** Send one turn describing the batch in an isolated session and wait for the recorded decision. */
   private async driveTurn(
     evalId: string,
     threadId: string,
@@ -1170,7 +1085,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return { decision: recordedDecision, promptId }
   }
 
-  /** Record the system's `incomplete` decision for a retired batch. */
   private async recordIncomplete(threadId: string, evalId: string, attempts: number): Promise<void> {
     const record: DecisionRecord = {
       id: crypto.randomUUID(),
@@ -1185,16 +1099,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.domain!.table('decisions').put(record.id as never, record)
   }
 
-  /**
-   * Run one Steward turn in an isolated ephemeral session without `meta.cwd`
-   * (so background automation does not clutter the workspace session tree),
-   * disposing its handle unconditionally when the turn settles or times out.
-   *
-   * Every turn passes the session governor first: it refuses to create a
-   * session when the entity has burnt its attempt budget or the hourly rate is
-   * exhausted, and it makes a turn that resolved without its artifact count as
-   * a failure instead of a silent success.
-   */
   private async runStewardTurn(
     kind: string,
     entityId: string,
@@ -1222,16 +1126,11 @@ export class DshManagerSteward extends TypertRemoteService {
         ...(produced === undefined ? {} : { produced }),
         body: async () => { await this.runStewardTurnBody(kind, setup, prompt, sessionId) },
       })
-      // Only a turn that produced its artifact counts as a successful probe; a
-      // quota banner that "completes" without an artifact goes the failure way.
       if (this.circuit.recordSuccess().changed) {
         this.note('circuit', 'model turns recovered; circuit closed')
       }
     } catch (error) {
       if (error instanceof SessionInconclusiveError) {
-        // The turn ran but recorded nothing. The governor already spent one
-        // attempt; the caller's own fallback decides what the missing artifact
-        // means, so this is not a model failure the circuit should punish.
         this.note('circuit', `${kind} turn produced no artifact (attempt ${error.attempts}) · ${entityId}`)
         return
       }
@@ -1249,7 +1148,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** The actual isolated turn; gated by the circuit breaker and the governor above. */
   private async runStewardTurnBody(
     kind: string,
     setup: (agentCtx: Context) => void,
@@ -1268,8 +1166,6 @@ export class DshManagerSteward extends TypertRemoteService {
         setup(agentCtx)
       },
     })
-    // The turn runs under a budget; an overrunning turn is cancelled and the
-    // handle is disposed in `finally`.
     const timeoutMs = this.config.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS
     const timer = setTimeout(() => {
       handle.agent.cancel({ kind: 'hook', reason: `dsh-manager: ${kind} turn timed out` })
@@ -1285,7 +1181,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** Normalize tool arguments into an `EvalDecision`. */
   private toEvalDecision(args: {
     readonly action: 'accept' | 'stop' | 'ignore'
     readonly strength: 'explicit' | 'inferred'
@@ -1304,7 +1199,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** Persist one Steward decision into the audit table. */
   private async recordEvalDecision(
     evalId: string,
     threadId: string,
@@ -1326,7 +1220,6 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.domain!.table('decisions').put(record.id as never, record)
   }
 
-  /** Combined Eval + Route batch tool mounted on multi-thread Steward triage turns. */
   private triageBatchTool(
     prepared: readonly { readonly evalId: string; readonly threadId: string }[],
     recorded: Map<string, {
@@ -1430,7 +1323,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** Per-item fallback tool mounted alongside `record_triage_batch` for single-item tool calls. */
   private batchFallbackDecisionTool(
     prepared: readonly { readonly evalId: string; readonly threadId: string }[],
     recorded: Map<string, {
@@ -1465,7 +1357,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The one tool a single-thread eval turn mounts: recording decisions in memory for settlement. */
   private decisionTool(
     _evalId: string,
     _threadId: string,
@@ -1495,7 +1386,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool a routing turn mounts: picking a reference Flow (optionally skipping steps) or custom nodes. */
   private routeTool(
     onRecorded: (pick: StewardRoutePick) => void,
   ) {
@@ -1554,7 +1444,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** Tool for Steward to list files inside the ticket's scratch directory. */
   private listScratchFilesTool(scratchDir: string | undefined) {
     return defineTool({
       name: 'list_scratch_files',
@@ -1586,7 +1475,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** Tool for Steward to read a file inside the ticket's scratch directory safely. */
   private readScratchFileTool(scratchDir: string | undefined) {
     return defineTool({
       name: 'read_scratch_file',
@@ -1628,7 +1516,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** Tool for the Steward to ask the human a blocking question. */
   private askHumanTool(ticketId: string, onAsked: () => void) {
     const self = this
     return defineTool({
@@ -1660,7 +1547,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** Tool for Steward to close a completed ticket once confirmed by the human. */
   private finishTicketTool(ticketId: string, onFinished: () => void) {
     const self = this
     return defineTool({
@@ -1762,8 +1648,6 @@ export class DshManagerSteward extends TypertRemoteService {
         try {
           await this.driveEndSuggestion(candidate)
         } catch (error) {
-          // A failed suggestion turn (model unavailable, crashed turn) stays
-          // unhandled; the next pass retries it.
           this.ctx.logger?.error(error)
           break
         }
@@ -1773,7 +1657,6 @@ export class DshManagerSteward extends TypertRemoteService {
     }
   }
 
-  /** The live tickets whose Thread carries an end-state trigger not yet put to the session. */
   private endSuggestionCandidates(): readonly { readonly ticketId: string; readonly threadId: string; readonly trigger: TriggerRecord }[] {
     const suggested = new Set(this.attentionStore().listAttentions()
       .filter(record => record.kind === 'suggest-end')
@@ -1788,7 +1671,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return candidates
   }
 
-  /** Drive one end-suggestion turn for one candidate ticket in an isolated session. */
   private async driveEndSuggestion(candidate: { readonly ticketId: string; readonly threadId: string; readonly trigger: TriggerRecord }): Promise<void> {
     const promptBody = buildStewardEndSuggestionPrompt({
       ticketId: candidate.ticketId,
@@ -1813,7 +1695,6 @@ export class DshManagerSteward extends TypertRemoteService {
     this.handledEndTriggers.add(`${candidate.ticketId}:${candidate.trigger.id}`)
   }
 
-  /** The tool an end-suggestion turn mounts for suggesting a ticket's close. */
   private suggestEndTool(authoritativeTicketId: string, onRecorded: () => void = () => {}) {
     const self = this
     return defineTool({
@@ -1843,7 +1724,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool an end-suggestion turn mounts for keeping a suggested ticket open. */
   private keepOpenTool(onRecorded: () => void = () => {}) {
     return defineTool({
       name: 'keep_open',
@@ -1863,7 +1743,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool Steward turns mount for proposing a Policy change; the Steward cannot write Policy directly. */
   private proposePolicyTool() {
     const self = this
     return defineTool({
@@ -1897,7 +1776,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  /** The tool a review turn mounts for proposing follow-up tickets. */
   private followUpTool(
     onRecorded: (intent: { readonly parentTicketId: string; readonly title: string; readonly scope: string; readonly rationale: string }) => void,
   ) {

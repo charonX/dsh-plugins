@@ -1,13 +1,7 @@
-/**
- * Resolve `AgentOptions` model fields for Manager's built-in Steward and
- * Executor agents: starts from the host's `agentDefaultModel` (when mounted),
- * then applies explicit bundle config and per-member overrides in order.
- */
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 
-/** Sparse model selection layer (`provider`, `model`, optional `reasoningEffort`). */
 export interface ModelOptionLayer {
   readonly provider?: string
   readonly model?: string
@@ -22,7 +16,6 @@ interface DefaultModelLike {
   }
 }
 
-/** Read the host's configured default model without adding a hard inject edge. */
 function hostDefaultSelection(ctx: Context): ModelOptionLayer {
   try {
     const service = (ctx as unknown as { get(key: string): unknown }).get('agentDefaultModel') as DefaultModelLike | undefined

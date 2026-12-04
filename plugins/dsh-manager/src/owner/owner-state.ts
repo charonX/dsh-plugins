@@ -61,7 +61,6 @@ export async function writeOwnerState(scratchDir: string, state: OwnerStateFile)
   await rename(temp, target)
 }
 
-/** Upsert one owner record and return the persisted state. */
 export async function putOwnerRecord(scratchDir: string, record: OwnerRecord): Promise<OwnerStateFile> {
   const current = await readOwnerState(scratchDir)
   const next: OwnerStateFile = {
@@ -80,13 +79,10 @@ export async function ownerRecordOf(scratchDir: string, ticketId: string): Promi
   return state.owners.find(item => item.ticketId === ticketId)
 }
 
-/** Sync variant for render paths; see {@link readOwnerStateSync}. */
 export function ownerRecordOfSync(scratchDir: string, ticketId: string): OwnerRecord | undefined {
   return readOwnerStateSync(scratchDir).owners.find(item => item.ticketId === ticketId)
 }
 
-/** Scratch dirs nest under a single task root; expose the path helper for callers. */
 export function ownerStatePath(scratchDir: string): string {
   return join(scratchDir, OWNER_STATE_FILE)
 }
-

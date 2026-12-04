@@ -1,13 +1,3 @@
-/**
- * Agent-powered translation: one model call per batch of text units.
- *
- * Every call is an auxiliary request outside the agent loop, so it carries no
- * conversation history. Thinking is turned off whenever the selected route
- * advertises an `off` effort; otherwise the adapter default applies.
- *
- * @module dsh-immersive-translate/engine
- */
-
 import {
   BlockAssembler,
   ReasoningEffortId,
@@ -34,15 +24,11 @@ import {
   isValidTranslation,
 } from './resultValidation.js'
 
-/** Request limits applied before and during a batch. */
 export interface EngineLimits {
-  /** Items one request may carry. */
   readonly maxItemsPerBatch: number
   /** Longest accepted single text unit in UTF-16 code units. */
   readonly maxCharsPerItem: number
-  /** Output-token ceiling per request. */
   readonly maxOutputTokens: number
-  /** Whole-request deadline in milliseconds. */
   readonly requestTimeoutMs: number
 }
 
@@ -86,31 +72,14 @@ export const preferNoThinking: ConfigureCall = (
   return supportsOff ? { ...controls, reasoningEffort: ReasoningEffortId('off') } : { ...controls }
 }
 
-/**
- * Clean up common JSON syntax slips emitted by language models.
- * @param raw - raw text inside or without fences.
- * @returns sanitized JSON candidate.
- */
 export function sanitizeModelJson(raw: string): string {
   const stripped = stripFence(raw)
-  // 1. Repair escaped closing quotes before delimiters:
-  // e.g. text: "something.\"} -> text: "something."}
-  // Or text: "something.\"}, {"id"... -> text: "something."}, {"id"...
   let sanitized = stripped.replace(/(^|[^\\])((?:\\\\)*)\\"(?=\s*(?:[}\]]|,\s*[{"]))[^\S\r\n]*/gu, '$1$2"')
-  // 2. Repair unclosed string literal where model used fullwidth quote before delimiter:
-  // e.g. text: "something。”} -> text: "something。”"}
   sanitized = sanitized.replace(/([”’])(?=\s*(?:[}\]]|,\s*[{"]))[^\S\r\n]*/gu, '$1"')
-  // 3. Remove trailing commas before closing braces/brackets
   sanitized = sanitized.replace(/,(\s*[}\]])/gu, '$1')
   return sanitized
 }
 
-/**
- * Fallback extractor when JSON cannot be parsed as a whole document.
- * Recovers valid `id` and `text` pairs using block pattern matching.
- * @param text - raw or sanitized text.
- * @returns map of id to translated text.
- */
 export function extractBatchItemsFallback(text: string): Map<string, string> {
   const byId = new Map<string, string>()
   const blockRegex = /\{([^{}]+)\}/gu
@@ -251,11 +220,6 @@ function invalidOutput(reason: string): TranslateError {
   return new TranslateError(502, 'INVALID_MODEL_OUTPUT', reason)
 }
 
-/**
- * Remove one surrounding Markdown code fence, if the model added one.
- * @param text - raw assistant text.
- * @returns the inner JSON text.
- */
 export function stripFence(text: string): string {
   const trimmed = text.trim()
   const fenced = /^```(?:[a-zA-Z]+)?\s*\n([\s\S]*?)\n?```$/u.exec(trimmed)
@@ -326,13 +290,9 @@ export function extractLinesFallback(raw: string, expectedCount: number): string
  * forced a second request - instead of guessed at from how long the button spun.
  */
 export interface BatchAnswer {
-  /** Translated units in request order. */
   readonly items: readonly TranslateItem[]
-  /** Whether any reasoning output accompanied the answer. */
   readonly reasoned: boolean
-  /** Requests this batch cost: 1, or 2 when a copied source text forced a retry. */
   readonly attempts: number
-  /** Wall-clock time of the whole batch across its attempts, in milliseconds. */
   readonly durationMs: number
   /**
    * Whether this answer may be cached.
@@ -415,7 +375,6 @@ export async function translateBatch(
   let reasoned = first.reasoned
   const resultMap = new Map<string, string>(first.translated.map(item => [item.id, item.text]))
 
-  // 1. If any items were missed by the model, retry just the missing items
   if (first.missing.length > 0 && !combined.aborted) {
     attempts += 1
     try {
@@ -425,11 +384,9 @@ export async function translateBatch(
         resultMap.set(item.id, item.text)
       }
     } catch {
-      // Best-effort missing-items retry
     }
   }
 
-  // Fallback to original text for any items that still could not be translated
   for (const item of items) {
     if (!resultMap.has(item.id)) {
       resultMap.set(item.id, item.text)
@@ -438,7 +395,6 @@ export async function translateBatch(
 
   let finalItems: TranslateItem[] = items.map(item => ({ id: item.id, text: resultMap.get(item.id)! }))
 
-  // 2. If the answer copied the source text, retry once with strict instruction
   const retriedEcho = echoesSource(items, finalItems, targetLanguage)
   if (retriedEcho && attempts === 1 && !combined.aborted) {
     attempts += 1
@@ -465,17 +421,6 @@ interface RunBatchResult {
   readonly reasoned: boolean
 }
 
-/**
- * Run one request and read the answer out of it.
- * @param llm - Host LLM runtime.
- * @param selection - provider route and model id.
- * @param targetLanguage - destination language tag.
- * @param items - text units.
- * @param limits - request ceilings.
- * @param signal - caller cancellation already combined with the deadline.
- * @param strict - whether the instruction carries the retry wording.
- * @returns translated units and any missed units in request order, plus whether the route reasoned.
- */
 async function runBatch(
   llm: LlmRuntime,
   selection: SelectionView,
@@ -525,8 +470,6 @@ async function runBatch(
     throw new TranslateError(502, 'INVALID_MODEL_OUTPUT', 'translation request finished without a reason')
   }
   if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-    // The route's own failure carries the only useful diagnostic: a provider
-    // status, an auth refusal, or a rejected parameter.
     throw new TranslateError(502, 'MODEL_FAILED', failureText(terminal.failure))
   }
   if (terminal.kind !== 'stop') {
@@ -543,14 +486,12 @@ async function runBatch(
   const translated: TranslateItem[] = []
   const missing: TranslateItem[] = []
 
-  // 1. Strict slot protocol parsing
   const parsedSlots = parseTranslationSlots(slotPacket, text)
   if (parsedSlots !== null && parsedSlots.length === items.length) {
     for (let i = 0; i < items.length; i += 1) {
       translated.push({ id: items[i]!.id, text: parsedSlots[i]! })
     }
   } else {
-    // 2. Fallback slot extractor
     const slotFallback = extractSlotsFallback(slotPacket, text)
     if (slotFallback.size > 0) {
       for (let i = 0; i < items.length; i += 1) {
@@ -563,12 +504,10 @@ async function runBatch(
         }
       }
     } else {
-      // 3. Fallback to JSON parsing for backwards compatibility
       let byId: Map<string, string> | undefined
       try {
         byId = extractBatchItems(text)
       } catch {
-        // Not a JSON payload
       }
       if (byId !== undefined && byId.size > 0) {
         for (const item of items) {
@@ -580,13 +519,11 @@ async function runBatch(
           }
         }
       } else if (items.length === 1 && !isJsonStructure(text)) {
-        // 4. Single-item plain text fallback: when model outputs raw translated text without markers or JSON
         const clean = cleanSingleResponse(text, items[0]!.text)
         if (clean !== '') {
           translated.push({ id: items[0]!.id, text: clean })
         }
       } else if (items.length > 1 && !isJsonStructure(text)) {
-        // 5. Multi-item plain line fallback: when model outputs lines corresponding to items
         const lines = extractLinesFallback(text, items.length)
         if (lines !== null) {
           for (let i = 0; i < items.length; i += 1) {
@@ -607,12 +544,6 @@ async function runBatch(
   return { translated, missing, reasoned }
 }
 
-/**
- * Re-wrap a rejected dependency call so cancellation stays distinguishable.
- * @param work - pending dependency call.
- * @param signal - combined caller and deadline signal.
- * @returns the resolved value.
- */
 async function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   try {
     return await work
@@ -624,11 +555,6 @@ async function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Promi
   }
 }
 
-/**
- * Render one provider failure for the operator and the panel.
- * @param failure - adapter-reported failure or a thrown value.
- * @returns a single line naming the code and the provider message.
- */
 function failureText(failure: unknown): string {
   if (typeof failure === 'object' && failure !== null) {
     const record = failure as { code?: unknown; message?: unknown; status?: unknown }

@@ -1,7 +1,3 @@
-/**
- * Read-only legacy storage-domain table definitions used strictly for one-time
- * migration of pre-YAML v1/v2 data into Flow IR v3.
- */
 import { z } from 'zod'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { Branded } from '@deepseek-ai/dsh-brand'

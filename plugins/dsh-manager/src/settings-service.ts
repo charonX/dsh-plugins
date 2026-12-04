@@ -1,8 +1,3 @@
-/**
- * The UI-settings facility: the small face-level preferences (panel display
- * name) over the durable settings domain. One mutable record; absent fields
- * mean the localized default.
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
@@ -14,18 +9,15 @@ import { DEFAULT_SESSION_GUARD_POLICY, type SessionGuardPolicy } from './session
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** The UI-settings API served to the Dsh Manager client. */
     dshManagerSettings: DshManagerSettings
   }
 }
 
-/** Settings facet configuration. */
 export interface SettingsConfig {}
 
 export const SettingsConfig: z<SettingsConfig> = z.object({})
 
 export class DshManagerSettings extends TypertRemoteService {
-  /** Host facilities the settings read. */
   static inject = ['storageDomain']
 
   static Config: z<SettingsConfig> = SettingsConfig
@@ -40,14 +32,12 @@ export class DshManagerSettings extends TypertRemoteService {
   protected async [Service.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(settingsDomain)
     this.domain = domain
-    // Seed the record so the first update is a plain overwrite.
     if (this.domain.table('records').get('ui' as never) === undefined) {
       await this.putRecord(defaultUiSettings(Date.now()))
     }
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close settings domain')
   }
 
-  /** The current UI settings. */
   @Remote
   async uiSettings(): Promise<{ readonly settings: UiSettingsView }> {
     return { settings: this.view() }
@@ -58,7 +48,6 @@ export class DshManagerSettings extends TypertRemoteService {
   async uiSettingsUpdate(rawInput: UiSettingsUpdateInput): Promise<{ readonly settings: UiSettingsView }> {
     const input = uiSettingsUpdateInputSchema.parse(rawInput)
     const prev = this.record()
-    // An empty title clears the custom name back to the localized default.
     const title = input.title === undefined
       ? prev.title
       : (input.title === '' ? undefined : input.title)
@@ -75,7 +64,6 @@ export class DshManagerSettings extends TypertRemoteService {
     return { settings: this.view() }
   }
 
-  /** Configured Steward triage batch size, if overridden from the UI. */
   configuredEvalBatchSize(): number | undefined {
     return this.record().evalBatchSize
   }
@@ -91,7 +79,6 @@ export class DshManagerSettings extends TypertRemoteService {
     }
   }
 
-  /** The stored record, or the default shape before any save. */
   private record(): UiSettingsRecord {
     const stored = this.domain?.table('records').get('ui' as never)
     return stored ?? defaultUiSettings(0)
@@ -101,7 +88,6 @@ export class DshManagerSettings extends TypertRemoteService {
     await this.domain!.table('records').put(record.id as never, record)
   }
 
-  /** Project the record onto the wire view. */
   private view(): UiSettingsView {
     const record = this.record()
     return {

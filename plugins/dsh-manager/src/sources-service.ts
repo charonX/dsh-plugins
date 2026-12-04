@@ -1,8 +1,3 @@
-/**
- * Host service behind the Source instances and the trigger browse page:
- * durable Source configs over storage-domain, a polling scheduler with
- * backoff, and trigger ingestion through the delivery-agnostic domain core.
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
@@ -26,7 +21,6 @@ import { ingestTriggers, threadIdOf } from './triggers/trigger-core.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Sources-and-triggers API served to the Dsh Manager client. */
     dshManagerSources: DshManagerSources
   }
 }
@@ -38,7 +32,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Sources facet configuration. */
 export interface SourcesConfig {}
 
 export const SourcesConfig: z<SourcesConfig> = z.object({})
@@ -47,13 +40,10 @@ export type { PollOutcome } from './sources/wire-types.ts'
 
 export type { SourceView, SourceAddInput, SourceUpdateInput, SourceIdInput, ThreadView, TriggerView }
 
-/** The scheduler tick while idle. */
 const TICK_MS = 5_000
-/** The ceiling of the error backoff. */
 const MAX_BACKOFF_MS = 15 * 60_000
 
 export class DshManagerSources extends TypertRemoteService {
-  /** Host services the sources API reads. */
   static inject = ['storageDomain', 'dshManagerConnections']
 
   static Config: z<SourcesConfig> = SourcesConfig
@@ -75,13 +65,10 @@ export class DshManagerSources extends TypertRemoteService {
     this.triggers = triggerDomain
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close sources domain')
     this.ctx.effect(() => async () => { await triggerDomain.close() }, 'dsh-manager: close triggers domain')
-    // The scheduler ticks idle and polls whatever is due; failures back off
-    // and rate limiting is honored through Retry-After.
     this.ticker = setInterval(() => { void this.tick() }, TICK_MS)
     this.ctx.effect(() => () => { clearInterval(this.ticker) }, 'dsh-manager: stop source scheduler')
   }
 
-  /** List every Source instance. */
   @Remote
   async sourceList(): Promise<{ readonly sources: readonly SourceView[] }> {
     const sources = [...this.domain!.table('sources').entries()]
@@ -89,7 +76,6 @@ export class DshManagerSources extends TypertRemoteService {
     return { sources }
   }
 
-  /** Add one Source instance on a connection and persist it. */
   @Remote
   async sourceAdd(rawInput: SourceAddInput): Promise<SourceView> {
     const input = sourceAddInputSchema.parse(rawInput)
@@ -120,7 +106,6 @@ export class DshManagerSources extends TypertRemoteService {
     return this.viewOf(record)
   }
 
-  /** Edit one Source instance's watch, cadence, or enabled flag. */
   @Remote
   async sourceUpdate(rawInput: SourceUpdateInput): Promise<SourceView> {
     const input = sourceUpdateInputSchema.parse(rawInput)
@@ -136,7 +121,6 @@ export class DshManagerSources extends TypertRemoteService {
     return this.viewOf(updated)
   }
 
-  /** Poll one Source instance immediately; the scheduler and this share one path. */
   @Remote
   async sourcePoll(rawInput: SourceIdInput): Promise<PollOutcome> {
     const input = sourceIdInputSchema.parse(rawInput)
@@ -179,7 +163,6 @@ export class DshManagerSources extends TypertRemoteService {
     return { threadId: threadIdOf(MANUAL_CONNECTION_ID, externalKey) }
   }
 
-  /** Create the single manual Source instance once; later calls keep it. */
   private async ensureManualSource(): Promise<void> {
     const existing = this.domain!.table('sources').get(MANUAL_SOURCE_ID as SourceId)
     if (existing !== undefined) return
@@ -242,20 +225,17 @@ export class DshManagerSources extends TypertRemoteService {
     for (const [, record] of this.domain!.table('sources').entries()) {
       modes.set(record.id, record.acceptMode)
     }
-    // listTriggers is newest-first; the backlog derivation wants oldest first.
     return store.listTriggers()
       .map(record => ({ id: record.id, threadId: record.threadId, acceptMode: modes.get(record.sourceId) ?? 'auto' }))
       .reverse()
   }
 
-  /** The connection and Source kind each thread came from (host-internal use). */
   listThreadFacts(): readonly { readonly id: string; readonly connectionId: string; readonly kind: RecordSourceKind }[] {
     const store = createDomainTriggerStore(this.triggers!)
     const kinds = new Map<string, RecordSourceKind>()
     for (const [, record] of this.domain!.table('sources').entries()) {
       kinds.set(record.id, record.kind)
     }
-    // A thread's kind rides the Source instance that produced its triggers.
     const threadKinds = new Map<string, RecordSourceKind>()
     for (const record of store.listTriggers()) {
       if (!threadKinds.has(record.threadId)) {
@@ -292,7 +272,6 @@ export class DshManagerSources extends TypertRemoteService {
     return record
   }
 
-  /** Poll every due enabled instance. */
   private async tick(): Promise<void> {
     const now = Date.now()
     for (const [, record] of this.domain!.table('sources').entries()) {
@@ -304,7 +283,6 @@ export class DshManagerSources extends TypertRemoteService {
     }
   }
 
-  /** When the instance should poll next: the base cadence, doubled after an error. */
   private nextDueAt(record: SourceRecord): number {
     const cadence = record.lastError === undefined
       ? record.pollIntervalMs
@@ -312,7 +290,6 @@ export class DshManagerSources extends TypertRemoteService {
     return Math.max((record.lastPollAt ?? 0) + cadence, record.rateLimitedUntil ?? 0)
   }
 
-  /** One poll: fetch, ingest through the domain core, and persist the progress facts. */
   private async pollOnce(sourceId: string): Promise<PollOutcome> {
     if (this.polling.has(sourceId)) return { added: 0, duplicates: 0 }
     this.polling.add(sourceId)

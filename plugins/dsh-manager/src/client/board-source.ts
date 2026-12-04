@@ -1,5 +1,3 @@
-/** Authoritative board snapshot for the kanban page: summary, ticket cards, and inbox candidates. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BoardSummary, TicketView } from '../board-domain.ts'
 import type { BoardFilter } from '../board/wire-types.ts'
@@ -10,10 +8,8 @@ import type { ContinueTicketResult, FileDiffView, TicketChangeDiffInput, TicketD
 import type { FlowTimelineView } from '../flow/flow-core.ts'
 import type { AttentionAnswerInput, AttentionView } from '../attention/wire-types.ts'
 
-/** The localStorage key the board filter persists under. */
 const FILTER_STORAGE_KEY = 'dsh-manager.board.filter'
 
-/** Read the persisted filter; a corrupt record reads as no filter. */
 function loadFilter(): BoardFilter {
   try {
     const raw = globalThis.localStorage?.getItem(FILTER_STORAGE_KEY)
@@ -25,7 +21,6 @@ function loadFilter(): BoardFilter {
   }
 }
 
-/** Query state exposed to the board page. */
 export interface BoardSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   /** Present once a read has succeeded; a failed read keeps the last one. */
@@ -36,17 +31,13 @@ export interface BoardSnapshot {
   readonly candidates?: readonly CandidateView[]
   /** The rework pool: failed/incomplete evals the steward gave up on, newest first. */
   readonly pool?: readonly EvalRecordView[]
-  /** The active combined filter. */
   readonly filter?: BoardFilter
   /** The pending attentions, newest first; the 待人工 column and the cards read them. */
   readonly attentions?: readonly AttentionView[]
-  /** The connections behind the connection filter. */
   readonly connections?: readonly ConnectionView[]
-  /** The DSH projects behind the project filter. */
   readonly projects?: readonly ProjectRef[]
 }
 
-/** Remote read and invalidation scoped by the registering entry. */
 export interface BoardDependencies {
   /** Read one whole-board snapshot under the filter; `undefined` marks a failed read. */
   readonly read: (filter: BoardFilter) => Promise<BoardSummary | undefined>
@@ -56,9 +47,7 @@ export interface BoardDependencies {
   readonly readCandidates?: () => Promise<readonly CandidateView[] | undefined>
   /** Read every eval record; the pool filters to failed/incomplete client-side. */
   readonly readEvals?: () => Promise<readonly EvalRecordView[] | undefined>
-  /** Read the connections behind the connection filter. */
   readonly readConnections?: () => Promise<readonly ConnectionView[] | undefined>
-  /** Read the DSH projects behind the project filter. */
   readonly readProjects?: () => Promise<readonly ProjectRef[] | undefined>
   /** Accept one candidate on the host; the human confirmation mints its ticket. */
   readonly accept: (evalId: string) => Promise<{ ok: boolean; error?: unknown }>
@@ -66,48 +55,34 @@ export interface BoardDependencies {
   readonly requeue: (evalId: string) => Promise<{ ok: boolean; error?: unknown }>
   /** Submit one manual entry; it walks the normal eval path. */
   readonly submitManual: (input: { title: string; description: string; projectId?: string }) => Promise<{ ok: boolean; error?: unknown }>
-  /** Read one ticket's whole detail: card, dispatches, deliverables, and changes. */
   readonly readTicketDetail?: (ticketId: string) => Promise<TicketDetailView | undefined>
   /** Read one ticket's pipeline walk; `undefined` when the ticket walks no pipeline. */
   readonly readFlowTimeline?: (ticketId: string) => Promise<FlowTimelineView | undefined>
-  /** Resolve one change ref through the harness diff view. */
   readonly readTicketChangeDiff?: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
-  /** Enqueue one fresh dispatch for an unfinished ticket. */
   readonly dispatchTicket?: (ticketId: string) => Promise<boolean>
-  /** Cancel an active dispatch on operator request. */
   readonly cancelDispatch?: (dispatchId: string) => Promise<boolean>
-  /** Jump to one Session in the host workspace, when the host exposes it. */
   readonly openSession?: (sessionId: string) => boolean
-  /** Continue one ticket with a new instruction (deliver, queue, or resume). */
   readonly continueTicket?: (input: { readonly ticketId: string; readonly text: string; readonly newSession?: boolean }) => Promise<ContinueTicketResult | undefined>
-  /** Inspect a ticket's mapped git worktree (`status` + `diff`). */
   readonly readTicketWorktree?: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
-  /** Remove a ticket's mapped git worktree directory. */
   readonly removeTicketWorktree?: (ticketId: string) => Promise<boolean>
-  /** Update a ticket's prerequisite dependencies (`dependsOn`). */
   readonly setTicketDependencies?: (input: { readonly ticketId: string; readonly dependsOn: readonly string[] }) => Promise<boolean>
-  /** Manually close/abandon a ticket so it moves to `ended`. */
   readonly closeTicket?: (input: { readonly ticketId: string; readonly reason?: string }) => Promise<boolean>
   /** Read the pending attentions; `undefined` marks a failed read. */
   readonly readAttentions?: () => Promise<readonly AttentionView[] | undefined>
   /** Answer one attention on the host; the delivery reaches the Executor Session. */
   readonly answerAttention?: (input: AttentionAnswerInput) => Promise<{ ok: boolean }>
-  /** Subscribe to a connection reset that invalidates the snapshot. */
   readonly subscribeReset: (listener: () => void) => () => void
   /** Poll cadence for background-change refresh in millis; 0 disables. */
   readonly pollMs?: number
 }
 
-/** Props injected through the board slots. */
 export interface BoardInjected {
   readonly hooks: { readonly board: HostObservable<BoardSnapshot> }
-  /** Change the combined filter (every field optional) and re-read. */
   readonly onFilter: (filter: BoardFilter) => void
   /** Accept one candidate; the human confirmation mints its ticket. */
   readonly onAcceptCandidate: (evalId: string) => Promise<boolean>
   /** Re-queue one pool eval; the steward re-evaluates its batch. */
   readonly onEvalRequeue: (evalIds: readonly string[]) => Promise<number>
-  /** Submit one manual entry; resolves `false` when the host rejected it. */
   readonly onManualInput: (input: { title: string; description: string; projectId?: string }) => Promise<boolean>
   /** Append one instruction to a ticket, resuming its session when it had ended. */
   readonly onContinueTicket: (input: { readonly ticketId: string; readonly text: string; readonly newSession?: boolean }) => Promise<ContinueTicketResult | undefined>
@@ -117,35 +92,18 @@ export interface BoardInjected {
   readonly onFlowTimeline: (ticketId: string) => Promise<FlowTimelineView | undefined>
   /** Resolve one change ref through the harness diff view; `undefined` marks a failed read. */
   readonly onTicketChangeDiff: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
-  /** Re-enqueue a dispatch for a ticket whose previous dispatch failed/interrupted. */
   readonly onDispatchTicket: (ticketId: string) => Promise<boolean>
-  /** Cancel a queued or running dispatch; resolves `true` when cancelled. */
   readonly onDispatchCancel: (dispatchId: string) => Promise<boolean>
-  /** Open the ticket's Executor Session in the host workspace. */
   readonly onOpenSession: (sessionId: string) => boolean
   /** Inspect a ticket's git worktree status and diff; `undefined` when unmapped or failed. */
   readonly onTicketWorktree: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
-  /** Remove a ticket's git worktree directory; resolves `true` when removed. */
   readonly onTicketWorktreeRemove: (ticketId: string) => Promise<boolean>
-  /** Update a ticket's prerequisite dependencies (`dependsOn`); optional for older mocks. */
   readonly onSetTicketDependencies?: (input: { readonly ticketId: string; readonly dependsOn: readonly string[] }) => Promise<boolean>
-  /** Manually close/abandon a ticket (`ended`); optional for older mocks. */
   readonly onCloseTicket?: (input: { readonly ticketId: string; readonly reason?: string }) => Promise<boolean>
-  /** Answer one attention; resolves `false` when the host rejected it. */
   readonly onAnswerAttention: (input: AttentionAnswerInput) => Promise<boolean>
-  /** Read the board again after a failure. */
   readonly onBoardRetry: () => void
 }
 
-/**
- * Create a board source whose Remote reads follow its framework subscribers
- * and poll on a cadence, so background changes (a new trigger accepted by the
- * Steward) land on the board without user action. The combined filter lives
- * in the source, persists across page reloads through localStorage, and every
- * read (poll, reset, retry) carries it.
- * @param deps - Remote reads, invalidation subscription, and poll cadence.
- * @returns the observable board, the filter/accept/manual actions, and the retry callback.
- */
 export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 'hooks' | 'onFilter' | 'onAcceptCandidate' | 'onEvalRequeue' | 'onManualInput' | 'onTicketDetail' | 'onFlowTimeline' | 'onTicketChangeDiff' | 'onDispatchTicket' | 'onDispatchCancel' | 'onContinueTicket' | 'onOpenSession' | 'onTicketWorktree' | 'onTicketWorktreeRemove' | 'onSetTicketDependencies' | 'onCloseTicket' | 'onAnswerAttention' | 'onBoardRetry'> {
   let snapshot: BoardSnapshot = { status: 'loading' }
   let filter: BoardFilter = loadFilter()
@@ -185,7 +143,6 @@ export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 
           .filter(evalRecord => evalRecord.status === 'accepted' || evalRecord.status === 'candidate' || evalRecord.status === 'rejected')
           .map(evalRecord => evalRecord.threadId),
       ])
-      // The pool is the retired slice whose thread has not later resolved, newest first.
       pool = evalResult?.filter(evalRecord =>
         (evalRecord.status === 'failed' || evalRecord.status === 'incomplete')
         && !resolvedThreads.has(evalRecord.threadId),
@@ -257,7 +214,6 @@ export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 
       try {
         globalThis.localStorage?.setItem(FILTER_STORAGE_KEY, JSON.stringify(next))
       } catch {
-        // A failing store must not break the filter; the session keeps it.
       }
       invalidate()
     },
@@ -278,7 +234,6 @@ export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 
           const result = await deps.requeue(evalId)
           if (result.ok) requeued += 1
         } catch {
-          // One refused requeue must not stop the rest of the selection.
         }
       }
       await refresh()

@@ -1,13 +1,3 @@
-/**
- * Model catalog reads and selection resolution.
- *
- * The catalog is the Host's own provider directory: this plugin never adds or
- * edits providers, it only lists what the Host already serves and says which
- * routes can turn thinking off.
- *
- * @module dsh-immersive-translate/models
- */
-
 import type { LlmModelInfo, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type {
   ModelView,

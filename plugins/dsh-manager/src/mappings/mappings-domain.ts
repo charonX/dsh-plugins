@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { domainTable, defineDomain } from '@deepseek-ai/dsh-storage-domain'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 
-/** Stable mapping identity: one external object onto one DSH project. */
 export type MappingId = Branded<'MappingId'>
 
 /**
@@ -11,7 +10,6 @@ export type MappingId = Branded<'MappingId'>
  * (e.g. `group/repo`). One external object maps to at most one project.
  */
 export const externalKeySchema = z.object({
-  /** The connection the external object lives under. */
   connectionId: z.string(),
   /** Connector-specific external key, opaque to the domain. */
   external: z.string().min(1),
@@ -23,13 +21,9 @@ export const externalKeySchema = z.object({
  * explicit error on read — never a silent skip.
  */
 export const mappingRecord = z.object({
-  /** `${connectionId}/${external}` — the natural identity of the pair. */
   id: z.string(),
-  /** The connection the external object lives under. */
   connectionId: z.string(),
-  /** Connector-specific external key, opaque to the domain. */
   external: z.string(),
-  /** The DSH project the external object maps onto. */
   projectId: z.string(),
   /** Epoch millis when the mapping was created or last edited. */
   updatedAt: z.number(),
@@ -51,7 +45,6 @@ export const mappingsDomain = defineDomain({
   },
 })
 
-/** The mapping id one external object lives under. */
 export function mappingIdOf(connectionId: string, external: string): MappingId {
   return `${connectionId}/${external}` as MappingId
 }

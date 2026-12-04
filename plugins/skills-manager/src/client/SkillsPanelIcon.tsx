@@ -1,18 +1,7 @@
-/**
- * Sidebar glyph for the skills panel.
- *
- * @module dsh-skills-manager/client/SkillsPanelIcon
- */
-
 import type { ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
-/**
- * Render the skills glyph at the size the sidebar asks for.
- * @param props - the sidebar's icon share: the requested edge and selection state.
- * @returns the icon element.
- */
 export function SkillsPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactElement {
   return (
     <svg

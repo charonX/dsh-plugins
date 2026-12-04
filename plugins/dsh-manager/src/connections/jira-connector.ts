@@ -1,22 +1,14 @@
-/**
- * The Jira Connector's connectivity face: Server/DC with PAT or Basic, Cloud
- * with email + API token (Basic). The test resolves one REST endpoint of the
- * instance and maps HTTP/network outcomes onto the user-facing reasons.
- */
 import type { ConnectionAuth, ConnectivityResult } from './wire-types.ts'
 
-/** Deployment family of a Jira connection. */
 export type JiraDeployment = 'server-dc' | 'cloud'
 
 export type { ConnectivityResult, ConnectorConnectivity } from './wire-types.ts'
 import type { ConnectorConnectivity } from './wire-types.ts'
 
-/** Encode one Basic credential header value. */
 function basicHeader(username: string, password: string): string {
   return `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
 }
 
-/** The Authorization header one credential face sends. */
 function authorizationOf(auth: ConnectionAuth): string {
   return auth.kind === 'pat' ? `Bearer ${auth.pat}` : basicHeader(auth.username, auth.password)
 }

@@ -1,9 +1,3 @@
-/**
- * Shared DTOs between the System Dashboard host service and web client.
- *
- * @module @charonx/dsh-system-dashboard/shared/types
- */
-
 export const DEFAULT_ROUTE_PREFIX = '/api/system-dashboard'
 export const LOCALE_NAMESPACE = 'system-dashboard'
 

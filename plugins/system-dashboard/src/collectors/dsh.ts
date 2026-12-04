@@ -1,11 +1,3 @@
-/**
- * DSH runtime telemetry collector.
- * Dynamically inspects available Cordis services on `ctx` with graceful fallback
- * so minimal or headless profiles never fail.
- *
- * @module @charonx/dsh-system-dashboard/collectors/dsh
- */
-
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -25,7 +17,6 @@ function readOptionalService<T>(ctx: Context, name: string): T | undefined {
     const direct = ctx.get(name as never) as T | undefined
     if (direct !== undefined) return direct
   } catch {
-    // ignore
   }
   try {
     const root = (ctx as unknown as { root?: { get?: (key: string) => unknown } }).root
@@ -33,7 +24,6 @@ function readOptionalService<T>(ctx: Context, name: string): T | undefined {
       return root.get(name) as T | undefined
     }
   } catch {
-    // ignore
   }
   return undefined
 }
@@ -51,7 +41,6 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
     dshHome: resolveDshHome(),
   }
 
-  // 1. Default Model
   let defaultModel: DshDefaultModelView | undefined
   try {
     const svc = readOptionalService<{
@@ -66,10 +55,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       }
     }
   } catch {
-    // ignore
   }
 
-  // 2. LLM Providers
   const providers: DshProviderView[] = []
   try {
     const llm = readOptionalService<{
@@ -85,10 +72,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       })
     }
   } catch {
-    // ignore
   }
 
-  // 3. Live Agents
   const agentItems: DshAgentView[] = []
   const liveAgentIds = new Set<string>()
   let runningAgents = 0
@@ -119,10 +104,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       })
     }
   } catch {
-    // ignore
   }
 
-  // 4. Live Sessions
   const sessionItems: DshSessionView[] = []
   try {
     const sessionsSvc = readOptionalService<{
@@ -141,7 +124,6 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
           title = snap.title.trim()
         }
       } catch {
-        // ignore fold failure
       }
       sessionItems.push({
         id,
@@ -154,10 +136,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
     }
     sessionItems.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
   } catch {
-    // ignore
   }
 
-  // 5. Workspaces
   const workspaceItems: DshWorkspaceView[] = []
   try {
     const registry = readOptionalService<{
@@ -182,10 +162,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       })
     }
   } catch {
-    // ignore
   }
 
-  // 6. MCP Servers
   let mcpAvailable = false
   const mcpServers: DshMcpServerView[] = []
   let mcpConnected = 0
@@ -213,10 +191,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       }
     }
   } catch {
-    // ignore
   }
 
-  // 7. Skills & Schedules (async, bounded)
   let skillsAvailable = false
   let skillsTotal = 0
   try {
@@ -229,7 +205,6 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       skillsTotal = Array.isArray(list) ? list.length : 0
     }
   } catch {
-    // ignore
   }
 
   let schedulesAvailable = false
@@ -247,10 +222,8 @@ export async function collectDshSnapshot(ctx: Context): Promise<DshSnapshot> {
       schedulesActive = items.filter(item => item.status === 'active').length
     }
   } catch {
-    // ignore
   }
 
-  // 8. Cordis Loader plugins summary
   const plugins = readLoaderSummary(ctx)
 
   return {
@@ -320,7 +293,6 @@ function readLoaderSummary(ctx: Context): DshPluginSummaryView {
       }
     }
   } catch {
-    // ignore
   }
 
   return { total, active, failed, failedNames }

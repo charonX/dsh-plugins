@@ -1,9 +1,3 @@
-/**
- * Typed HTTP client for System Dashboard endpoints.
- *
- * @module @charonx/dsh-system-dashboard/client/api
- */
-
 import {
   DEFAULT_ROUTE_PREFIX,
   type DashboardSnapshot,

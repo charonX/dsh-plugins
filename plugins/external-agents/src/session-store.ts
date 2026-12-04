@@ -1,8 +1,3 @@
-/**
- * Durable per-DSH-session agent bindings, per-session external model/effort
- * selections, native fallback model memory, and exclusive run locks preventing
- * concurrent external-session writes.
- */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'

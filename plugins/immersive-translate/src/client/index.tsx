@@ -1,10 +1,3 @@
-/**
- * Browser half of the plugin: dictionary registration, the frame-wide floating
- * control, and the settings page.
- *
- * @module dsh-immersive-translate/client
- */
-
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -22,7 +15,6 @@ import { LOCALE_NAMESPACE } from '../shared/api.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    /** Copy owned by the immersive-translate surfaces. */
     'immersive-translate': MessageKey
   }
 }
@@ -30,13 +22,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export const name = 'immersive-translate'
 export const inject = ['slots', 'locale']
 
-/** Interaction id; also the key of the slot that renders its surface. */
 const SELECTION_ID = 'immersive-translate.selection'
 
-/**
- * Register the dictionaries, the floating control, and the settings section.
- * @param ctx - browser-side plugin context.
- */
 export function apply(ctx: Context): void {
   ctx.effect(
     () => ctx.locale.register(LOCALE_NAMESPACE, { en, zh }),
@@ -45,8 +32,6 @@ export function apply(ctx: Context): void {
   const bound = ctx.locale.bind(LOCALE_NAMESPACE)
   const t: Translate = (key, params) => bound(key as MessageKey, params)
 
-  // One translator per page: closing the panel must not throw the page's
-  // translations away, and the plugin's disposer is the only thing that does.
   const page = new PageTranslator(t)
   ctx.effect(() => () => { page.restore() }, 'immersive-translate: page translation teardown')
 

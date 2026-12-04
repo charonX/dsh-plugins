@@ -1,12 +1,6 @@
-/**
- * The Jira poller: one REST search of the watched JQL, mapped onto
- * delivery-agnostic incoming changes. Rate limiting is surfaced as a
- * structured outcome so the scheduler can honor `Retry-After`.
- */
 import type { ConnectionAuth } from '../connections/wire-types.ts'
 import type { IncomingTrigger } from '../triggers/trigger-core.ts'
 
-/** The outcome of one poll. */
 export type PollResult =
   | { readonly ok: true; readonly issues: readonly IncomingTrigger[] }
   | {
@@ -17,7 +11,6 @@ export type PollResult =
     readonly retryAfterMs?: number
   }
 
-/** The fields one search hit contributes to a trigger. */
 interface JiraIssue {
   readonly key: string
   readonly fields: {
@@ -28,14 +21,6 @@ interface JiraIssue {
   }
 }
 
-/**
- * Poll one Jira instance for the issues matching the JQL.
- * @param baseUrl - instance base URL.
- * @param auth - the connection's credential face.
- * @param jql - the watch query.
- * @param fetchImpl - injectable fetch for tests; defaults to the global.
- * @returns the mapped incoming changes, or a structured failure.
- */
 export async function pollJiraIssues(
   baseUrl: string,
   auth: ConnectionAuth,
@@ -79,8 +64,6 @@ export async function pollJiraIssues(
   const issues = (body.issues ?? []).map((issue): IncomingTrigger => {
     const updated = typeof issue.fields.updated === 'string' ? issue.fields.updated : undefined
     const occurredAt = updated === undefined ? undefined : Date.parse(updated)
-    // The mapped payload carries the resolution facts the suggest-end
-    // decision reads; the raw search hit's shape stays the server's.
     const status = typeof issue.fields.status?.name === 'string' ? issue.fields.status.name : undefined
     const resolution = typeof issue.fields.resolution?.name === 'string' ? issue.fields.resolution.name : undefined
     return {

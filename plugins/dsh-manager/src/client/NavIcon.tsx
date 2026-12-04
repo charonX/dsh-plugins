@@ -1,10 +1,8 @@
-/** Decorative occupants for the sidebar navigation entries. */
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { NotificationsInjected } from './notifications-source.ts'
 import css from './NavIcon.module.css'
-
 
 /**
  * Render the board glyph with the unseen-notification badge; the sidebar

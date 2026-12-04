@@ -1,17 +1,9 @@
-/**
- * The UI settings core: small face-level preferences the shell renders —
- * currently the panel's display name, which the client overlays onto its
- * locale dictionary. One mutable record, id `ui`; absent fields mean default.
- */
 import { z } from 'zod'
 
-/** The UI-editable session-governor settings (attempts + rate + breach action). */
 export const sessionGuardSettings = z.object({
   /** Failed or inconclusive turns allowed per (kind, entity) before refusing. */
   maxAttempts: z.number().int().min(1).max(10),
-  /** Session starts allowed per hour for one turn kind. */
   perKindPerHour: z.number().int().min(5).max(600),
-  /** Session starts allowed per hour across every kind. */
   globalPerHour: z.number().int().min(20).max(3000),
   /** What a rate breach does: stop the steward, or only refuse this turn. */
   onRateBreach: z.enum(['pause', 'refuse']),
@@ -19,7 +11,6 @@ export const sessionGuardSettings = z.object({
 
 export type SessionGuardSettings = z.infer<typeof sessionGuardSettings>
 
-/** The durable UI-settings record. */
 export const uiSettingsRecord = z.object({
   id: z.literal('ui'),
   /** The custom panel display name; absent means the localized default. */
@@ -33,7 +24,6 @@ export const uiSettingsRecord = z.object({
 
 export type UiSettingsRecord = z.infer<typeof uiSettingsRecord>
 
-/** The default record before any save. */
 export function defaultUiSettings(now: number): UiSettingsRecord {
   return uiSettingsRecord.parse({ id: 'ui', updatedAt: now })
 }

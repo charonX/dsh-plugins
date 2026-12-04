@@ -1,4 +1,3 @@
-/** Input / textarea wrapper offering DSH-tokenized `/` slash command autocomplete. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -19,13 +18,10 @@ export interface SlashTriggerMatch {
 
 const SLASH_TOKEN_RE = /(?:^|\s)(\/[^\s]*)$/
 
-/** Find an active `/query` token right before `caret` in `value`. */
 export function matchSlashToken(value: string, caret: number): SlashTriggerMatch | undefined {
   const before = value.slice(0, Math.max(0, caret))
   const match = SLASH_TOKEN_RE.exec(before)
   if (match === null || match[1] === undefined) return undefined
-  // Restrict to start-of-string or start-of-line so prose paths (`foo /bar`) stay clean
-  // unless typed cleanly after newline/leading whitespace.
   const token = match[1]
   const startIndex = before.length - token.length
   const preceding = before.slice(0, startIndex)
@@ -39,7 +35,6 @@ export function matchSlashToken(value: string, caret: number): SlashTriggerMatch
   }
 }
 
-/** Replace `trigger` with `/commandName ` and return the new text + caret offset. */
 export function applySlashInsertion(
   value: string,
   trigger: SlashTriggerMatch,

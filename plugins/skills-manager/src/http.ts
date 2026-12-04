@@ -1,14 +1,3 @@
-/**
- * HTTP surface of the skills manager: one `prefix` route registered on the
- * host web server, answering the Web Client's JSON requests.
- *
- * Mutating requests are checked against the host trust rules (loopback or a
- * declared `trustedHosts` authority, no cross-site fetch, matching `Origin`)
- * because they install code-bearing directories into the user's library.
- *
- * @module dsh-skills-manager/http
- */
-
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,52 +37,29 @@ import type {
 import { buildSnapshot } from './view.js'
 import type { StateStore } from './state.js'
 
-/** Host services the routes read, injected through live getters. */
 export interface HttpDeps {
   /** Absolute route prefix, without a trailing slash. */
   readonly prefix: string
-  /** Absolute library root. */
   readonly libraryDir: string
-  /** Absolute state file path. */
   readonly statePath: string
-  /** Whether `file://` git identifiers are accepted. */
   readonly allowFileProtocol: boolean
-  /** Manager state store. */
   readonly state: StateStore
-  /** Job registry. */
   readonly jobs: JobRegistry
-  /** Project symlink distribution manager. */
   readonly links: LinkManager
-  /** Persisted update-check results. */
   readonly updates: UpdateStore
-  /** Import provenance. */
   readonly imports: ImportStore
-  /** Extra global skill roots offered by the import scanner. */
   readonly scanExtraRoots: readonly string[]
-  /** DSH workspaces offered as link targets. */
   readonly listWorkspaces: () => readonly WorkspaceOptionView[]
-  /** Plugin logger. */
   readonly logger: WarnLogger
-  /**
-   * Read the host connection service for declared trusted authorities.
-   * @returns the current trusted host list, or undefined without the service.
-   */
   readonly trustedHosts: () => readonly string[] | undefined
   /** Invalidate the skill catalog after a successful mutation. */
   readonly onLibraryChanged: () => void
 }
 
-/** Largest accepted JSON body: install identifiers plus notes. */
 const MAX_BODY_BYTES = 64 * 1024
 
-/** Notes and categories are display copy, not documents. */
 const MAX_TEXT_LENGTH = 2000
 
-/**
- * Create the request handler registered on `ctx.webServer`.
- * @param deps - resolved host dependencies.
- * @returns the route handler.
- */
 export function createRequestHandler(
   deps: HttpDeps,
 ): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
@@ -299,7 +265,6 @@ async function startInstall(deps: HttpDeps, body: InstallRequestBody): Promise<J
   const job = deps.jobs.create()
   if (body.sourceType === 'git') {
     const targetSource = resolveGitSource(body.identifier, deps.allowFileProtocol)
-    // Reject a missing git before the job is visible to pollers.
     await ensureGitAvailable()
     return deps.jobs.start(job, async () => {
       await installGitSource(job, options, targetSource)
@@ -482,12 +447,6 @@ function readText(body: Record<string, unknown>, key: string): string | undefine
   return value
 }
 
-/**
- * Apply the host's browser-trust rules to a mutating request.
- * @param request - incoming request.
- * @param trustedHosts - authorities the deployment declared, if any.
- * @returns whether the request may mutate manager state.
- */
 export function isTrustedRequest(request: IncomingMessage, trustedHosts: readonly string[] | undefined): boolean {
   const host = request.headers.host
   if (host !== undefined && !isLoopbackAuthority(host) && !isTrustedAuthority(host, trustedHosts ?? [])) {

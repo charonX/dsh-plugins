@@ -1,4 +1,3 @@
-/** Runtime monitoring page: persistent Steward status strip above Eval records and Steward activity sub-views. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -15,7 +14,6 @@ export type MonitorPageProps = PropsRuntime<'main'>
   & InjectFace<StewardInjected & EvalsInjected>
   & PropsLocale<'dshManager'>
 
-/** Render the Steward status strip and switch between Eval records and Steward activity. */
 export function MonitorPage(props: MonitorPageProps) {
   const { useSteward, onStewardRetry, onStewardPrompt, onStewardResume, t } = props
   const stewardSnapshot = useSteward(snapshot => snapshot)
@@ -55,7 +53,6 @@ export function MonitorPage(props: MonitorPageProps) {
   )
 }
 
-/** Compact always-visible Steward status bar; errors degrade inline without blocking Eval records below. */
 function StewardStatusStrip({ snapshot, onRetry, onResume, t }: {
   snapshot: StewardSnapshot
   onRetry: () => void

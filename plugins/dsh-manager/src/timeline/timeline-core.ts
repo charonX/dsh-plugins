@@ -15,7 +15,6 @@ import { z } from 'zod'
 import type { AttentionRecord } from '../attention/attention-core.ts'
 import type { DispatchRecord, ReportRecord } from '../dispatch/dispatch-core.ts'
 
-/** What one timeline event records. */
 export const TIMELINE_EVENT_KINDS = ['instruction', 'assistant', 'tool', 'report', 'attention', 'artifact', 'system'] as const
 export type TimelineEventKind = (typeof TIMELINE_EVENT_KINDS)[number]
 
@@ -23,7 +22,6 @@ export type TimelineEventKind = (typeof TIMELINE_EVENT_KINDS)[number]
 export const TIMELINE_AUTHORS = ['user', 'executor', 'steward', 'system'] as const
 export type TimelineAuthor = (typeof TIMELINE_AUTHORS)[number]
 
-/** One activity breakdown carried by an executor report, when the backend emitted one. */
 export const timelineActivity = z.object({
   category: z.enum(['tool', 'command', 'file', 'message', 'error']),
   toolName: z.string().optional(),
@@ -48,29 +46,19 @@ export const timelineEventRecord = z.object({
   at: z.number(),
   /** The dispatch (turn) the event belongs to; absent on ticket-level events. */
   turnId: z.string().optional(),
-  /** Stable machine token the client localizes. */
   code: z.string().optional(),
-  /** Verbatim text: the instruction, reply, question, answer, report, or reason. */
   body: z.string().default(''),
-  /** Set when the event is an attention (the ask or its answer). */
   attentionId: z.string().optional(),
-  /** Set when the event mirrors one executor report. */
   reportId: z.string().optional(),
-  /** Structured activity for tool/command/file events. */
   activity: timelineActivity.optional(),
-  /** The executor Session that produced the event, when it came from one. */
   sessionId: z.string().optional(),
-  /** The numeric turn inside that Session, when the source carries one. */
   turn: z.number().int().min(0).optional(),
-  /** The source event seq inside that Session (workspace change reads use it). */
   sourceSeq: z.number().int().min(0).optional(),
-  /** True when the event was derived from historical records on first read. */
   backfilled: z.boolean().optional(),
 })
 
 export type TimelineEvent = z.infer<typeof timelineEventRecord>
 
-/** The durable ledger of one ticket. */
 export const ticketTimelineRecord = z.object({
   ticketId: z.string(),
   events: z.array(timelineEventRecord).default([]),
@@ -154,7 +142,6 @@ function serializeAppend<T>(ticketId: string, task: () => Promise<T>): Promise<T
   return run
 }
 
-/** Build the event value without mutating storage. */
 function eventOf(input: AppendTimelineEventInput, id: string, seq: number): TimelineEvent {
   return {
     id,
@@ -215,7 +202,6 @@ async function appendNow(
   return appended ?? current
 }
 
-/** The kind/author/code mapping for one executor report. */
 export function eventOfReport(report: ReportRecord): Pick<TimelineEvent, 'kind' | 'author' | 'code'> {
   const category = report.activity?.category
   if (category === 'message') return { kind: 'assistant', author: 'executor', code: `report-${report.kind}` }
@@ -314,8 +300,6 @@ export function backfillTimeline(
   }
 }
 
-/** Read one ticket's events in ledger order; an absent ledger reads as empty. */
-/** One deliverable recovered from the ledger. */
 export interface DeliverableArtifact {
   readonly sessionId: string
   readonly turn: number
@@ -323,7 +307,6 @@ export interface DeliverableArtifact {
   readonly description?: string
 }
 
-/** One workspace-change record recovered from the ledger. */
 export interface ChangeArtifact {
   readonly sessionId: string
   readonly seq: number
@@ -365,7 +348,6 @@ export function artifactsOf(events: readonly TimelineEvent[]): {
   return { deliverables, changes }
 }
 
-/** The compact newest-activity line shown on a board card. */
 export interface TimelineActivitySummary {
   readonly at: number
   readonly kind: TimelineEventKind

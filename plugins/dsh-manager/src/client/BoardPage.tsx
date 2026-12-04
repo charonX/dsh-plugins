@@ -1,4 +1,3 @@
-/** The kanban board page occupying a main panel. */
 import { useEffect, useState } from 'react'
 import { consumePendingTicket, subscribeOpenTicket } from './open-ticket.ts'
 import type { DragEvent } from 'react'
@@ -22,8 +21,6 @@ import { SlashInput, type SlashCommandGroup } from './SlashInput.tsx'
 import { hasExternalUrl } from './url.ts'
 import css from './BoardPage.module.css'
 
-
-/** Board page props derived from the framework and the injected sources. */
 export type BoardPageProps = PropsRuntime<'main'>
   & InjectFace<BoardInjected>
   & InjectFace<NotificationsInjected>
@@ -41,7 +38,6 @@ const COLUMN_KEYS = {
   'ended': 'board.column.ended',
 } as const satisfies Record<BoardColumnId, `board.column.${BoardColumnId}`>
 
-/** The column each ticket state projects onto. */
 const STATE_COLUMN: Record<TicketView['state'], BoardColumnId> = {
   'todo': 'todo',
   'running': 'running',
@@ -49,7 +45,6 @@ const STATE_COLUMN: Record<TicketView['state'], BoardColumnId> = {
   'ended': 'ended',
 }
 
-/** Compact Steward busy/idle status shortcut jumping to the Monitor tab. */
 function BoardStewardChip({ useSteward, onOpenMonitor, t }: {
   useSteward: InjectFace<StewardInjected>['useSteward']
   onOpenMonitor?: (() => void) | undefined
@@ -74,15 +69,12 @@ function BoardStewardChip({ useSteward, onOpenMonitor, t }: {
   )
 }
 
-/** Render the six board columns with their ticket cards, inbox candidates, and the rework pool. */
 export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotifications, useSteward, onOpenMonitor, onMarkSeen, onFilter, onAcceptCandidate, onEvalRequeue, onManualInput, onTicketDetail, onFlowTimeline, onTicketChangeDiff, onDispatchTicket, onDispatchCancel, onContinueTicket, onOpenSession, onTicketWorktree, onTicketWorktreeRemove, onSetTicketDependencies, onCloseTicket, onAnswerAttention, onBoardRetry, t } = props
   const [openTicketId, setOpenTicketId] = useState<string | undefined>()
   const [search, setSearch] = useState('')
   const snapshot = useBoard(snapshot => snapshot)
   const notifications = useNotifications(snapshot => snapshot)
-  // Opening the board page has seen the feed; the badge clears.
   useEffect(() => { onMarkSeen() }, [onMarkSeen])
-  // A "back to ticket" click may arrive before or after this panel mounts.
   useEffect(() => {
     const pending = consumePendingTicket()
     if (pending !== undefined) setOpenTicketId(pending)
@@ -195,7 +187,6 @@ export function BoardPage(props: BoardPageProps) {  const { useBoard, useNotific
   )
 }
 
-/** The manual-entry modal: the user's own request walks the normal eval path. */
 function ManualInputForm({ t, onManualInput, onAgentKindOptions, useFlows }: {
   t: TranslateNS<'dshManager'>
   onManualInput: (input: { title: string; description: string; projectId?: string }) => Promise<boolean>
@@ -299,7 +290,6 @@ function ManualInputForm({ t, onManualInput, onAgentKindOptions, useFlows }: {
   )
 }
 
-/** The board columns with their ticket cards, inbox candidates, and the rework pool. */
 function BoardColumns({ snapshot, t, onAccept, onRequeue, onOpenTicket, onAnswerAttention }: {
   snapshot: BoardSnapshot
   t: TranslateNS<'dshManager'>
@@ -332,8 +322,6 @@ function BoardColumns({ snapshot, t, onAccept, onRequeue, onOpenTicket, onAnswer
       setSelected(new Set())
     }).finally(() => { setRequeueBusy(false) })
   }
-  // Dragging pool cards onto the inbox column hands them back to the steward:
-  // a single card drags itself; a selection drag carries the whole selection.
   const dropIds = (event: DragEvent): void => {
     event.preventDefault()
     setDropping(false)
@@ -443,15 +431,12 @@ function BoardColumns({ snapshot, t, onAccept, onRequeue, onOpenTicket, onAnswer
   )
 }
 
-/** Whether an event inside a clickable card targets an interactive sub-control rather than the card surface. */
 function isCardInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('a, button, input, textarea, label, [data-no-card-open]') !== null
 }
 
-/** The drag payload type a pool card sets and the inbox column accepts. */
 const POOL_DRAG_TYPE = 'application/x-dsh-manager-pool'
 
-/** One inbox candidate: compact summary on the card, full rationale in its modal. */
 function CandidateCard({ candidate, t, onAccept, onOpen }: {
   candidate: CandidateView
   t: TranslateNS<'dshManager'>
@@ -480,7 +465,6 @@ function CandidateCard({ candidate, t, onAccept, onOpen }: {
   )
 }
 
-/** Modal displaying the complete details of an inbox candidate. */
 function CandidateDetailModal({ candidate, t, onClose, onAccept }: {
   candidate: CandidateView
   t: TranslateNS<'dshManager'>
@@ -534,9 +518,6 @@ function CandidateDetailModal({ candidate, t, onClose, onAccept }: {
   )
 }
 
-/** One rework-pool card: compact summary on the card, full eval details on click.
-    Checkboxes build a multi-selection; a drag onto the inbox column (alone or
-    with the selection) hands the batch back for a fresh evaluation. */
 function PoolCard({ evalRecord, selected, dragIds, t, onToggle, onOpen }: {
   evalRecord: EvalRecordView
   selected: boolean
@@ -569,7 +550,6 @@ function PoolCard({ evalRecord, selected, dragIds, t, onToggle, onOpen }: {
   )
 }
 
-/** Modal displaying the complete details of a rework-pool eval record. */
 function PoolDetailModal({ evalRecord, t, onClose }: {
   evalRecord: EvalRecordView
   t: TranslateNS<'dshManager'>
@@ -622,12 +602,10 @@ function PoolDetailModal({ evalRecord, t, onClose }: {
   )
 }
 
-/** Epoch millis as a locale date-time string. */
 function formatTime(millis: number): string {
   return new Date(millis).toLocaleString()
 }
 
-/** Compact relative timestamp for the card's activity line. */
 function relativeTime(t: TranslateNS<'dshManager'>, at: number): string {
   const minutes = Math.floor((Date.now() - at) / 60_000)
   if (minutes < 1) return t('board.card.time.justNow')
@@ -639,7 +617,6 @@ function relativeTime(t: TranslateNS<'dshManager'>, at: number): string {
   return formatTime(at)
 }
 
-/** One ticket card: primary summary (title, badges, source, project, compact attention prompt); click opens full detail. */
 function TicketCard({ ticket, attentions, t, onOpen, onAnswerAttention }: {
   ticket: TicketView
   attentions: readonly AttentionView[]

@@ -1,15 +1,3 @@
-/**
- * Build-time selection: turn one models.dev provider entry into a preset.
- *
- * Everything here is pure and runs at generation time only — the browser half
- * receives the finished preset. The rules implemented here are the design's
- * R1–R7 (docs/DESIGN.md §4.2): which shapes justify declaring a thinking
- * format, when auto-detection already knows better, which models may travel
- * with a route, and what the reasoning ladder looks like.
- *
- * @module dsh-model-studio/preset-pick
- */
-
 import { switchFormatOf, profileOf, type ReasoningOption, type ReasoningProfile } from './dialect.ts'
 import type { Preset, PresetCompat, PresetModel } from './shared/preset.ts'
 
@@ -21,7 +9,6 @@ export interface ModelsDevReasoningOption {
   readonly max?: number
 }
 
-/** One model entry as models.dev publishes it. */
 export interface ModelsDevModel {
   readonly id: string
   readonly name?: string
@@ -33,7 +20,6 @@ export interface ModelsDevModel {
   readonly modalities?: { readonly input?: readonly string[] }
 }
 
-/** One provider entry as models.dev publishes it. */
 export interface ModelsDevProvider {
   readonly id: string
   readonly name?: string
@@ -44,7 +30,6 @@ export interface ModelsDevProvider {
   readonly models?: Readonly<Record<string, ModelsDevModel>>
 }
 
-/** Providers that serve the chat-completions wire shape this plugin can configure. */
 const OPENAI_COMPATIBLE_NPM: readonly string[] = ['@ai-sdk/openai-compatible', '@ai-sdk/openai']
 
 /**
@@ -101,10 +86,8 @@ const LEVELS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 
 /** Route ids are used as settings keys, so they stay inside a conservative slug set. */
 const ROUTE_ID = /^[a-z0-9][a-z0-9._-]*$/
 
-/** Credential references must name an environment-style identifier. */
 const CREDENTIAL_REF = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/** Whether `detectCompat()` owns this endpoint's dialect. */
 export function isDetectedEndpoint(baseURL: string): boolean {
   const normalized = baseURL.toLowerCase()
   return DETECTED_ENDPOINT_FRAGMENTS.some(fragment => normalized.includes(fragment))
@@ -124,7 +107,6 @@ export function isOpenAiCompatible(provider: ModelsDevProvider): boolean {
   return npm === OPENAI_COMPATIBLE_NPM[1] && /\/v1\/?$/u.test(provider.api.trim())
 }
 
-/** How a model's documented reasoning control is expressed. */
 type ControlClass = 'switch' | 'effort' | 'none'
 
 /**
@@ -140,7 +122,6 @@ export function controlClass(profile: ReasoningProfile): ControlClass {
   return 'none'
 }
 
-/** One candidate model plus the facts selection needs. */
 interface Candidate {
   readonly model: ModelsDevModel
   readonly profile: ReasoningProfile
@@ -212,7 +193,6 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
   for (const level of LEVELS) {
     if (documented.has(level)) efforts[level] = level
   }
-  // A switch-only model still needs one level to name its "on" state.
   if (Object.keys(efforts).length === 1) efforts['high'] = 'high'
   return efforts
 }
@@ -233,9 +213,6 @@ export function compatOf(profile: ReasoningProfile, detected: boolean): PresetCo
   // plugin exists to fix.
   const format = switchFormatOf(profile)
   if (!detected && controlClass(profile) === 'switch' && format !== undefined) compat.thinkingFormat = format
-  // The budget capability is deliberately NOT decided here: it is documented per
-  // model, and a route-level flag would send the field to every model on the
-  // route. {@link presetModelOf} attaches it to the models that take one.
   return compat
 }
 

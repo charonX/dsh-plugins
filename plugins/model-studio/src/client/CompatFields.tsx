@@ -1,10 +1,3 @@
-/**
- * The compatibility controls, shared by the provider-card editor and the model
- * page so both surfaces edit the same fields with the page's own controls.
- *
- * @module dsh-model-studio/client/CompatFields
- */
-
 import type { ReactNode } from 'react'
 import { THINKING_FORMATS } from '../dialect.ts'
 import { DshSelect } from './DshSelect.tsx'
@@ -43,11 +36,6 @@ const KWARGS_PRESETS: readonly { readonly id: string; readonly json: string }[] 
   },
 ]
 
-/**
- * Which preset a kwargs text currently equals.
- * @param text - textarea content.
- * @returns the matching preset id, or `''` for hand-written content.
- */
 function kwargsPresetOf(text: string): string {
   const trimmed = text.trim()
   if (trimmed.length === 0) return ''
@@ -61,25 +49,16 @@ function kwargsPresetOf(text: string): string {
   return ''
 }
 
-/** Props of {@link CompatFields}. */
 export interface CompatFieldsProps {
-  /** Localizer bound to this plugin's namespace. */
   t: Translate
   /** Prefix for control ids, unique per rendered instance. */
   idPrefix: string
   /** Current values; `''` means "leave to auto-detection". */
   draft: CompatDraft
-  /** Whether the controls accept input. */
   disabled: boolean
-  /** Field change callback. */
   onChange(field: keyof CompatDraft, value: string): void
 }
 
-/**
- * Render the compatibility form.
- * @param props - draft, disabled state, and the change callback.
- * @returns the form controls.
- */
 export function CompatFields({ t, idPrefix, draft, disabled, onChange }: CompatFieldsProps): ReactNode {
   return (
     <>
@@ -160,12 +139,6 @@ export function CompatFields({ t, idPrefix, draft, disabled, onChange }: CompatF
   )
 }
 
-/**
- * Localized label for one boolean compat field.
- * @param t - localizer.
- * @param key - field name.
- * @returns the field label.
- */
 function switchLabel(t: Translate, key: (typeof COMPAT_SWITCHES)[number]): string {
   switch (key) {
     case 'supportsDeveloperRole': return t('compatFieldDeveloperRole')

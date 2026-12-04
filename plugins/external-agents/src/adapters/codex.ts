@@ -1,9 +1,3 @@
-/**
- * OpenAI Codex CLI (`codex app-server --listen stdio://`) bidirectional JSON-RPC 2.0 adapter.
- * Isolates managed MCP credentials into a per-task `0o600` `$CODEX_HOME/config.toml`
- * using `bearer_token_env_var` / `env_http_headers` so raw tokens never appear in
- * `argv` or on disk inside `config.toml`.
- */
 import {
   chmodSync,
   copyFileSync,
@@ -447,7 +441,6 @@ export function parseCodexLine(rawLine: string, state: CodexParseState): readonl
   }
   if (!isPlainRecord(parsed)) return []
 
-  // JSON-RPC app-server notification (has `method`, no `id`).
   if (typeof parsed.method === 'string' && !('id' in parsed)) {
     return parseCodexNotification(parsed.method, isPlainRecord(parsed.params) ? parsed.params : {}, state)
   }
@@ -551,7 +544,6 @@ export function parseCodexLine(rawLine: string, state: CodexParseState): readonl
   return events
 }
 
-/** Parse one Codex `app-server` v2 JSON-RPC notification into `ExternalTurnEvent`s. */
 export function parseCodexNotification(
   method: string,
   params: Record<string, unknown>,
@@ -1283,7 +1275,6 @@ export class CodexAdapter implements ExternalAgentAdapter {
     request.signal.addEventListener('abort', onSignalAbort, { once: true })
 
     try {
-      // 1. JSON-RPC initialize -> initialized handshake.
       await sendRequest('initialize', {
         clientInfo: { name: 'dsh-external-agents', title: 'DeepSeek Harness', version: '0.1.0' },
         capabilities: { experimentalApi: true },
@@ -1298,7 +1289,6 @@ export class CodexAdapter implements ExternalAgentAdapter {
         : undefined
       const threadConfig = effortArg !== undefined ? { model_reasoning_effort: effortArg } : null
 
-      // 2. Resume existing thread or start a new one.
       let threadId = ''
       if (request.externalSessionId !== undefined && request.externalSessionId !== '') {
         try {
@@ -1321,7 +1311,6 @@ export class CodexAdapter implements ExternalAgentAdapter {
           if (!(this.options.fallbackOnResumeError ?? true)) {
             throw new ResumeRejectedError(`codex thread/resume failed: ${msg}`)
           }
-          // Fall back to a fresh thread on the same app-server when the prior thread is missing/stale.
           isResumeFallback = true
         }
       }
@@ -1352,7 +1341,6 @@ export class CodexAdapter implements ExternalAgentAdapter {
       state.externalSessionId = threadId
       await request.onEvent({ type: 'session', externalSessionId: threadId })
 
-      // 3. Arm turn gate and send turn/start.
       gateArmed = true
       firstTurnTimer = setTimeout(() => {
         const suffix = lastReconnectReason ? ` (last reconnect: ${lastReconnectReason})` : ''

@@ -94,7 +94,6 @@ import {
 } from './sources/wire-types.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
-  /** Client-facing signatures of the dshManager namespace. */
   interface TypertRemoteNamespaceDshManager {
     summary: (input?: BoardFilter) => Promise<RemoteResult<BoardSummary>>
     ticketList: (input?: BoardFilter) => Promise<RemoteResult<{ readonly tickets: readonly TicketView[] }>>
@@ -181,7 +180,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
-/** Client-side Remote contribution mounted by the Dsh Manager client entry. */
 export const TYPERT_REMOTE = createTypertRemoteInfo(
   {
     package: '@charonx/dsh-manager',

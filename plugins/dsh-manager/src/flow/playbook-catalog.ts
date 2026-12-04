@@ -1,8 +1,3 @@
-/**
- * Playbook discovery & default compilation utilities:
- * scans workspace `skills/playbooks/*.md` (and ancestor/CLI skill dirs) first,
- * falling back to built-in plugin `playbooks/*.md` so defaults never live in TypeScript code.
- */
 import { createHash } from 'node:crypto'
 import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -17,7 +12,6 @@ export const DEFAULT_PLAYBOOK_IDS = ['code-dev', 'bug-fix', 'knowledge-creation'
 const IGNORED_PLAYBOOK_FILES = new Set(['skill.md', 'readme.md'])
 const MAX_ANCESTOR_DEPTH = 6
 
-/** Discovered Playbook record with raw Markdown body preserved for host compilation. */
 export interface DiscoveredPlaybookEntry extends DiscoveredPlaybook {
   readonly content: string
 }
@@ -65,7 +59,6 @@ function parsePlaybookMeta(content: string, fallbackId: string): {
         }
       }
     } catch {
-      // Malformed frontmatter still falls back gracefully to Markdown body extraction.
     }
   }
 
@@ -96,7 +89,6 @@ export async function resolveBuiltinPlaybooksDir(): Promise<string | undefined> 
       const info = await stat(dir)
       if (info.isDirectory()) return dir
     } catch {
-      // Try next layout candidate.
     }
   }
   return undefined
@@ -205,7 +197,6 @@ export async function discoverPlaybooks(cwd?: string): Promise<readonly Discover
   return [...entries.values()]
 }
 
-/** Strip raw Markdown content before sending Playbook catalog metadata across RPC. */
 export function toDiscoveredPlaybookView(entry: DiscoveredPlaybookEntry): DiscoveredPlaybook {
   return {
     id: entry.id,
@@ -239,8 +230,6 @@ export async function loadPlaybookSource(
   const resolvedCwd = cwd === undefined || cwd.trim() === '' ? undefined : resolve(cwd)
   const catalog = await discoverPlaybooks(resolvedCwd)
 
-  // If referencing a managed builtin/portable Playbook (`builtin:x.md` or `skills/playbooks/x.md`),
-  // prefer an exact workspace override with the same id when present.
   const normalizedTarget = normalizePlaybookId(basename(trimmed.replace(/^builtin:/i, '')))
   if (trimmed.startsWith('builtin:') || /^skills\/playbooks\/[^/]+\.md$/i.test(toPosix(trimmed))) {
     const match = catalog.find(item => item.id === normalizedTarget || item.ref === trimmed)
@@ -249,7 +238,6 @@ export async function loadPlaybookSource(
     }
   }
 
-  // Try direct file path (absolute or relative to cwd) before matching catalog entries.
   const directCandidates = isAbsolute(trimmed)
     ? [trimmed]
     : resolvedCwd === undefined ? [resolve(trimmed)] : [resolve(resolvedCwd, trimmed)]

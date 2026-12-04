@@ -1,10 +1,3 @@
-/**
- * DSH `<Menu>`-backed select control shared across manager pages.
- *
- * Replaces raw `<select>` elements so trigger chrome and the portaled dropdown
- * list follow the Host shell's translucent menu surface and `--dsw-alias-*` tokens.
- */
-
 import { useState, type ReactElement } from 'react'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './DshSelect.module.css'
@@ -26,11 +19,6 @@ export interface DshSelectProps {
   readonly className?: string
 }
 
-/**
- * Render a DSH-native dropdown backed by `<Menu portal>`.
- * @param props - current value, option list, and optional trigger class/id.
- * @returns the trigger + portaled DSH menu.
- */
 export function DshSelect({
   id,
   value,

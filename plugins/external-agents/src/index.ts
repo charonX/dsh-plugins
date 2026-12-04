@@ -1,10 +1,3 @@
-/**
- * Host entry point for `@charonx/dsh-external-agents`:
- * provides the `externalAgents` TypertRemoteService, manages durable per-CLI
- * configuration & subscription quota snapshots, attaches the `agent/pre-step`
- * external turn driver, and shares the same adapters with `ctx.subagents` and
- * `dsh-manager` flow catalogs without registering fake LLM providers or presets.
- */
 import { existsSync } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
@@ -172,7 +165,6 @@ export class ExternalAgentsService extends TypertRemoteService {
     const getSubprocess = (): SubprocessRuntime | undefined => this.ctx.get('subprocess') as SubprocessRuntime | undefined
     this.catalog = new ExternalAgentCatalog(adapters, getSubprocess, this.quotaStore)
 
-    // Probe available external CLIs asynchronously so host startup stays non-blocking.
     void this.catalog.refreshAll().catch(() => {})
 
     if (registerSubagentsFlag) {
@@ -639,10 +631,6 @@ export class ExternalAgentsService extends TypertRemoteService {
     return this.readState(input.sessionId)
   }
 
-  /**
-   * Host-facing catalog query for sibling plugins (e.g. `dsh-manager`),
-   * optionally forcing a fresh CLI probe.
-   */
   async listAgentCatalog(options?: {
     readonly refresh?: boolean
     readonly signal?: AbortSignal

@@ -1,14 +1,3 @@
-/**
- * The plugin's settings page: everything this plugin edits, in one place.
- *
- * Nothing is injected into the official Models page any more. This page owns:
- * adding a route from a snapshot preset, the gateway-level compat block of each
- * route, and the per-model overrides inside it. Rows come from the settings
- * describe mirror, so what is listed is what dispatch uses.
- *
- * @module dsh-model-studio/client/ModelOverridesPage
- */
-
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Preset, PresetCatalog } from '../shared/preset.ts'
 import { CompatFields } from './CompatFields.tsx'
@@ -40,35 +29,19 @@ import {
   rowActionStyle,
 } from './tokens.ts'
 
-/** Props of {@link ModelOverridesPage}. */
 export interface ModelOverridesPageProps {
-  /** Localizer bound to this plugin's namespace. */
   t: Translate
-  /** Loaded routes with their declared models. */
   routes: readonly ModelRouteView[]
-  /** Whether a provider namespace is served. */
   available: boolean
-  /** Whether the settings document accepts writes. */
   writable: boolean
-  /** Snapshot catalogue offered by the preset dialog. */
   catalog: PresetCatalog
-  /** Route ids the page already knows, for the preset conflict check. */
   knownRouteIds: ReadonlySet<string>
-  /** Set when the provider directory could not be read. */
   presetsUnavailable?: boolean
-  /** Writer for model-level overrides. */
   onSaveModel(path: readonly string[], ops: PathOp[]): Promise<CompatSaveResult>
-  /** Writer for a route's gateway-level compat block. */
   onSaveRoute(path: readonly string[], ops: PathOp[]): Promise<CompatSaveResult>
-  /** Writer for a whole preset. */
   onApplyPreset(preset: Preset): Promise<PresetApplyResult>
 }
 
-/**
- * Render the model-studio page.
- * @param props - loaded routes, write capability, catalogue, and writers.
- * @returns the settings page body.
- */
 export function ModelOverridesPage(props: ModelOverridesPageProps): ReactNode {
   const { t, routes, available, writable, catalog, knownRouteIds, presetsUnavailable = false } = props
   const [presetOpen, setPresetOpen] = useState(false)
@@ -119,7 +92,6 @@ export function ModelOverridesPage(props: ModelOverridesPageProps): ReactNode {
   )
 }
 
-/** Props of one route group. */
 interface RouteGroupProps {
   t: Translate
   route: ModelRouteView
@@ -128,11 +100,6 @@ interface RouteGroupProps {
   onSaveRoute(path: readonly string[], ops: PathOp[]): Promise<CompatSaveResult>
 }
 
-/**
- * Render one route: its gateway-level compat block and its models.
- * @param props - route, write state, and the writers.
- * @returns the route group.
- */
 function RouteGroup({ t, route, disabled, onSaveModel, onSaveRoute }: RouteGroupProps): ReactNode {
   return (
     <div style={groupStyle}>
@@ -159,7 +126,6 @@ function RouteGroup({ t, route, disabled, onSaveModel, onSaveRoute }: RouteGroup
   )
 }
 
-/** Props of the route-level compat disclosure. */
 interface RouteCompatProps {
   t: Translate
   route: ModelRouteView
@@ -167,11 +133,6 @@ interface RouteCompatProps {
   onSave(path: readonly string[], ops: PathOp[]): Promise<CompatSaveResult>
 }
 
-/**
- * Render one route's gateway-level compat block behind a disclosure.
- * @param props - route, write state, and the writer.
- * @returns the disclosure.
- */
 function RouteCompat({ t, route, disabled, onSave }: RouteCompatProps): ReactNode {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<CompatDraft>(() => compatDraftOf(route.storedCompat))
@@ -245,28 +206,20 @@ function RouteCompat({ t, route, disabled, onSave }: RouteCompatProps): ReactNod
   )
 }
 
-/** Props of one model row. */
 interface ModelRowProps {
   t: Translate
   model: ModelEntryView
-  /** Whether this is the first row of its group (no leading rule). */
   first: boolean
   disabled: boolean
   onSave(path: readonly string[], ops: PathOp[]): Promise<CompatSaveResult>
 }
 
-/**
- * Render one model entry with its optional override editor.
- * @param props - model, write state, and the writer.
- * @returns the row.
- */
 function ModelRow({ t, model, first, disabled, onSave }: ModelRowProps): ReactNode {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<CompatDraft>(() => compatDraftOf(model.storedCompat))
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<{ readonly kind: 'info' | 'error'; readonly text: string } | undefined>(undefined)
 
-  // A reloaded document replaces the draft rather than merging stale values.
   useEffect(() => {
     setDraft(compatDraftOf(model.storedCompat))
   }, [model.storedCompat])
@@ -351,11 +304,6 @@ function ModelRow({ t, model, first, disabled, onSave }: ModelRowProps): ReactNo
   )
 }
 
-/**
- * Render an unexpected failure for the status line.
- * @param failure - thrown value.
- * @returns operator-facing text.
- */
 function describe(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure)
 }

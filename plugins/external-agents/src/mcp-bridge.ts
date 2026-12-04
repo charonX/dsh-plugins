@@ -1,8 +1,3 @@
-/**
- * Ephemeral loopback Streamable-HTTP MCP server exposing enabled DSH host
- * plugin tools (Dsh Manager tools, scheduling tools, and any tool the user
- * opts into in settings) to third-party CLIs.
- */
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'

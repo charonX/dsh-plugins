@@ -1,16 +1,3 @@
-/**
- * Thinking dialect inference: which pi-ai `thinkingFormat` a route probably
- * speaks, ordered so a probe finds the answer in as few requests as possible.
- *
- * The input is the model metadata's `reasoning_options` (models.dev vocabulary):
- * `toggle` means the gateway switches thinking with a bare boolean, `effort`
- * means it takes a named level, and `budget_tokens` means it takes a token
- * budget. That shape narrows the candidate list; it does not identify the exact
- * wire spelling, which only a probe can confirm.
- *
- * @module dsh-model-studio/dialect
- */
-
 /** Every `thinkingFormat` the harness adapter accepts, mirroring `SUPPORTED_THINKING_FORMATS`. */
 export const THINKING_FORMATS = [
   'openai',
@@ -26,7 +13,6 @@ export const THINKING_FORMATS = [
   'ant-ling',
 ] as const
 
-/** One accepted `thinkingFormat`. */
 export type ThinkingFormat = (typeof THINKING_FORMATS)[number]
 
 /** One `reasoning_options` entry as models.dev publishes it. */
@@ -35,23 +21,18 @@ export type ReasoningOption =
   | { readonly type: 'effort'; readonly values?: readonly string[] }
   | { readonly type: 'budget_tokens'; readonly min?: number; readonly max?: number }
 
-/** What one model's metadata says about how its thinking is controlled. */
 export interface ReasoningProfile {
   /** Control shapes the model documents; empty means it does not reason. */
   readonly shapes: readonly ('toggle' | 'effort' | 'budget')[]
   /** Named levels the model documents, least to greatest. */
   readonly effortValues: readonly string[]
-  /** Documented token budget, when the model takes one. */
   readonly budget?: { readonly min?: number; readonly max?: number }
 }
 
-/** A compat block this profile suggests trying first. */
 export interface CompatSuggestion {
-  /** Format to declare on the route, when the profile narrows to one first choice. */
   readonly thinkingFormat?: ThinkingFormat
   /** Whether the route documents a token budget, so the budget field can be sent. */
   readonly supportsThinkingTokenBudget?: boolean
-  /** Documented budget range. */
   readonly budget?: { readonly min?: number; readonly max?: number }
 }
 

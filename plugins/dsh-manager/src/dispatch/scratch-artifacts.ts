@@ -1,9 +1,3 @@
-/**
- * Shared scratch directory resolution for pipeline stages: keeps intermediate
- * process artifacts (`design.md`, `repro-red.log`, `test-report.log`,
- * `review-report.md`, `verify/`) outside git worktrees so worktree cleanup
- * never destroys evidence and downstream stages read from one stable path.
- */
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -42,10 +36,6 @@ export function findScratchTasksRoot(basePath: string): string | undefined {
   return undefined
 }
 
-/**
- * Extract an explicit `.../scratch/tasks/<slug>` directory when referenced in
- * a ticket's scope or acceptance criteria (for example, `align-card.md`).
- */
 export function extractScratchTaskDirFromText(text: string | undefined, basePath?: string): string | undefined {
   if (text === undefined || text.trim() === '') return undefined
   const absMatch = /(\/[^\s"'`<>()]*?\/scratch\/tasks\/[A-Za-z0-9._-]+)/.exec(text)
@@ -58,10 +48,6 @@ export function extractScratchTaskDirFromText(text: string | undefined, basePath
   return root === undefined ? undefined : join(root, slug)
 }
 
-/**
- * Extract an explicit `.../scratch/prototypes/<slug>` directory when referenced in
- * a ticket's scope or acceptance criteria for backward compatibility with standalone prototypes.
- */
 export function extractScratchPrototypeDirFromText(text: string | undefined, basePath?: string): string | undefined {
   if (text === undefined || text.trim() === '') return undefined
   const absMatch = /(\/[^\s"'`<>()]*?\/scratch\/prototypes\/[A-Za-z0-9._-]+)/.exec(text)

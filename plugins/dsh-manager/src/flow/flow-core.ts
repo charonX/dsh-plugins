@@ -1,30 +1,18 @@
-/**
- * The flow core: aggregate one ticket's pipeline walk out of the tickets'
- * flow annotations, and render the walk's current state as markdown. The
- * chain has no storage of its own — the walk lives in the follow-up links
- * and the per-ticket flow annotations (the team model's 流程记录).
- */
 import type { TicketRecord, TicketFlow } from '../board-domain.ts'
 
-/** One ticket that carries a flow annotation. */
 export type FlowTicket = TicketRecord & { readonly flow: TicketFlow }
 
-/** One stage of the walk as the timeline sees it. */
 export interface FlowStageView {
   readonly ticketId: string
   readonly title: string
   readonly state: TicketRecord['state']
   /** The zero-based stage index in the pipeline. */
   readonly stageIndex: number
-  /** The crew member display name for this stage, when known. */
   readonly memberName?: string
-  /** The last ready report's message, when a dispatch produced one. */
   readonly readyReport?: string
-  /** The presented deliverable paths of this stage's dispatches. */
   readonly deliverables?: readonly string[]
 }
 
-/** One walk's aggregated progress. */
 export interface FlowTimelineView {
   /** The walk's root: the ticket the steward routed and annotated first. */
   readonly rootTicketId: string
@@ -33,16 +21,12 @@ export interface FlowTimelineView {
   readonly stageCount: number
   /** The chain's stage tickets, ordered by stage index. */
   readonly stages: readonly FlowStageView[]
-  /** The stages the human approved to skip, with the steward's reasons. */
   readonly skipped: readonly { readonly stageIndex: number; readonly reason: string }[]
-  /** The skip decision awaiting the human's approval, when one is pending. */
   readonly pendingSkip?: { readonly stageIndex: number; readonly reason: string }
 }
 
-/** The resolved chain behind one flow ticket. */
 export interface FlowChain {
   readonly root: FlowTicket
-  /** The chain's tickets from the root on, each carrying its stage's flow. */
   readonly stages: readonly FlowTicket[]
 }
 
@@ -54,7 +38,6 @@ export interface FlowChain {
  */
 export function flowChain(records: readonly TicketRecord[], id: string): FlowChain | undefined {
   const byId = new Map(records.map(record => [record.id, record]))
-  // Walk up to the chain head; a cycle guard keeps a corrupted link loop bounded.
   let current = byId.get(id)
   const visited = new Set<string>()
   while (current?.followUpOf !== undefined && !visited.has(current.id)) {
@@ -65,7 +48,6 @@ export function flowChain(records: readonly TicketRecord[], id: string): FlowCha
   }
   if (current === undefined || current.flow === undefined) return undefined
   const root = current as FlowTicket
-  // Follow the walk downward: the only flow-annotated child each ticket minted.
   const stages: FlowTicket[] = [root]
   let cursor: FlowTicket = root
   for (;;) {
@@ -134,7 +116,6 @@ export function flowTimelineOf(
   }
 }
 
-/** Render one walk's progress as the markdown mirror's body. */
 export function renderFlowMarkdown(view: FlowTimelineView): string {
   const done = view.stages.filter(stage => stage.state === 'ended').length
   const lines: string[] = [

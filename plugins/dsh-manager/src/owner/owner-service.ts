@@ -1,13 +1,3 @@
-/**
- * The owner runtime: one durable Agent session per ticket.
- *
- * The owner session is the coordinator a playbook describes. It reads the
- * playbook prose, spawns subagents for the work, asks the human through
- * `ask_user`, and closes through `finish_ticket`. The runtime owns every
- * state transition (`owner-state.json`), so a crash never leaves a ticket
- * that claims work it did not do; it never executes a step list, because
- * there is none.
- */
 import { existsSync, realpathSync } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -73,7 +63,6 @@ export interface OwnerSessionView {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** One owner session per ticket: playbook plan, subagent coordination, asks. */
     dshManagerOwner: DshManagerOwner
   }
 }
@@ -102,7 +91,6 @@ export class DshManagerOwner extends Service {
     return (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('dshManagerNotifications') as OwnerNotificationsPort | undefined
   }
 
-  /** Register the owner preset and resume tickets a previous process left running. */
   protected async [Service.init](): Promise<void> {
     const unregister = await this.ctx.agentPresets.register({
       id: OWNER_PRESET_ID,
@@ -129,10 +117,9 @@ export class DshManagerOwner extends Service {
         if (ticket.ownerSessionId === undefined || ticket.state !== 'running') continue
         void this.recover(ticket)
       }
-    } catch { /* board not mounted yet: recovery runs on the first routed ticket */ }
+    } catch {  }
   }
 
-  /** Track a background turn so disposal can settle it before the handles close. */
   private track(run: Promise<void>): void {
     this.runs.add(run)
     void run.catch(error => {
@@ -141,7 +128,6 @@ export class DshManagerOwner extends Service {
     }).finally(() => { this.runs.delete(run) })
   }
 
-  /** Start the owner turn for one ticket (ticket creation calls this). */
   async startTicket(ticketId: string): Promise<OwnerSessionView> {
     const ticket = this.requireTicket(ticketId)
     const prepared = await this.ensureAgent(ticket)
@@ -169,7 +155,6 @@ export class DshManagerOwner extends Service {
     return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
 
-  /** Hand the owner a follow-up message (human answer, child finished). */
   async continueTicket(ticketId: string, message: string): Promise<OwnerSessionView> {
     const ticket = this.requireTicket(ticketId)
     const prepared = await this.ensureAgent(ticket)
@@ -181,7 +166,6 @@ export class DshManagerOwner extends Service {
     return { ticketId: ticket.id, sessionId: prepared.sessionId, phase: 'running' }
   }
 
-  /** Answer a pending attention and hand the answer to the owner session. */
   async answerTicketAttention(attentionId: string, answer: string): Promise<void> {
     const record = await answerAttention(this.board.attentionStore(), attentionId, answer, Date.now())
     if (record === undefined) return
@@ -190,7 +174,6 @@ export class DshManagerOwner extends Service {
     await this.continueTicket(ticket.id, `用户回答：${answer}`)
   }
 
-  /** Crash recovery: mark interrupted and hand the owner a resume hint. */
   private async recover(ticket: TicketRecord): Promise<void> {
     try {
       const prepared = await this.ensureAgent(ticket)
@@ -313,7 +296,6 @@ export class DshManagerOwner extends Service {
       const dispose = this.ctx.sandboxPolicy.registerWritableRoot(session, realpathSync(dir))
       this.ctx.effect(() => dispose, `dsh-manager: owner writable root ${dir}`)
     } catch {
-      // A denied root is not fatal: the owner still runs, its scratch writes land elsewhere.
     }
   }
 
@@ -331,7 +313,6 @@ export class DshManagerOwner extends Service {
         source: { kind: 'user' },
       })
     } catch {
-      // Title is cosmetic; a session without one still works.
     }
   }
 
@@ -341,7 +322,6 @@ export class DshManagerOwner extends Service {
       await self.ctx.agentPresets.mount(agentCtx, OWNER_PRESET_ID)
       agentCtx.tools.register(self.askTool(ticket))
       agentCtx.tools.register(self.finishTool(ticket))
-      // Keep the id in scope for diagnostics.
       void sessionId
     }
   }
@@ -444,7 +424,6 @@ export class DshManagerOwner extends Service {
     }
   }
 
-  /** The most recent node the owner dispatched, for the board's current-step line. */
   private lastChildOf(session: ReturnType<Context['sessions']['get']>): string | undefined {
     if (session === undefined) return undefined
     const start = session.snapshotEvents().findLast((event: SessionEvent) => (event.type as string) === 'subagent/catalog')

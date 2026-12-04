@@ -1,7 +1,3 @@
-/**
- * Shared domain types for @charonx/dsh-external-agents.
- */
-
 export type ExternalAgentId = 'agy' | 'claude-code' | 'pi' | 'codex' | 'cursor'
 export type SessionAgentId = 'native' | ExternalAgentId
 
@@ -44,7 +40,6 @@ export interface AgentModelOption {
   readonly name: string
 }
 
-/** One selectable reasoning effort the agent CLI accepts. */
 export interface AgentReasoningEffort {
   readonly id: string
   readonly name: string
@@ -115,11 +110,9 @@ export interface ExternalAgentSettings {
   readonly customModels?: readonly AgentModelOption[]
 }
 
-/** One host tool the MCP bridge can pass through to third-party CLIs. */
 export interface HostToolOption {
   readonly name: string
   readonly description: string
-  /** Member of the stable default passthrough set. */
   readonly isDefault: boolean
   /** Effective state after applying persisted overrides to the default. */
   readonly enabled: boolean

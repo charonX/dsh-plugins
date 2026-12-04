@@ -1,7 +1,3 @@
-/**
- * Shared adapter contract, CLI executable resolution, and process helpers for
- * third-party coding agents.
- */
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
@@ -133,7 +129,6 @@ export interface ExternalTurnOutcome {
    * one). Omitted only for simple/legacy adapters.
    */
   readonly terminalConfirmed?: boolean
-  /** Optional diagnostic message when a stream fails closed. */
   readonly error?: string
   /**
    * Positive evidence that the CLI/ACP runtime rejected the supplied
@@ -382,7 +377,6 @@ export function buildExternalSubprocessEnv(
   return envPatch
 }
 
-/** A single NDJSON stdout line exceeded the configured byte cap. */
 export class NdjsonLineOverflowError extends Error {
   readonly code = 'NDJSON_LINE_TOO_LONG'
   constructor(maxBytes: number) {
@@ -394,7 +388,6 @@ export class NdjsonLineOverflowError extends Error {
 /** Historic alias used by the codex/claude/pi adapters. */
 export const ResumeRejectedError = ExternalResumeRejectedError
 
-/** Build a sanitized child environment (alias of the shared builder). */
 export function buildSanitizedChildEnv(
   extra?: Readonly<Record<string, string | undefined>>,
   ambientEnv: NodeJS.ProcessEnv = process.env,
@@ -557,14 +550,12 @@ export async function resolveAgentExecutable(
         return await subprocess.resolveExecutable(candidate, undefined, signal)
       } catch {
         if (signal?.aborted) throw primaryError
-        // Continue trying fallback directories.
       }
     }
     throw primaryError
   }
 }
 
-/** Read a short single-line version banner via `<bin> --version`. */
 export async function probeAgentVersion(
   subprocess: SubprocessRuntime,
   executablePath: string,
@@ -593,7 +584,6 @@ export async function probeAgentVersion(
   }
 }
 
-/** Consume an NDJSON stdout stream line-by-line until EOF. */
 export async function readNdjsonLines(
   handle: SubprocessHandle,
   onLine: (line: string) => void | Promise<void>,
@@ -627,7 +617,6 @@ export async function readNdjsonLines(
   if (buffer.trim() !== '') await onLine(buffer)
 }
 
-/** Normalize arbitrary tool result payloads into readable string text. */
 export function stringifyToolPayload(value: unknown): string {
   if (value === undefined || value === null) return ''
   if (typeof value === 'string') return value
@@ -685,13 +674,11 @@ export function normalizeModelList(models: readonly AgentModelOption[]): readonl
 
 const MAX_COMMAND_DESCRIPTION_CHARS = 240
 
-/** Read a non-negative finite integer from an untrusted numeric payload field. */
 export function nonNegativeInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
   return Math.round(value)
 }
 
-/** Read a positive finite integer (e.g. context window tokens) from an untrusted field. */
 export function positiveInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
   return Math.round(value)

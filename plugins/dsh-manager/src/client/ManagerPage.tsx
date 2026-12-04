@@ -1,4 +1,3 @@
-/** The single manager panel: one sidebar entry whose tabs hold every page. */
 import { useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -30,16 +29,12 @@ import type { UiSettingsInjected } from './ui-settings-source.ts'
 import type { ImSettingsInjected } from './im-settings-source.ts'
 import css from './ManagerPage.module.css'
 
-
-/** Every source the tabbed panel reads, merged into one slot injection. */
 export type ManagerInjected = BoardInjected & NotificationsInjected & ConnectionsInjected
   & MappingsInjected & TriggersInjected & EvalsInjected & StewardInjected
   & UiSettingsInjected & ImSettingsInjected & FlowInjected & TeamConfigInjected & PolicyInjected
 
-/** Manager panel props derived from the framework and the merged sources. */
 export type ManagerPageProps = PropsRuntime<'main'> & InjectFace<ManagerInjected> & PropsLocale<'dshManager'>
 
-/** Render the tabbed manager: the heading, the tab list, and the active page. */
 export function ManagerPage(props: ManagerPageProps) {
   const { t } = props
   const [tab, setTab] = useState<ManagerTab>(() => loadManagerTab())

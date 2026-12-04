@@ -1,10 +1,3 @@
-/**
- * UI registration for the manager panel: ONE sidebar entry whose tabbed page
- * holds every facet (board, steward, eval records/policy, and the
- * settings stack). Split from the client entry so slot-tier tests can mount
- * the UI against a scripted Remote namespace without the generated-contribution
- * mount.
- */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -29,20 +22,16 @@ import { createUiSettingsSource } from './ui-settings-source.ts'
 import { createImSettingsSource } from './im-settings-source.ts'
 import { en, NS, zh } from './locales.ts'
 
-/** Identity shared by the sidebar entry and its main-slot occupant. */
 export const PANEL_ID = 'dsh-manager-board' as MainPanelId
 
-/** Services the UI registration reads; also the slot-tier test's inject list. */
 export const UI_INJECT = ['remote.dshManager', 'slots', 'locale']
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    /** Board and connections page copy. */
     'dshManager': keyof typeof zh
   }
 }
 
-/** Register the dictionary, the tabbed panel, and the single navigation entry on the caller's fiber. */
 export function registerUi(ctx: ClientContext): void {
   // Resolve the namespaced Remote once, inside the caller's UI_INJECT grant:
   // every read fires later from a React callback, where a fresh
@@ -51,11 +40,6 @@ export function registerUi(ctx: ClientContext): void {
   // The captured service object's methods close over the mounted transport,
   // so calls after the grant window need no context resolution.
   const dsh = ctx.remote.dshManager
-  // The panel's display name: the localized default, or the user's custom
-  // name from the UI settings. The custom name overlays `app.title` in every
-  // dictionary before registration — the sidebar label thunk and the page
-  // headings both read it, and re-registering republishes the locale so live
-  // surfaces re-render.
   let customTitle: string | undefined
   let disposeDictionaries: (() => void) | undefined
   const registerDictionaries = (): void => {
@@ -74,8 +58,6 @@ export function registerUi(ctx: ClientContext): void {
     registerDictionaries()
     return () => disposeDictionaries?.()
   }, 'dsh-manager: dictionaries')
-  // The custom name loads at registration, not at the settings tab: the
-  // sidebar shows it from the first paint after the read lands.
   void (async () => {
     const result = await dsh.uiSettings()
     if (result.ok) applyTitle(result.value?.settings.title)
@@ -170,7 +152,6 @@ export function registerUi(ctx: ClientContext): void {
       return result.ok
     },
     readAttentions: async () => {
-      // The descriptor declares one parameter; pass the empty filter explicitly.
       const result = await dsh.attentionList({})
       return result.ok ? result.value?.attentions.filter(attention => attention.status === 'pending') : undefined
     },
@@ -226,8 +207,6 @@ export function registerUi(ctx: ClientContext): void {
     ...(typeof dsh.stewardResume === 'function'
       ? { resume: async () => await dsh.stewardResume() }
       : {}),
-    // The status rides a faster cadence than the feeds: the busy dot is the
-    // steward's live "working or resting" signal.
     pollMs: 3000,
   })
   const uiSettingsSource = createUiSettingsSource({
@@ -291,9 +270,6 @@ export function registerUi(ctx: ClientContext): void {
     list: async () => await dsh.policyList(),
     update: async input => await dsh.policyUpdate(input),
   })
-  // One main-slot occupant: the tabbed panel reads every source through one
-  // injection. Each source subscribes (and starts polling) only while its tab
-  // renders, so idle tabs cost no reads.
   ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
@@ -311,7 +287,6 @@ export function registerUi(ctx: ClientContext): void {
       ...flowSource,
       ...teamConfigSource,
       ...policySource,
-      // The sources each carry a `hooks` seat; the merge keeps all of them.
       hooks: {
         ...boardSource.hooks,
         ...notificationsSource.hooks,

@@ -1,5 +1,3 @@
-/** The IM settings source: dsh-im availability, bots/targets discovery, binding, and test delivery. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   ImBotOption,

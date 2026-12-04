@@ -1,14 +1,6 @@
-/**
- * Source-session handoff snapshot written next to a ticket's scratch dir.
- *
- * The prompt carries only a bounded excerpt plus a pointer; the full record
- * stays on disk so the owner can read it when needed without inflating every
- * dispatch prompt. The file is owner-readable-only and replaced atomically.
- */
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** Maximum characters copied into the excerpt section of the prompt. */
 export const MAX_EXCERPT_CHARS = 1_200
 /** Hard cap for the whole snapshot file; larger transcripts are cut with a marker. */
 export const MAX_SNAPSHOT_BYTES = 256 * 1024
@@ -24,7 +16,6 @@ export interface SourceContextSnapshot {
   readonly truncated: boolean
 }
 
-/** Prompt lines that point at the snapshot instead of restating the conversation. */
 export function renderHandoffPointer(path: string): readonly string[] {
   return ['源会话快照：', `${path}（只读，完整记录以该文件为准）`]
 }
@@ -39,7 +30,6 @@ function clip(text: string, max: number): { readonly text: string; readonly cut:
   return { text: `${chars.slice(0, max).join('')}…[source-context: excerpt truncated]`, cut: true }
 }
 
-/** Render the durable snapshot: header, bounded excerpt, and the read-me instruction. */
 export function renderSourceContext(input: { readonly turns: readonly SourceTurn[]; readonly sessionId?: string }): string {
   const lines = ['# Source session context', '']
   if (input.sessionId !== undefined) lines.push(`Source session: ${input.sessionId}`, '')
@@ -81,7 +71,6 @@ export function writeSourceContext(scratchDir: string, content: string): SourceC
   return { path, bytes: Buffer.byteLength(body, 'utf8'), truncated }
 }
 
-/** Structural view of a session's event log; keeps this module free of harness types. */
 export interface SnapshotSessionLike {
   snapshotEvents(): readonly {
     readonly type: string
@@ -101,7 +90,6 @@ function textOf(blocks: readonly { readonly type?: string; readonly text?: strin
     .replace(/\s+/g, ' ')
 }
 
-/** Collect the human turns and assistant text a snapshot should carry. */
 export function extractSourceTurns(session: SnapshotSessionLike): SourceTurn[] {
   const turns: SourceTurn[] = []
   if (typeof session.snapshotEvents !== 'function') return turns

@@ -1,18 +1,9 @@
-/**
- * The GitLab pipeline poller: one REST v4 sweep of the watched projects'
- * failed pipelines. Only failures produce triggers — a green pipeline is
- * noise for the board. The pipeline id is the change fingerprint, so a
- * repeated poll never duplicates a trigger and a re-run (a new pipeline id)
- * produces a fresh one; every pipeline of a project joins that project's
- * Thread.
- */
 import type { ConnectionAuth } from '../connections/wire-types.ts'
 import type { IncomingTrigger } from '../triggers/trigger-core.ts'
 import type { PollResult } from './jira-poller.ts'
 
 export type { PollResult } from './jira-poller.ts'
 
-/** The pipeline fields the poller maps. */
 interface GitLabPipeline {
   readonly id?: unknown
   readonly iid?: unknown
@@ -96,7 +87,6 @@ export async function pollGitLabPipelines(
   }
 }
 
-/** One HTTP status mapped onto the structured failure. */
 function mapFailure(status: number, retryAfterMs?: number): PollResult {
   if (status === 401) return { ok: false, reason: 'invalid-credentials', detail: 'the instance rejected the credential (HTTP 401)' }
   if (status === 403) return { ok: false, reason: 'insufficient-permission', detail: 'the credential is valid but lacks permission (HTTP 403)' }

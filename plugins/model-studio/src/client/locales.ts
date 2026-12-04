@@ -1,14 +1,3 @@
-/**
- * Web Client copy owned by the model-studio namespace.
- *
- * The English dictionary defines the key domain; the Chinese one is checked
- * against it. Nothing here is concatenated at runtime, so a missing key fails
- * the build instead of rendering a blank label.
- *
- * @module dsh-model-studio/client/locales
- */
-
-/** English dictionary; its keys define the namespace's key domain. */
 export const en = {
   extension: 'Extension',
   extensionOwner: 'model-studio',
@@ -82,13 +71,10 @@ export const en = {
   compatSourceAuto: 'auto',
 } as const
 
-/** One dictionary key. */
 export type MessageKey = keyof typeof en
 
-/** Localizer handed to this plugin's surfaces. */
 export type Translate = (key: MessageKey, params?: Record<string, string | number>) => string
 
-/** Chinese dictionary, checked against the English key set. */
 export const zh: Record<MessageKey, string> = {
   extension: '扩展',
   extensionOwner: 'model-studio',

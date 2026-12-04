@@ -1,31 +1,13 @@
-/**
- * The session governor: the single gate every automatically created agent
- * session passes through.
- *
- * It exists because a session that "finished" can still have produced nothing:
- * a quota banner, a timed-out turn, or a model that never called the tool the
- * turn existed for. When that turn is retried from a 5 s tick with no budget,
- * one missing artifact becomes thousands of sessions. So the governor enforces
- * three gates before a session is created — concurrency, attempt budget, and
- * hourly rate — and classifies how the turn ended so "no artifact" is a
- * failure, not a silent success.
- */
 import { randomUUID } from 'node:crypto'
 import type { SessionAttemptRecord, SessionLedgerRecord, SessionTurnOutcome } from './session-domain.ts'
 
-/** Everything a turn can burn before it is refused; all three gates are per process policy. */
 export interface SessionGuardPolicy {
-  /** Inconclusive/failed turns allowed for one `(kind, entity)` before refusing. */
   readonly maxAttempts: number
-  /** Session starts allowed per hour for one kind. */
   readonly perKindPerHour: number
-  /** Session starts allowed per hour across every kind. */
   readonly globalPerHour: number
-  /** What a rate breach does: stop the steward, or only refuse this turn. */
   readonly onRateBreach: 'pause' | 'refuse'
 }
 
-/** Conservative defaults: three tries, then a human; 60/h per kind, 300/h overall. */
 export const DEFAULT_SESSION_GUARD_POLICY: SessionGuardPolicy = {
   maxAttempts: 3,
   perKindPerHour: 60,
@@ -33,10 +15,8 @@ export const DEFAULT_SESSION_GUARD_POLICY: SessionGuardPolicy = {
   onRateBreach: 'pause',
 }
 
-/** Why a session was refused before it was created. */
 export type SessionRefusalReason = 'concurrent' | 'attempts-exhausted' | 'rate-limited'
 
-/** Refusal detail handed to the attention/audit hook. */
 export interface SessionRefusal {
   readonly kind: string
   readonly entityId: string
@@ -62,7 +42,6 @@ export class SessionInconclusiveError extends Error {
   constructor(
     readonly kind: string,
     readonly entityId: string,
-    /** The attempt number this inconclusive turn consumed. */
     readonly attempts: number,
   ) {
     super(`${kind} turn for ${entityId} finished without producing its artifact`)
@@ -70,17 +49,14 @@ export class SessionInconclusiveError extends Error {
   }
 }
 
-/** Durable port the governor writes through; implemented over storage-domain. */
 export interface SessionAttemptStore {
   getAttempt(key: string): SessionAttemptRecord | undefined
   putAttempt(record: SessionAttemptRecord): Promise<void>
   deleteAttempt(key: string): Promise<void>
   appendLedger(record: SessionLedgerRecord): Promise<void>
-  /** Every ledger line, for the watchdog's audit. */
   listLedger(): readonly SessionLedgerRecord[]
 }
 
-/** Classify a thrown turn failure into the outcome the governor records. */
 export function classifySessionFailure(error: unknown): SessionTurnOutcome {
   const message = error instanceof Error ? error.message : String(error)
   if (/\btimed out\b|timeout/i.test(message)) return 'timeout'
@@ -92,23 +68,17 @@ export function classifySessionFailure(error: unknown): SessionTurnOutcome {
   return 'crashed'
 }
 
-/** One turn the governor admitted. */
 export interface SessionTurnRequest<T> {
   /** Turn kind; also the rate-limit bucket. */
   readonly kind: string
-  /** Ticket/dispatch/node the turn belongs to. */
   readonly entityId: string
-  /** The DSH session the turn creates, when known up front. */
   readonly sessionId?: string
-  /** Rendered prompt id, when the caller records prompts. */
   readonly promptId?: string
   /** Whether the turn produced its artifact; checked after the body resolves. */
   readonly produced?: () => boolean
-  /** Create the session and run the turn. */
   readonly body: () => Promise<T>
 }
 
-/** Hooks the host wires to attentions and to the steward's pause switch. */
 export interface SessionGovernorHooks {
   /** Called for every refusal (already counted and logged by the governor). */
   readonly onRefused?: (refusal: SessionRefusal) => void
@@ -118,7 +88,6 @@ export interface SessionGovernorHooks {
   readonly onTurnEnd?: (turn: { readonly kind: string; readonly entityId: string; readonly outcome: SessionTurnOutcome }) => void
 }
 
-/** Construction options: store, live policy, clock, and hooks. */
 export interface SessionGovernorOptions extends SessionGovernorHooks {
   readonly store: SessionAttemptStore
   /** Resolved per call so a UI settings change applies without a restart. */
@@ -129,13 +98,6 @@ export interface SessionGovernorOptions extends SessionGovernorHooks {
 const HOUR_MS = 60 * 60 * 1000
 const MAX_DETAIL = 400
 
-/**
- * Admit, run, and settle one automatic session turn.
- *
- * The governor is deliberately not a Cordis service: the steward and the
- * executor each own one, sharing the same durable store, so the audit can read
- * one ledger.
- */
 export class SessionGovernor {
   private readonly active = new Set<string>()
   private starts: { readonly at: number; readonly kind: string }[] = []
@@ -214,7 +176,6 @@ export class SessionGovernor {
     this.starts.push({ at: now, kind })
   }
 
-  /** Live admission state, for the audit and tests. */
   snapshot(now: number = Date.now()): { readonly active: readonly string[]; readonly startsLastHour: number } {
     this.prune(now)
     return { active: [...this.active], startsLastHour: this.starts.length }

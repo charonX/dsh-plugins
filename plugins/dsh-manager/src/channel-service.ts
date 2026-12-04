@@ -1,27 +1,18 @@
-/**
- * The Channel service: the Thread write side (GLOSSARY) — an approved
- * external action replays through the connection's credentials. The service
- * resolves the connection face and routes the payload; the approval flow
- * never touches credentials directly.
- */
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { postGitLabComment, setJiraStatus } from './channel/channel-core.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** The Channel write service the executor's approved actions replay through. */
     dshManagerChannel: DshManagerChannel
   }
 }
 
-/** Channel facet configuration. */
 export interface ChannelConfig {}
 
 export const ChannelConfig: z<ChannelConfig> = z.object({})
 
 export class DshManagerChannel extends Service {
-  /** Host services the channel reads: the connection faces it writes through. */
   static inject = ['dshManagerConnections']
 
   static Config: z<ChannelConfig> = ChannelConfig
@@ -31,12 +22,6 @@ export class DshManagerChannel extends Service {
     void config
   }
 
-  /**
-   * Replay one approved external action through its connection.
-   * @param tool - the executor tool the action came from.
-   * @param connectionId - the connection the write targets.
-   * @param payload - the approved tool arguments, replayed verbatim.
-   */
   async execute(tool: string, connectionId: string, payload: unknown): Promise<{ ok: boolean; detail: string }> {
     const facts = await this.ctx.dshManagerConnections.resolveConnectionFacts(connectionId)
     if (facts === undefined) {

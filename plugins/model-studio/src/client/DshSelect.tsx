@@ -1,9 +1,3 @@
-/**
- * DSH `<Menu>`-backed select control for model-studio compatibility forms.
- *
- * @module dsh-model-studio/client/DshSelect
- */
-
 import { useState, type CSSProperties, type ReactElement } from 'react'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { COLORS } from './tokens.ts'
@@ -66,7 +60,6 @@ function ensureStyles(): void {
   document.head.appendChild(el)
 }
 
-/** Render a DSH `<Menu portal>` dropdown for form fields. */
 export function DshSelect({ id, value, options, onChange, disabled = false, style }: DshSelectProps): ReactElement {
   ensureStyles()
   const [open, setOpen] = useState(false)

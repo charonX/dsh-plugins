@@ -1,11 +1,6 @@
-/**
- * Wire-level types and input schemas of the attention API — shared by the
- * Host service and the client contribution.
- */
 import { z as zod } from 'zod'
 import type { AttentionRecord } from './attention-core.ts'
 
-/** One attention as the wire sees it. */
 export type AttentionView = Readonly<AttentionRecord>
 
 export const attentionListInputSchema = zod.object({

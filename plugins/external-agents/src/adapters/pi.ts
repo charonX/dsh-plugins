@@ -1,8 +1,3 @@
-/**
- * Pi Agent (`pi --mode json --print` / `--mode rpc` + `pi --list-models`) adapter,
- * hardened with Multica-documented retry recovery, control-token sanitization,
- * session file locking, and RPC extension UI auto-dismissal.
- */
 import { createHash } from 'node:crypto'
 import {
   closeSync,
@@ -276,7 +271,6 @@ export function acquirePiSessionLock(sessionId: string): () => void {
       if (code !== 'EEXIST') {
         throw err instanceof Error ? err : new Error(String(err))
       }
-      // Recover stale lock left behind by a crashed process.
       try {
         const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown }
         if (typeof raw.pid === 'number' && !isPidAlive(raw.pid)) {
@@ -284,7 +278,6 @@ export function acquirePiSessionLock(sessionId: string): () => void {
           continue
         }
       } catch {
-        // Unreadable/racing lockfile — treat as busy.
       }
       throw new Error(`pi session "${sessionId}" is already locked by another execution`)
     }
@@ -303,7 +296,6 @@ export function acquirePiSessionLock(sessionId: string): () => void {
   }
 }
 
-/** Parse `pi --list-models` tabular stdout into DSH model catalog items + context windows. */
 export function parsePiListModelsWithContext(raw: string): {
   readonly models: readonly AgentModelOption[]
   readonly modelContextWindows: Readonly<Record<string, number>>
@@ -327,12 +319,10 @@ export function parsePiListModelsWithContext(raw: string): {
   return { models, modelContextWindows }
 }
 
-/** Parse `pi --list-models` tabular stdout into DSH model catalog items. */
 export function parsePiListModelsOutput(raw: string): readonly AgentModelOption[] {
   return parsePiListModelsWithContext(raw).models
 }
 
-/** Parse Pi RPC `get_commands` response record into normalized slash commands. */
 export function parsePiCommandsResponse(payload: unknown): readonly AgentCommandOption[] {
   if (typeof payload !== 'object' || payload === null) return []
   const rec = payload as Record<string, unknown>
@@ -399,7 +389,6 @@ function extractLastPiAssistantMessage(rawMessages: unknown): Record<string, unk
   return undefined
 }
 
-/** Parse one Pi `--mode json` / `--mode rpc` JSONL record. */
 export function parsePiLine(rawLine: string, state: PiParseState): readonly ExternalTurnEvent[] {
   let parsed: unknown
   try {
@@ -721,7 +710,6 @@ export class PiAdapter implements ExternalAgentAdapter {
         return parsePiListModelsWithContext(listHandle.collected.stdout?.readFrom(0).text ?? '')
       }
     } catch {
-      // Ignore model listing failure and keep defaults.
     }
     return { models: [], modelContextWindows: {} }
   }
@@ -772,7 +760,6 @@ export class PiAdapter implements ExternalAgentAdapter {
           }),
         ])
       } catch {
-        // Process termination after response aborts gracefully.
       }
       return commands
     } catch {
@@ -865,7 +852,6 @@ export class PiAdapter implements ExternalAgentAdapter {
                 try { handle.stdin?.end() } catch { /* ignore */ }
               }
             } catch {
-              // Fall through to parsePiLine
             }
           }
           for (const event of parsePiLine(line, state)) {

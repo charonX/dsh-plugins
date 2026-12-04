@@ -1,25 +1,16 @@
-/** Project-mapping config-page state: the mapping list, project options, and errors. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MappingSetInput, MappingView, ProjectRef } from '../mappings/wire-types.ts'
 import type { ConnectionView } from '../connections/wire-types.ts'
 
-/** Whole-page snapshot the mappings source publishes. */
 export interface MappingsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
-  /** Present once a read has succeeded; a failed read keeps the last one. */
   readonly mappings?: readonly MappingView[]
-  /** The harness projects the picker offers. */
   readonly projects?: readonly ProjectRef[]
-  /** The connections the mapping can attach to. */
   readonly connections?: readonly ConnectionView[]
-  /** The failure of the last write, rendered as an explicit error. */
   readonly lastError?: string
-  /** Set while a write is in flight. */
   readonly busy?: boolean
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface MappingsRemote {
   projectList: () => Promise<{ ok: boolean; value?: { readonly projects: readonly ProjectRef[] }; error?: unknown }>
   mappingList: () => Promise<{ ok: boolean; value?: { readonly mappings: readonly MappingView[] }; error?: unknown }>
@@ -28,18 +19,14 @@ export interface MappingsRemote {
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
 }
 
-/** Props injected through the mappings slots. */
 export interface MappingsInjected {
   readonly hooks: { readonly mappings: HostObservable<MappingsSnapshot> }
   /** Create or overwrite one mapping; rejects into lastError on failure. */
   readonly onSet: (input: MappingSetInput) => Promise<MappingView | undefined>
-  /** Remove one mapping. */
   readonly onMappingRemove: (id: string) => Promise<void>
-  /** Re-read everything after a failure. */
   readonly onMappingsRetry: () => void
 }
 
-/** Extract a RemoteError message-ish code for rendering; transport errors fall back. */
 function errorText(error: unknown): string {
   if (error !== null && typeof error === 'object') {
     const record = error as { code?: unknown; message?: unknown }
@@ -49,12 +36,6 @@ function errorText(error: unknown): string {
   return 'unknown'
 }
 
-/**
- * Create the mappings source: reads fold the project, connection, and
- * mapping lists into one snapshot; writes surface an explicit error text.
- * @param deps - remote reads and the reset event subscription.
- * @returns the injected mappings face.
- */
 export function createMappingsSource(deps: {
   projects: MappingsRemote['projectList']
   mappings: MappingsRemote['mappingList']
@@ -82,7 +63,6 @@ export function createMappingsSource(deps: {
       projects = projectResult.ok ? projectResult.value?.projects : undefined
       connections = connectionResult.ok ? connectionResult.value?.connections : undefined
     } catch {
-      // any thrown transport failure lands in the error state below
     }
     if (mappings === undefined || projects === undefined || connections === undefined) {
       publish({
@@ -139,7 +119,6 @@ export function createMappingsSource(deps: {
         await deps.remove({ id })
         await read()
       } catch {
-        // The row stays; a re-read error surfaces through the status.
       } finally {
         publish({ ...snapshot, busy: false })
       }

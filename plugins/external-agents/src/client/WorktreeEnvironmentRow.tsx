@@ -1,8 +1,3 @@
-/**
- * Session Panel Environment row displaying the current Git branch, linked
- * worktree posture (including worktrees created by external CLI skills), and
- * active worktrees in the repository.
- */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   HoverCard,

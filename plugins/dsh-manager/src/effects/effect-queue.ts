@@ -1,25 +1,15 @@
-/**
- * The effect queue domain core: durable at-least-once delivery with
- * target-side idempotency keys. Pure state machine over the
- * {@link EffectStorePort} — persistence is a thin adapter, so tests drive
- * this core in memory (ADR-0003).
- */
-
 import type { EffectRecord } from './effects-domain.ts'
 
 export type { EffectRecord }
 
 /** Durable record storage the queue drives; synchronous reads, durable writes. */
 export interface EffectStorePort {
-  /** Every stored record. */
   list(): readonly EffectRecord[]
   /** Persist one record; resolves only after durability. */
   put(record: EffectRecord): Promise<void>
-  /** Subscribe to durable changes (any record); returns a disposer. */
   subscribe(listener: () => void): () => void
 }
 
-/** One effect handed to its deliverer. */
 export interface EffectDelivery {
   readonly id: string
   readonly kind: string
@@ -37,13 +27,9 @@ export class MissingDelivererError extends Error {
   }
 }
 
-/** Queue construction options; every dependency is injected for tests. */
 export interface EffectQueueOptions {
-  /** Durable record storage. */
   readonly store: EffectStorePort
-  /** Dispatches one effect by kind; missing kinds answer MissingDelivererError. */
   readonly deliver: EffectDeliverer
-  /** Epoch-millis clock. */
   readonly now?: () => number
   /** Retry backoff by attempt number (1-based); default 1s × 4^(n−1). */
   readonly backoffMs?: (attempt: number) => number
@@ -53,15 +39,10 @@ export interface EffectQueueOptions {
   readonly missingDelivererRetryMs?: number
 }
 
-/** The queue face the host service holds. */
 export interface EffectQueue {
-  /** Persist a new pending effect and return its idempotency key. */
   enqueue(envelope: { kind: string; payload: unknown }): Promise<string>
-  /** Boot-time sweep: re-deliver crashed in-flight records, schedule due pending ones. */
   recover(): Promise<void>
-  /** Every stored record, in store order — for queryable diagnosis. */
   records(): readonly EffectRecord[]
-  /** Stop the scheduler; durable state stays queryable. */
   stop(): Promise<void>
 }
 
@@ -95,7 +76,6 @@ export function createEffectQueue(options: EffectQueueOptions): EffectQueue {
     store.list().filter(record => record.status === 'pending')
   const due = (record: EffectRecord): boolean => record.nextAttemptAt <= now()
 
-  /** Persist a record transition with a fresh updatedAt; skips once stopped. */
   async function transition(record: EffectRecord, patch: Partial<EffectRecord>): Promise<void> {
     if (stopped) return
     try {
@@ -108,7 +88,6 @@ export function createEffectQueue(options: EffectQueueOptions): EffectQueue {
     }
   }
 
-  /** Schedule the timer for the earliest pending record; a no-op when stopped. */
   function schedule(): void {
     if (stopped) return
     if (timer !== undefined) {
@@ -128,7 +107,6 @@ export function createEffectQueue(options: EffectQueueOptions): EffectQueue {
     }, delay)
   }
 
-  /** Claim, deliver, and settle one record by id; failures follow the retry ladder. */
   async function run(id: string, allowInFlight = false): Promise<void> {
     const record = store.list().find(candidate => candidate.id === id)
     if (record === undefined || stopped) return
@@ -146,8 +124,6 @@ export function createEffectQueue(options: EffectQueueOptions): EffectQueue {
       await deliver({ id: record.id, kind: record.kind, payload: record.payload })
     } catch (error) {
       if (error instanceof MissingDelivererError) {
-        // Composition state, not a delivery failure: keep the attempt count
-        // and reschedule shortly.
         await transition(record, {
           status: 'pending',
           attempts: attemptsBefore,
@@ -192,8 +168,6 @@ export function createEffectQueue(options: EffectQueueOptions): EffectQueue {
     async recover() {
       for (const record of store.list()) {
         if (record.status === 'in-flight') {
-          // The process crashed between the durable claim and the settle
-          // write: re-deliver (targets dedup on the idempotency key).
           await run(record.id, true)
           continue
         }

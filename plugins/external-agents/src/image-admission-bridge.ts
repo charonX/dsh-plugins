@@ -1,8 +1,3 @@
-/**
- * Bridges `sessionController.prompt()` image admission with `external-agents`
- * without mutating `agent.model.current()` or registering fake `ext-*` LLM
- * providers in `ctx.llm.listProviders()`.
- */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'

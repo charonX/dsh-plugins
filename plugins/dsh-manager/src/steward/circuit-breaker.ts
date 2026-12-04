@@ -1,19 +1,3 @@
-/**
- * A small consecutive-failure circuit breaker for the Steward's model turns.
- *
- * A misconfigured provider or an exhausted model quota used to make every tick
- * open a fresh Steward session, fail, and retry forever. The breaker gives that
- * loop a bounded shape:
- *
- * - `closed`: turns may run.
- * - `open`: too many consecutive failures; turns are skipped until `retryAt`.
- * - `half-open`: the cooldown elapsed; exactly one turn is allowed to probe.
- * - `halted`: failures kept coming past `haltAfter`; no automatic retry until a
- *   human resumes the Steward.
- *
- * Time is injected so the policy is unit-testable without timers.
- */
-
 export const STEWARD_CIRCUIT_STATES = ['closed', 'open', 'half-open', 'halted'] as const
 export type StewardCircuitState = (typeof STEWARD_CIRCUIT_STATES)[number]
 
@@ -33,7 +17,6 @@ export interface StewardCircuitSnapshot {
   readonly consecutiveFailures: number
   /** When the next probe is allowed, for `open`. */
   readonly retryAt?: number
-  /** The most recent failure message, capped by the caller. */
   readonly lastError?: string
 }
 
@@ -64,7 +47,6 @@ export class StewardCircuit {
   private openUntil: number | undefined
   private halted = false
   private lastError: string | undefined
-  /** A half-open probe is in flight; only one turn may test the water. */
   private probing = false
 
   constructor(private readonly policy: StewardCircuitPolicy = DEFAULT_STEWARD_CIRCUIT_POLICY) {}
@@ -85,7 +67,6 @@ export class StewardCircuit {
     return this.openUntil !== undefined && now >= this.openUntil
   }
 
-  /** Record a completed turn; a success closes the breaker. */
   recordSuccess(): { readonly changed: boolean } {
     const changed = this.failures !== 0 || this.openUntil !== undefined || this.halted
     this.failures = 0
@@ -117,7 +98,6 @@ export class StewardCircuit {
     return { changed: snapshot.state !== before, snapshot }
   }
 
-  /** Clear the breaker after a human asks the Steward to try again. */
   resume(): { readonly changed: boolean } {
     const changed = this.halted || this.failures !== 0 || this.openUntil !== undefined
     this.failures = 0

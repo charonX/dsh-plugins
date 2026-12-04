@@ -1,8 +1,3 @@
-/**
- * The workbench composer: one input whose meaning follows the ticket's state —
- * dispatch a todo ticket, steer a running turn, or reopen and resume an ended
- * one. A pending attention blocks the input until it is answered.
- */
 import { useEffect, useRef, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -24,7 +19,6 @@ function writeDraft(ticketId: string, text: string): void {
     if (text === '') globalThis.sessionStorage?.removeItem(DRAFT_PREFIX + ticketId)
     else globalThis.sessionStorage?.setItem(DRAFT_PREFIX + ticketId, text)
   } catch {
-    // Storage is optional; the draft simply does not persist.
   }
 }
 

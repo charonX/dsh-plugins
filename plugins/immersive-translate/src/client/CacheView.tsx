@@ -1,10 +1,3 @@
-/**
- * Cache management UI: inspect stored sentence-level translations, search by text,
- * delete stale items, or clear cache by language, with pagination support.
- *
- * @module dsh-immersive-translate/client/CacheView
- */
-
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import type { CachedItemEntry, CacheListResponse } from '../shared/api.ts'
 import { TARGET_LANGUAGES, languageLabel } from '../shared/api.ts'
@@ -110,7 +103,6 @@ export function CacheView({ t }: CacheViewProps): ReactElement {
         </div>
       )}
 
-      {/* Filter and Search Bar */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <input
           type="search"
@@ -145,7 +137,6 @@ export function CacheView({ t }: CacheViewProps): ReactElement {
         )}
       </div>
 
-      {/* Items list */}
       {items.length === 0 && !loading && (
         <div style={{ padding: 24, textAlign: 'center', color: COLORS.tertiary, background: COLORS.layer1, borderRadius: COLORS.radiusSm, border: `0.5px solid ${COLORS.border}` }}>
           {t('cacheEmpty')}
@@ -165,7 +156,6 @@ export function CacheView({ t }: CacheViewProps): ReactElement {
         </div>
       )}
 
-      {/* Pagination Controls */}
       {total > 0 && (
         <div style={{
           display: 'flex',

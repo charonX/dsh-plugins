@@ -1,9 +1,3 @@
-/**
- * Intercepts `agent/pre-step` for sessions bound to a third-party agent, drives
- * the external CLI/ACP turn, projects native DSH streaming frames + durable
- * `tool/call` / `tool/result` / `assistant/message` / `step/*` session events,
- * and closes the ReactLoopAgent turn cleanly without invoking DSH's own LLM or tools.
- */
 import type { Context } from '@deepseek-ai/cordis'
 import { emitAgentEvent, type Agent, type AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -95,7 +89,6 @@ function taskDescriptionForTool(name: string, argumentsJson: string, title?: str
       if (typeof value === 'string' && value.trim() !== '') return value.trim()
     }
   } catch {
-    // Ignore non-JSON args.
   }
   return title !== undefined && title !== '' ? title : name
 }
@@ -107,7 +100,6 @@ function taskSubagentTypeForTool(argumentsJson: string): string | undefined {
       return parsed.subagent_type
     }
   } catch {
-    // Ignore non-JSON args.
   }
   return undefined
 }
@@ -341,7 +333,6 @@ export async function extractUserTurnPayload(
             })
             continue
           } catch {
-            // Fall through to text placeholder if attachment bytes cannot be read.
           }
         }
         parts.push(`[image attachment: ${block.attachment.mediaType}]`)
@@ -536,7 +527,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       modelSelection.provider,
     )
 
-    // Guard native sessions from accidentally calling an `ext-*` placeholder model adapter.
     if (externalAgentId === undefined) {
       const modelAgent = agentIdFromProvider(modelSelection.provider)
       if (modelAgent !== undefined) {
@@ -547,7 +537,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       return next()
     }
 
-    // Validate model compatibility when explicitly switched in an external session.
     const modelAgent = agentIdFromProvider(modelSelection.provider)
     if (modelAgent !== undefined && modelAgent !== externalAgentId) {
       throw new Error(
@@ -573,7 +562,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     const promptImages = payloadData.images
     const isWakeupOnlyTurn = hasWakeupMarker && promptText === '' && promptImages.length === 0
     if (promptText === '' && promptImages.length === 0 && !isWakeupOnlyTurn) {
-      // Nothing user-visible to dispatch; let the loop end the turn cleanly.
       markTurnSettled(agent, turn)
       return { kind: 'enter', messages: [] }
     }
@@ -1038,7 +1026,6 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
           return
         }
 
-        // Background task completed in a subsequent step or turn: emit a paired completion tool card in the active step.
         if (bgMeta !== undefined) {
           emitBackgroundResultCard(bgMeta, event.content, event.isError, 'ExternalToolError', 'EXTERNAL_TOOL_ERROR')
         }

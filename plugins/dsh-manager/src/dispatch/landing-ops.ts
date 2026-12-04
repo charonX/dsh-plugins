@@ -1,10 +1,3 @@
-/**
- * Deterministic git landing primitives and per-project serialization lock:
- * - Serializes rebase / merge / push operations per repository (`projectId` or `repoRoot`)
- *   so parallel Executor dispatches never race against each other.
- * - Keeps worktrees healthy by immediately aborting failed rebases/merges and
- *   reporting exact conflicted file paths so the Executor can rework safely.
- */
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { removeTicketWorktree, runGit } from './worktree.ts'
 
@@ -32,7 +25,6 @@ export async function withProjectLandingLock<T>(projectKey: string, fn: () => Pr
   }
 }
 
-/** Snapshot of how the current branch compares to a landing target branch. */
 export interface RebaseStatusResult {
   readonly ok: boolean
   readonly currentBranch?: string
@@ -170,7 +162,6 @@ export interface LocalMergeInput {
   readonly repoRoot: string
   readonly sourceBranch: string
   readonly targetBranch: string
-  /** Optional ticket worktree cwd used to rebase `sourceBranch` cleanly prior to `--ff-only`. */
   readonly worktreeCwd?: string
   readonly strategy?: 'rebase-then-ff' | 'ff-only' | 'merge-commit'
   readonly removeWorktreeOnSuccess?: boolean
@@ -355,7 +346,6 @@ export interface CreateMrOrPrResult {
   readonly error?: string
 }
 
-/** Create a GitHub PR (`gh`) or GitLab MR (`glab`) via the subprocess seam. */
 export async function createMrOrPr(subprocess: SubprocessRuntime, input: CreateMrOrPrInput): Promise<CreateMrOrPrResult> {
   let forge: 'github' | 'gitlab' | 'unknown' = input.forge === undefined || input.forge === 'auto' ? 'unknown' : input.forge
   if (forge === 'unknown') {

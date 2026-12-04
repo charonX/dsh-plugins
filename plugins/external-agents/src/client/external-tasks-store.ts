@@ -1,7 +1,3 @@
-/**
- * Pure client-side external task polling store shared by `ExternalTasksUi`
- * and Node unit tests without bundling CSS modules or React JSX.
- */
 import type { ExternalTaskState, SessionAgentState } from '../types.ts'
 
 const POLL_INTERVAL_MS = 1_000
@@ -58,7 +54,6 @@ export function createExternalTasksStore(
         }
       }
     } catch {
-      // Ignore transient poll errors while turn runs.
     }
   }
 

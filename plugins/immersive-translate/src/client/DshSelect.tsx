@@ -1,12 +1,3 @@
-/**
- * DSH `<Menu>`-backed select control shared across immersive-translate surfaces.
- *
- * Replaces native `<select>` elements so trigger chrome, chevron icon, and the
- * portaled translucent menu match DSH's design tokens and dark/light modes.
- *
- * @module dsh-immersive-translate/client/DshSelect
- */
-
 import { useState, type CSSProperties, type ReactElement } from 'react'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { COLORS } from './tokens.ts'
@@ -72,11 +63,6 @@ function ensureStyles(): void {
   document.head.appendChild(el)
 }
 
-/**
- * Render a DSH-native dropdown backed by `<Menu portal>`.
- * @param props - current value, option list, and appearance variant.
- * @returns the trigger + portaled DSH menu.
- */
 export function DshSelect({
   id,
   value,

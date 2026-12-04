@@ -1,44 +1,28 @@
-/** Eval-records page state: the joined eval rows, connections, and filters. */
-
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionView } from '../connections/wire-types.ts'
 import type { DecisionAction, EvalListInput, EvalRecordView } from '../evals/wire-types.ts'
 
-/** Whole-page snapshot the eval records source publishes. */
 export interface EvalsSnapshot {
   readonly status: 'loading' | 'ready' | 'error'
   /** The eval records matching the filters, newest first. */
   readonly evals?: readonly EvalRecordView[]
-  /** The connections behind the source filter. */
   readonly connections?: readonly ConnectionView[]
-  /** The active decision-type filter. */
   readonly action?: DecisionAction
-  /** The active source filter. */
   readonly connectionId?: string
 }
 
-/** Remote face the source reads; the client entry injects the mounted namespace. */
 export interface EvalsRemote {
   evalList: (input: EvalListInput) => Promise<{ ok: boolean; value?: { readonly evals: readonly EvalRecordView[] }; error?: unknown }>
   connectionList: () => Promise<{ ok: boolean; value?: { readonly connections: readonly ConnectionView[] }; error?: unknown }>
 }
 
-/** Props injected through the eval-records slots. */
 export interface EvalsInjected {
   readonly hooks: { readonly evals: HostObservable<EvalsSnapshot> }
   /** Change one filter (pass `undefined` to clear it) and re-read. */
   readonly onEvalFilter: (input: EvalListInput) => void
-  /** Re-read everything after a failure. */
   readonly onEvalsRetry: () => void
 }
 
-/**
- * Create the eval records source: reads fold the filtered eval list and the
- * connections into one snapshot; the filters live in the source so every
- * re-read (poll, reset, retry) carries them.
- * @param deps - remote reads, the reset event subscription, and poll cadence.
- * @returns the injected eval-records face.
- */
 export function createEvalsSource(deps: {
   list: EvalsRemote['evalList']
   connections: EvalsRemote['connectionList']
@@ -66,7 +50,6 @@ export function createEvalsSource(deps: {
       evals = listResult.ok ? listResult.value?.evals : undefined
       connections = connectionResult.ok ? connectionResult.value?.connections : undefined
     } catch {
-      // any thrown transport failure lands in the error state below
     }
     if (current !== epoch) return
     if (evals === undefined || connections === undefined) {

@@ -1,13 +1,3 @@
-/**
- * DSH design tokens used by this plugin's surfaces.
- *
- * Every value resolves through a Host alias so light and dark themes switch
- * together, and each carries a neutral fallback for a Host that renames one.
- *
- * @module dsh-immersive-translate/client/tokens
- */
-
-/** Host design tokens plus the shared inline style fragments. */
 export const COLORS = {
   layer1: 'var(--dsw-alias-bg-layer-1, #f8fafc)',
   layer2: 'var(--dsw-alias-bg-layer-2, #ffffff)',
@@ -29,7 +19,6 @@ export const COLORS = {
   overlayShadow: 'var(--dsw-elevation-overlay)',
 } as const
 
-/** Text input shared by the panel and the settings page. */
 export const inputStyle = {
   width: '100%',
   boxSizing: 'border-box',
@@ -43,7 +32,6 @@ export const inputStyle = {
   outline: 'none',
 } as const
 
-/** Primary action button. */
 export const primaryButtonStyle = {
   padding: '6px 12px',
   font: 'inherit',
@@ -56,7 +44,6 @@ export const primaryButtonStyle = {
   cursor: 'pointer',
 } as const
 
-/** Secondary action button. */
 export const quietButtonStyle = {
   ...primaryButtonStyle,
   color: COLORS.text,

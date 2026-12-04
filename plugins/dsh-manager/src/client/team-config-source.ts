@@ -1,20 +1,12 @@
-/**
- * Hot-reload sync source for team/pipeline/route YAML config: polls revision
- * & validation status while subscribed, triggers list refreshes whenever the
- * host revision changes or the connection resets, and surfaces `lastError`
- * banners in the Team UI.
- */
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TeamConfigStatusView } from '../team-config/team-config-core.ts'
 
-/** Snapshot published to TeamPage for config path & validation error visibility. */
 export interface TeamConfigSnapshot {
   readonly status: 'idle' | 'ready'
   readonly configStatus?: TeamConfigStatusView
   readonly busy?: boolean
 }
 
-/** Props injected into the manager panel for team-config hot-reload status. */
 export interface TeamConfigInjected {
   readonly hooks: { readonly teamConfig: HostObservable<TeamConfigSnapshot> }
   readonly onTeamConfigReload: () => Promise<void>
@@ -28,11 +20,6 @@ export interface TeamConfigSourceDependencies {
   readonly pollMs?: number
 }
 
-/**
- * Create the team-config status source and change detector.
- * @param deps - status/reload remote calls, reset hook, and invalidate fan-out.
- * @returns injected observable/action face plus an internal `bumpRevision` hook.
- */
 export function createTeamConfigSource(deps: TeamConfigSourceDependencies): TeamConfigInjected {
   let snapshot: TeamConfigSnapshot = { status: 'idle' }
   let lastRevision: number | undefined
@@ -60,7 +47,6 @@ export function createTeamConfigSource(deps: TeamConfigSourceDependencies): Team
       publish({ status: 'ready', configStatus: nextStatus, ...(snapshot.busy === undefined ? {} : { busy: snapshot.busy }) })
       if (changed || forceInvalidate) deps.onInvalidate?.()
     } catch {
-      // Transient transport failure leaves the previous status visible.
     } finally {
       inFlight = false
     }

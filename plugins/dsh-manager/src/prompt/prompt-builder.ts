@@ -1,20 +1,13 @@
-/**
- * Minimal, code-owned prompt builder for Executor sessions and Steward turns.
- * Replaces multi-tier prompt overrides with direct Skill + Goal + Locked-Contract
- * assembly while keeping full dispatched prompt snapshots on DispatchRecord.
- */
 import type { TicketRecord, TicketWorktreePlan } from '../board-domain.ts'
 import type { DispatchPromptRecord, DispatchPromptSectionRecord } from '../dispatch/dispatch-core.ts'
 import { formatSkillPromptLines, type DiscoveredSkill } from '../dispatch/workspace-skills.ts'
 import type { FlowDef } from '../flow/flow-ir.ts'
 
-/** Transitional step shape while the executor still supports step-oriented flows. */
 interface FlowStepDef { readonly id: string; readonly name: string; readonly goal?: string; readonly skills: readonly string[] }
 
 /** Hard character budget for one dispatch prompt (built-in executor and external CLI). */
 export const MAX_DISPATCH_PROMPT_CHARS = 8_000
 
-/** Coarse per-section attribution carried by {@link PromptBudgetExceededError}. */
 export interface PromptSectionSize {
   readonly id: string
   readonly chars: number
@@ -74,10 +67,6 @@ export interface ExecutorPromptInput {
   readonly worktree?: TicketWorktreePlan
   /** Absolute path of the repo instruction file to point at (never its body). */
   readonly repoRulesPath?: string
-  /**
-   * Absolute path of the ticket's align card. When it exists the card carries the
-   * scope and the slices, so the prompt only points at it instead of restating them.
-   */
   readonly alignCardPath?: string
   readonly handoffLines?: readonly string[]
   readonly upstreamLines?: readonly string[]
@@ -87,7 +76,6 @@ export interface ExecutorPromptInput {
   readonly templateRevision: number
 }
 
-/** Input for building a resumed continuation turn prompt after a user follow-up. */
 export interface ExecutorContinuationPromptInput {
   readonly turnId: 'executor' | 'external-cli'
   readonly ticket: TicketRecord
@@ -98,11 +86,6 @@ export interface ExecutorContinuationPromptInput {
   readonly templateRevision: number
 }
 
-/**
- * Fixed heading for each section id (undefined = the ticket line itself).
- * Headings are Chinese because the whole skeleton is Chinese; ticket text
- * (title, acceptance gates, human turns) stays verbatim in its own language.
- */
 const SECTION_HEADINGS: Readonly<Record<string, string | undefined>> = {
   identity: undefined,
   mandate: '任务',
@@ -213,7 +196,6 @@ function finalizeExecutorPrompt(
   }
 }
 
-/** Build the executor or external-cli prompt and its persisted snapshot record. */
 export function buildExecutorTurnPrompt(input: ExecutorPromptInput): {
   readonly text: string
   readonly record: DispatchPromptRecord

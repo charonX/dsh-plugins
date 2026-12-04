@@ -1,9 +1,3 @@
-/**
- * The storage-domain adapter for the dispatch core: a DispatchStorePort over
- * the board domain's dispatches table. Every durable transition is mirrored
- * into the ticket ledger — the dispatch record stays authoritative for
- * scheduling, the ledger for history.
- */
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { boardDomain } from '../board-domain.ts'
 import { createDomainTimelineStore } from '../timeline/storage-store.ts'
@@ -21,12 +15,6 @@ export interface DispatchStoreOptions {
   readonly onTimelineError?: (error: unknown) => void
 }
 
-/**
- * Build the dispatch store over one open board domain.
- * @param domain - the open board domain.
- * @param options - error reporting for ledger mirroring.
- * @returns the dispatch store.
- */
 export function createDomainDispatchStore(
   domain: Domain<typeof boardDomain>,
   options: DispatchStoreOptions = {},
