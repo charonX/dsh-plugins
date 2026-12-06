@@ -12,6 +12,11 @@
  * A missing or unparsable source is a failure, never a skip: this gate needs
  * an installed workspace (`pnpm install --frozen-lockfile`) or an explicit
  * `PI_AI_DIR` override.
+ *
+ * The extraction is fail-closed: every `.includes(` call inside `detectCompat()`
+ * must also match the literal endpoint shape, so an endpoint introduced through
+ * a variable, a helper array, or optional chaining fails the gate instead of
+ * silently passing as an unmodeled endpoint.
  */
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
@@ -87,8 +92,16 @@ export function extractDetectCompatFragments(sourceText) {
     )
   }
 
+  const matches = [...body.matchAll(FRAGMENT_RE)]
+  const includesCalls = (body.match(/\.includes\s*\(/g) ?? []).length
+  if (includesCalls !== matches.length) {
+    throw new Error(
+      `detectCompat() contains ${includesCalls} .includes() call(s) but only ${matches.length} matched a baseUrl string-literal endpoint. These non-literal forms (variables, helper arrays, optional chaining) cannot be mirrored automatically — update the extraction rule or review the upstream by hand.`,
+    )
+  }
+
   const fragments = new Set()
-  for (const match of body.matchAll(FRAGMENT_RE)) {
+  for (const match of matches) {
     const fragment = match[2]
     if (fragment) fragments.add(fragment)
   }
@@ -108,7 +121,6 @@ export function extractDeclaredFragments(sourceText) {
       `Could not find \`${DECLARED_ANCHOR}\` in preset-pick.ts. The constant may have been renamed — update the extraction rule here.`,
     )
   }
-  // `readonly string[]` also contains `[]`, so anchor on the assignment.
   const assignment = source.indexOf('= [', anchor)
   if (assignment === -1) {
     throw new Error(
@@ -154,17 +166,19 @@ export function compareMirror(declared, upstream) {
   return { ok: onlyUpstream.length === 0 && onlyLocal.length === 0, onlyUpstream, onlyLocal }
 }
 
+function readManifestVersion(dir) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    return typeof manifest.version === 'string' && manifest.version.length > 0 ? manifest.version : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function readPiAiPackage(dir) {
   const sourcePath = join(dir, ...UPSTREAM_SOURCE_REL)
   if (!existsSync(sourcePath)) return null
-  let version = 'unknown'
-  try {
-    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-    if (typeof manifest.version === 'string' && manifest.version.length > 0) version = manifest.version
-  } catch {
-    // A package without a readable manifest still yields an extractable source.
-  }
-  return { dir, version, sourcePath }
+  return { dir, version: readManifestVersion(dir) ?? 'unknown', sourcePath }
 }
 
 function resolveOverride(raw, root) {
@@ -310,16 +324,22 @@ export function checkDetectCompatMirror(rootDir = resolve(import.meta.dirname, '
     return { ok: true, version: located.version, sourcePath: located.sourcePath, fragments: declared.length }
   }
 
-  const detail = [
+  const decisionPoint = comparison.onlyUpstream.includes(DECISION_POINT_FRAGMENT)
+  const detailLines = decisionPoint
+    ? [
+        `Decision point: ${DECISION_POINT_FRAGMENT} entered detectCompat() in @earendil-works/pi-ai ${located.version}. Adding it to DETECTED_ENDPOINT_FRAGMENTS changes isDetectedEndpoint() for OpenAI endpoints — this needs a human decision and is not an automatic sync.`,
+      ]
+    : []
+  detailLines.push(
     `detectCompat() in @earendil-works/pi-ai ${located.version} (${located.sourcePath}) has ${upstream.length} endpoint fragments that differ from DETECTED_ENDPOINT_FRAGMENTS in ${presetPath} (${declared.length} fragments).`,
     `onlyUpstream (upstream has, local lacks): ${comparison.onlyUpstream.length > 0 ? comparison.onlyUpstream.join(', ') : '(none)'}`,
     `onlyLocal (local has, upstream lacks): ${comparison.onlyLocal.length > 0 ? comparison.onlyLocal.join(', ') : '(none)'}`,
-  ].join('\n')
+  )
+  const detail = detailLines.join('\n')
 
-  let fix = `Update DETECTED_ENDPOINT_FRAGMENTS in plugins/model-studio/src/preset-pick.ts so it mirrors @earendil-works/pi-ai ${located.version} exactly, then re-run \`pnpm check:hygiene\`; isDetectedEndpoint() behaviour must not change otherwise.`
-  if (comparison.onlyUpstream.includes(DECISION_POINT_FRAGMENT)) {
-    fix += ` Decision point: ${DECISION_POINT_FRAGMENT} entered detectCompat() in this pi-ai version; adding it to DETECTED_ENDPOINT_FRAGMENTS changes isDetectedEndpoint() for OpenAI endpoints — this needs 人工确认 and is not an automatic sync.`
-  }
+  const fix = decisionPoint
+    ? `Reconcile DETECTED_ENDPOINT_FRAGMENTS in plugins/model-studio/src/preset-pick.ts with detectCompat() in @earendil-works/pi-ai ${located.version} by hand: adding ${DECISION_POINT_FRAGMENT} changes isDetectedEndpoint() for OpenAI endpoints, so it needs a human decision and is not an automatic sync. Then re-run \`pnpm check:hygiene\`.`
+    : `Update DETECTED_ENDPOINT_FRAGMENTS in plugins/model-studio/src/preset-pick.ts so it mirrors @earendil-works/pi-ai ${located.version} exactly, then re-run \`pnpm check:hygiene\`; isDetectedEndpoint() behaviour must not change otherwise.`
 
   return { ok: false, detail, fix }
 }
@@ -339,6 +359,18 @@ function main() {
   process.exit(1)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+export function isDirectInvocation(argv1) {
+  if (typeof argv1 !== 'string' || argv1.length === 0) return false
+  const target = resolve(argv1)
+  let realTarget = target
+  try {
+    realTarget = realpathSync(target)
+  } catch {
+    realTarget = target
+  }
+  return import.meta.url === pathToFileURL(realTarget).href
+}
+
+if (isDirectInvocation(process.argv[1])) {
   main()
 }

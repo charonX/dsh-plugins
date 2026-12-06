@@ -1,13 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   checkDetectCompatMirror,
   compareMirror,
   extractDeclaredFragments,
   extractDetectCompatFragments,
+  isDirectInvocation,
   locatePiAiSource,
 } from './check-detect-compat-mirror.mjs'
 
@@ -69,6 +71,25 @@ test('extractDetectCompatFragments rejects a detectCompat() body with no fragmen
   )
 })
 
+test('extractDetectCompatFragments fails closed when detectCompat() has non-literal includes() calls', () => {
+  const nonLiteral = `function detectCompat(model) {
+    const baseUrl = model.baseUrl;
+    const extraHosts = ["api.helper-new.example"];
+    const hitsExtra = extraHosts.some((host) => baseUrl.includes(host));
+    return hitsExtra || baseUrl.includes("api.alpha.example");
+}
+`
+  assert.throws(
+    () => extractDetectCompatFragments(nonLiteral),
+    (error) => {
+      assert.match(error.message, /includes\(\)/)
+      assert.match(error.message, /non-literal/)
+      assert.match(error.message, /update the extraction rule/)
+      return true
+    },
+  )
+})
+
 test('extractDeclaredFragments parses the array literal past the readonly string[] annotation', () => {
   const source = `const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'deepseek.com',
@@ -109,6 +130,22 @@ test('compareMirror reports set equality, upstream-only and local-only drift', (
     onlyUpstream: [],
     onlyLocal: ['retired.example'],
   })
+})
+
+test('isDirectInvocation resolves a symlinked absolute path to this module', () => {
+  const dir = tempDir('dsh-detect-compat-invocation-')
+  try {
+    const modulePath = fileURLToPath(new URL('./check-detect-compat-mirror.mjs', import.meta.url))
+    const link = join(dir, 'gate-link.mjs')
+    symlinkSync(modulePath, link)
+
+    assert.equal(isDirectInvocation(link), true)
+    assert.equal(isDirectInvocation(modulePath), true)
+    assert.equal(isDirectInvocation(join(dir, 'unrelated.mjs')), false)
+    assert.equal(isDirectInvocation(''), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('locatePiAiSource finds the adapter dependency through the pnpm virtual store', () => {
@@ -211,7 +248,7 @@ test('checkDetectCompatMirror passes for a matching mirror and fails with drift 
   }
 })
 
-test('checkDetectCompatMirror calls out the api.openai.com decision point as a human call', () => {
+test('checkDetectCompatMirror calls out the api.openai.com decision point as a human decision', () => {
   const root = tempDir('dsh-detect-compat-openai-')
   try {
     writePiAiPackage(
@@ -223,8 +260,13 @@ test('checkDetectCompatMirror calls out the api.openai.com decision point as a h
 
     const failing = checkDetectCompatMirror(root, {})
     assert.equal(failing.ok, false)
+    assert.match(failing.detail.split('\n')[0], /api\.openai\.com/)
+    assert.match(failing.detail.split('\n')[0], /human decision/)
     assert.match(failing.fix, /api\.openai\.com/)
-    assert.match(failing.fix, /人工确认/)
+    assert.match(failing.fix, /human decision/)
+    assert.doesNotMatch(failing.fix, /人工确认/)
+    assert.doesNotMatch(failing.fix, /exactly/)
+    assert.doesNotMatch(failing.detail, /人工确认/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
