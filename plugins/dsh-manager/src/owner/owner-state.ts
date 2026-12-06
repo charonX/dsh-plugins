@@ -5,6 +5,7 @@
  * 0600. Concurrent readers always observe either the previous or the next
  * complete file, never a partial one.
  */
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -56,7 +57,7 @@ export function readOwnerStateSync(scratchDir: string): OwnerStateFile {
 export async function writeOwnerState(scratchDir: string, state: OwnerStateFile): Promise<void> {
   await mkdir(scratchDir, { recursive: true })
   const target = join(scratchDir, OWNER_STATE_FILE)
-  const temp = `${target}.${process.pid}.${Date.now()}.tmp`
+  const temp = `${target}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`
   await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
   await rename(temp, target)
 }

@@ -5,7 +5,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type {} from '@deepseek-ai/dsh-workspace'
-import { extractScratchTaskDirFromText } from './dispatch/scratch-artifacts.ts'
+import { extractScratchTaskDirFromText, resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
 import type { TicketWorktreePlan } from './board-domain.ts'
 import type { TicketRevisionPatch } from './ticket-revision.ts'
 import {
@@ -494,7 +494,7 @@ export class DshManagerIm extends TypertRemoteService {
     const self = this
     return defineTool({
       name: 'dsh_manager_create_ticket',
-      description: 'Create a ticket in Dsh Manager ONLY when the user explicitly requests to create a ticket/task or hand off confirmed work. Never guess or proactively create tickets during open-ended discussion or brainstorming.',
+      description: 'Create a ticket in Dsh Manager ONLY when the user explicitly requests asynchronous board handoff/tracking. NEVER proactively create tickets, NEVER ask/nudge the user to split current-session work into tickets when you can finish it directly (including via subagents) in this conversation, and when handing off a multi-item batch from one audit/goal, prefer ONE coordinated ticket (mode="direct") handled by one Owner with child subagents rather than N separate tickets.',
       parameters: {
         title: { type: 'string', required: true, description: 'Short descriptive title of the confirmed task or bug.' },
         description: { type: 'string', required: true, description: 'Concise requirement summary, context, or reproduction info.' },
@@ -585,13 +585,19 @@ export class DshManagerIm extends TypertRemoteService {
           ...(args.closePolicy === 'auto' ? { closePolicy: 'auto' as const } : {}),
         }, Date.now())
 
-        if (handoffSessionId !== undefined && resolvedScratchDir !== undefined) {
+        if (handoffSessionId !== undefined) {
+          const snapshotScratchDir = resolvedScratchDir ?? resolveTaskScratchDir({
+            rootTicketId: ticket.id,
+            scope,
+            ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
+            basePath: workspaceBase ?? process.cwd(),
+          })
           try {
             const execSession = (exec as { agent?: { session?: Parameters<typeof extractSourceTurns>[0] } } | undefined)?.agent?.session
             const sourceSession = execSession ?? self.ctx.sessions.get(handoffSessionId as never)
             if (sourceSession !== undefined) {
               writeSourceContext(
-                resolvedScratchDir,
+                snapshotScratchDir,
                 renderSourceContext({ turns: extractSourceTurns(sourceSession as unknown as Parameters<typeof extractSourceTurns>[0]), sessionId: handoffSessionId }),
               )
             }

@@ -103,3 +103,33 @@ export function resolveTaskScratchDir(input: {
   if (scratchRoot !== undefined) return join(scratchRoot, input.rootTicketId)
   return join(resolve(input.basePath), '.dsh-manager', 'tasks', input.rootTicketId)
 }
+
+export function resolveTicketScratchDir(
+  ticket: {
+    readonly id: string
+    readonly scratchDir?: string | undefined
+    readonly mandate?: { readonly scope: string } | undefined
+    readonly acceptanceCriteria?: string | undefined
+  },
+  options: {
+    readonly rootTicket?: {
+      readonly id: string
+      readonly scratchDir?: string | undefined
+      readonly mandate?: { readonly scope: string } | undefined
+      readonly acceptanceCriteria?: string | undefined
+    } | undefined
+    readonly basePath: string
+  },
+): string {
+  const root = options.rootTicket
+  const scratchDir = ticket.scratchDir ?? root?.scratchDir
+  const scope = ticket.mandate?.scope ?? root?.mandate?.scope
+  const acceptanceCriteria = ticket.acceptanceCriteria ?? root?.acceptanceCriteria
+  return resolveTaskScratchDir({
+    ...(scratchDir === undefined ? {} : { scratchDir }),
+    ...(scope === undefined ? {} : { scope }),
+    ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
+    rootTicketId: root?.id ?? ticket.id,
+    basePath: options.basePath,
+  })
+}

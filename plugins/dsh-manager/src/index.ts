@@ -41,6 +41,7 @@ import type { TicketLinkView } from './dispatch/wire-types.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from './flow/flow-core.ts'
 import { ownerRecordOfSync } from './owner/owner-state.ts'
 import { applyTicketRevision, type TicketRevisionPatch, type TicketRevisionResult } from './ticket-revision.ts'
+import { resolveTicketScratchDir } from './dispatch/scratch-artifacts.ts'
 
 export type { BoardColumn, BoardSummary } from './board-domain.ts'
 
@@ -381,6 +382,7 @@ export class DshManagerBoard extends TypertRemoteService {
       }
     }
     void executor?.pump()
+    void this.ctx.get('dshManagerSteward')?.dispatchUnblockedTickets?.()
     return mutatedTarget ?? record
   }
 
@@ -432,18 +434,23 @@ export class DshManagerBoard extends TypertRemoteService {
       else delete copy.dependsOn
       return copy
     })
+    const steward = this.ctx.get('dshManagerSteward') as
+      | { ownsTicket?(id: string): boolean; dispatchUnblockedTickets?(): Promise<void> }
+      | undefined
     const executor = this.ctx.get('dshManagerExecutor')
-    if (executor !== undefined) {
-      if (
-        validated.length === 0
-        && (record.dependsOn?.length ?? 0) > 0
-        && next.state === 'todo'
-        && next.flow?.pendingSkip === undefined
-      ) {
+    if (
+      validated.length === 0
+      && (record.dependsOn?.length ?? 0) > 0
+      && next.state === 'todo'
+      && next.flow?.pendingSkip === undefined
+    ) {
+      if (steward?.ownsTicket?.(record.id) === true) {
+        void steward.dispatchUnblockedTickets?.()
+      } else if (executor !== undefined) {
         void executor.dispatchTicket({ ticketId: record.id }).catch(() => {})
-      } else {
-        void executor.pump()
       }
+    } else if (executor !== undefined) {
+      void executor.pump()
     }
     return { ticket: this.ticketView(record.id)! }
   }
@@ -657,14 +664,18 @@ export class DshManagerBoard extends TypertRemoteService {
       }),
     }
     const workspaceRegistry = (this.ctx as unknown as {
-      get?: (name: string) => { get?: (id: string) => { title?: string } | undefined } | undefined
+      get?: (name: string) => { get?: (id: string) => { title?: string; path?: string } | undefined } | undefined
     }).get?.('workspaceRegistry')
-    const projectName = record.projectId === undefined
+    const workspace = record.projectId === undefined
       ? undefined
-      : workspaceRegistry?.get?.(record.projectId)?.title
-    const ownerState = record.ownerSessionId === undefined || record.scratchDir === undefined
+      : workspaceRegistry?.get?.(record.projectId)
+    const projectName = workspace?.title
+    const resolvedScratchDir = record.ownerSessionId === undefined
+      ? record.scratchDir
+      : resolveTicketScratchDir(record, { basePath: workspace?.path ?? this.flowsCwd })
+    const ownerState = record.ownerSessionId === undefined || resolvedScratchDir === undefined
       ? undefined
-      : ownerRecordOfSync(record.scratchDir, record.id)
+      : ownerRecordOfSync(resolvedScratchDir, record.id)
     const sourceConnectionName = record.sourceConnectionId === undefined
       ? undefined
       : this.ctx.get('dshManagerConnections')?.connectionName(record.sourceConnectionId)

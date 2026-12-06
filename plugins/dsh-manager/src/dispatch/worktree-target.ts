@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import type { TicketRecord } from '../board-domain.ts'
+import { worktreeBranchFor, worktreePathFor } from './worktree.ts'
 
 export interface TicketTargetText {
   readonly title: string
@@ -105,4 +107,70 @@ export function decideRepoRoot(input: {
     }
   }
   return { repoRoot: plan ?? input.mappedRoot, corrected: false }
+}
+
+export interface ResolvedTicketWorktreeSpec {
+  readonly rootTicketId: string
+  readonly mode: 'worktree' | 'in-place' | 'none'
+  readonly repoRoot?: string
+  readonly baseBranch: string
+  readonly branch: string
+  readonly path?: string
+  readonly mergeTarget?: string
+  readonly targetRepoError?: string
+}
+
+export function resolveTicketWorktreeSpec(
+  ticket: TicketRecord,
+  options: {
+    readonly rootTicket?: TicketRecord | undefined
+    readonly mappedRoot?: string | undefined
+    readonly fallbackRepoRoot?: string | undefined
+  } = {},
+): ResolvedTicketWorktreeSpec {
+  const root = options.rootTicket
+  const rootTicketId = root?.id ?? ticket.id
+  const plan = ticket.worktree ?? root?.worktree
+  const mappedRoot = options.mappedRoot ?? options.fallbackRepoRoot
+  const detection = detectTicketTargetRepo(
+    { title: ticket.title, mandateScope: ticket.mandate?.scope, acceptanceCriteria: ticket.acceptanceCriteria },
+    [mappedRoot, options.fallbackRepoRoot],
+  )
+  const decision = decideRepoRoot({ detection, planRepoRoot: plan?.repoRoot, mappedRoot })
+  const repoRoot = decision.repoRoot
+  const hasGitRepo = repoRoot !== undefined && existsSync(join(repoRoot, '.git'))
+  let mode: 'worktree' | 'in-place' | 'none'
+  if (ticket.workspaceMode === 'none') {
+    mode = 'none'
+  } else if (ticket.workspaceMode === 'in-place') {
+    mode = 'in-place'
+  } else if (plan?.mode !== undefined) {
+    mode = plan.mode
+  } else if (ticket.workspaceMode === 'worktree') {
+    mode = hasGitRepo ? 'worktree' : 'in-place'
+  } else {
+    mode = hasGitRepo ? 'worktree' : (repoRoot !== undefined ? 'in-place' : 'none')
+  }
+  if (mode === 'worktree' && !hasGitRepo) {
+    mode = repoRoot !== undefined ? 'in-place' : 'none'
+  }
+  const branch = worktreeBranchFor(rootTicketId, plan?.branch)
+  const baseBranch = plan?.baseBranch?.trim() || 'main'
+  const plannedPath = plan?.path !== undefined && plan.path.trim() !== '' ? plan.path.trim() : undefined
+  const plannedPathInsideRoot = plannedPath !== undefined && repoRoot !== undefined
+    && resolve(plannedPath).startsWith(`${resolve(repoRoot)}/`)
+  const path = plannedPathInsideRoot
+    ? plannedPath
+    : (repoRoot === undefined ? undefined : worktreePathFor(repoRoot, rootTicketId, { branch: plan?.branch }))
+  const mergeTarget = plan?.mergeTarget?.trim() || undefined
+  return {
+    rootTicketId,
+    mode,
+    ...(repoRoot === undefined ? {} : { repoRoot }),
+    baseBranch,
+    branch,
+    ...(path === undefined ? {} : { path }),
+    ...(mergeTarget === undefined ? {} : { mergeTarget }),
+    ...(decision.targetRepoError === undefined ? {} : { targetRepoError: decision.targetRepoError }),
+  }
 }
