@@ -183,6 +183,7 @@ test('discovers AGENTS.md landing policy, allows non-destructive check_branch_re
     await ctx.dshManagerExecutor.answerAttention({ attentionId: approvalId, answer: 'approved' })
     await vi.waitFor(async () => {
       const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
+      expect(detail.timeline).toBe('ledger')
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
   } finally {

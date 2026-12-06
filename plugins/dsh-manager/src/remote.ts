@@ -43,6 +43,7 @@ import {
   type FileDiffView, type TicketChangeDiffInput, type TicketDetailInput, type TicketDetailView,
   type WorktreeInspectionView,
 } from './dispatch/wire-types.ts'
+import { assertTicketDetailTimeline } from './dispatch/ticket-detail-contract.ts'
 import { evalListInputSchema, acceptCandidateInputSchema, stewardPromptInputSchema, type AcceptCandidateInput, type CandidateView, type EvalListInput, type EvalRecordView, type IntakeView, type StewardPromptInput, type StewardPromptView, type StewardStatusView } from './evals/wire-types.ts'
 import { uiSettingsUpdateInputSchema, type UiSettingsUpdateInput, type UiSettingsView } from './settings/wire-types.ts'
 import {
@@ -885,7 +886,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           mode: 'strict',
           typeSymbol: 'TicketDetailView',
           create: () => z.any(),
-          decode: value => value as TicketDetailView,
+          decode: value => assertTicketDetailTimeline(value),
         },
       },
       'dshManager/ticketChangeDiff': {

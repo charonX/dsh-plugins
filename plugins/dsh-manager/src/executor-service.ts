@@ -780,6 +780,7 @@ export class DshManagerExecutor extends TypertRemoteService {
       dispatches,
       deliverables,
       changes,
+      timeline: 'ledger',
       events,
       ...this.followUpLinks(input.ticketId),
     }
