@@ -39,6 +39,7 @@ import { discoverWorkspaceSkills, type DiscoveredSkill, type HostSkillsPort } fr
 import { checkBranchRebaseStatus, createMrOrPr, localMergeBranch, pushBranch } from './dispatch/landing-ops.ts'
 import { recordReview, type ReviewStorePort } from './review/review-core.ts'
 import { SessionGovernor } from './session/governor.ts'
+import { readSessionEventsReadOnly, type SessionQueryReadPort } from './session/session-events-read.ts'
 import {
   continueTicketInputSchema,
   dispatchCancelInputSchema,
@@ -2076,15 +2077,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     const sessionTitle = ctxLookup.get?.('sessionTitle') as
       | { rename?(target: Session, title: string): unknown }
       | undefined
-    const sessionQuery = ctxLookup.get?.('sessionQuery') as
-      | {
-          observeSession?(id: SessionId): Promise<{
-            readonly header: { readonly cwd?: string }
-            readonly events: readonly SessionEvent[]
-            [Symbol.dispose]?: () => void
-          }>
-        }
-      | undefined
+    const sessionQuery: SessionQueryReadPort | undefined = this.ctx.get('sessionQuery')
     // Harness `workspace.attachSession` enforces `header.cwd === workspace.path`.
     // Anchor the session to the mapped project root when live `workingDirectory`
     // can immediately move into the isolated worktree so the session groups under
@@ -2113,7 +2106,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         // Fork its latest completed prefix into a new executor session so the
         // ticket continues without blocking on the external viewer.
         const fallbackSessionId = `dsh-manager-exec-${record.id}` as SessionId
-        const sourceEvents = await this.readSessionEventsReadOnly(sessionId, sessionQuery)
+        const sourceEvents = await readSessionEventsReadOnly(sessionQuery, sessionId)
         const boundary = sourceEvents === undefined ? undefined : latestCompletedPrefixBoundary(sourceEvents)
         if (sourceEvents !== undefined && boundary !== undefined) {
           const seed = buildForkSeed(sourceEvents, boundary)
@@ -2207,33 +2200,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       })
     }
     return { agent: handle.agent, sessionId: effectiveSessionId, hasHistory }
-  }
-
-  private async readSessionEventsReadOnly(
-    sessionId: SessionId,
-    sessionQuery?: {
-      observeSession?(id: SessionId): Promise<{
-        readonly events: readonly SessionEvent[]
-        [Symbol.dispose]?: () => void
-      }>
-    },
-  ): Promise<readonly SessionEvent[] | undefined> {
-    const live = this.ctx.sessions.get(sessionId)
-    if (live !== undefined) {
-      // oxlint-disable-next-line typescript/no-deprecated -- Fork recovery snapshots the live source log before copying its completed prefix.
-      return live.snapshotEvents()
-    }
-    if (sessionQuery?.observeSession === undefined) return undefined
-    try {
-      const observation = await sessionQuery.observeSession(sessionId)
-      try {
-        return [...observation.events]
-      } finally {
-        observation[Symbol.dispose]?.()
-      }
-    } catch {
-      return undefined
-    }
   }
 
   private installApprovalGate(agentCtx: Context, record: DispatchRecord): void {
