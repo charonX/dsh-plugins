@@ -90,6 +90,7 @@
     "@deepseek-ai/dsh-brand": "0.2.2-rc.4",
     "@deepseek-ai/dsh-client-locale": "0.2.2-rc.4",
     "@deepseek-ai/dsh-client-test-runtime": "0.2.2-rc.4",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.2.2-rc.4",
     "@deepseek-ai/dsh-client-ui-layout": "0.2.2-rc.4",
     "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.4",
     "@deepseek-ai/dsh-client-ui-renderer": "0.2.2-rc.4",
