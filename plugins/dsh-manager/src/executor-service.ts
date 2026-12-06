@@ -32,9 +32,9 @@ import { MAX_RENDERED_PROMPT_BYTES, PromptBudgetExceededError, buildExecutorCont
 import { ensureTicketWorktree, inspectTicketWorktree, removeTicketWorktree, runGit, worktreeBranchFor, worktreePathFor } from './dispatch/worktree.ts'
 import { renderHandoffPointer, sourceContextPathOf } from './dispatch/source-context.ts'
 
-import { decideRepoRoot, detectTicketTargetRepo } from './dispatch/worktree-target.ts'
+import { resolveTicketWorktreeSpec } from './dispatch/worktree-target.ts'
 import { shouldRemoveWorktree } from './review/close-policy.ts'
-import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
+import { resolveTicketScratchDir } from './dispatch/scratch-artifacts.ts'
 import { discoverWorkspaceSkills, type DiscoveredSkill, type HostSkillsPort } from './dispatch/workspace-skills.ts'
 import { checkBranchRebaseStatus, createMrOrPr, localMergeBranch, pushBranch } from './dispatch/landing-ops.ts'
 import { recordReview, type ReviewStorePort } from './review/review-core.ts'
@@ -257,6 +257,9 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (ticket === undefined) {
       throw new RemoteError('dshManager/ticket-not-found', `ticket ${input.ticketId} does not exist`, { id: input.ticketId })
     }
+    if (ticket.ownerSessionId !== undefined && this.ctx.get('dshManagerOwner') !== undefined) {
+      throw new RemoteError('dshManager/dispatch-active', `ticket ${input.ticketId} is owned by session ${ticket.ownerSessionId}`, { id: ticket.ownerSessionId })
+    }
     const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
     if (waitingOn.length > 0) {
       throw new RemoteError(
@@ -302,6 +305,17 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
     if (ticket.state === 'attention') {
       throw new RemoteError('dshManager/attention-pending', `ticket ${ticket.id} is waiting for an answer`, { id: ticket.id })
+    }
+    const owner = this.ctx.get('dshManagerOwner')
+    if (ticket.ownerSessionId !== undefined && owner !== undefined) {
+      if (input.newSession === true) {
+        await owner.abortTicket(ticket.id, 'new session requested')
+      }
+      if (ticket.state === 'ended') {
+        await board.reopenStageTicket(ticket.id, { reason: text, author: 'user' })
+      }
+      const view = await owner.continueTicket(ticket.id, text)
+      return { ok: true, mode: input.newSession === true ? 'new-session' : 'resumed', dispatchId: view.sessionId }
     }
     const now = Date.now()
     const store = board.dispatchStore()
@@ -471,6 +485,12 @@ export class DshManagerExecutor extends TypertRemoteService {
       parked(input.answer)
       return this.attentionViewOf(answered)
     }
+    const ownerTicket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
+    const owner = this.ctx.get('dshManagerOwner')
+    if (ownerTicket?.ownerSessionId !== undefined && answered.dispatchId === '' && owner !== undefined) {
+      await owner.deliverAttentionAnswer(answered, input.answer)
+      return this.attentionViewOf(answered)
+    }
     if (answered.kind === 'review') {
       if (input.answer.startsWith('approved')) {
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
@@ -599,6 +619,7 @@ export class DshManagerExecutor extends TypertRemoteService {
         parked(closeAnswer)
       }
     }
+    await this.ctx.get('dshManagerOwner')?.abortTicket(ticketId, reason)
   }
 
   private latestDispatchIdOf(ticketId: string): string | undefined {
@@ -916,6 +937,9 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (ticket === undefined) {
       throw new RemoteError('dshManager/ticket-not-found', `ticket ${input.ticketId} does not exist`, { id: input.ticketId })
     }
+    if (ticket.ownerSessionId !== undefined && ticket.state !== 'ended' && this.ctx.get('dshManagerOwner') !== undefined) {
+      throw new RemoteError('dshManager/dispatch-active', `ticket ${input.ticketId} is owned by session ${ticket.ownerSessionId}`, { id: ticket.ownerSessionId })
+    }
     const store = this.ctx.dshManagerBoard.dispatchStore()
     const active = store.listDispatches().find(record => record.ticketId === ticket.id && record.state !== 'ended')
     if (active !== undefined) {
@@ -983,9 +1007,12 @@ export class DshManagerExecutor extends TypertRemoteService {
       const dispatches = store.listDispatches()
       const ticketsWithDispatches = new Set(dispatches.map(record => record.ticketId))
       const pendingAttentions = this.ctx.dshManagerBoard.pendingAttentionTicketIds()
+      const ownerEnabled = this.ctx.get('dshManagerOwner') !== undefined
+      const steward = this.ctx.get('dshManagerSteward') as { ownsTicket?(id: string): boolean } | undefined
       for (const candidate of tickets) {
         if (candidate.state !== 'todo' || candidate.flow?.pendingSkip !== undefined) continue
         if (candidate.dependsOn === undefined || candidate.dependsOn.length === 0) continue
+        if (ownerEnabled && (candidate.ownerSessionId !== undefined || steward?.ownsTicket?.(candidate.id) === true)) continue
         if (ticketsWithDispatches.has(candidate.id) || pendingAttentions.has(candidate.id)) continue
         if (unresolvedDependencies(tickets, candidate).length > 0) continue
         const queuedRecord = await enqueueDispatch(store, candidate.id, Date.now())
@@ -1573,65 +1600,15 @@ export class DshManagerExecutor extends TypertRemoteService {
     return flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)?.root.id ?? ticket.id
   }
 
-  private resolveWorktreeSpec(ticket: TicketRecord, fallbackRepoRoot?: string): {
-    readonly rootTicketId: string
-    readonly mode: 'worktree' | 'in-place' | 'none'
-    readonly repoRoot?: string
-    readonly baseBranch: string
-    readonly branch: string
-    readonly path?: string
-    readonly mergeTarget?: string
-    readonly targetRepoError?: string
-  } {
+  private resolveWorktreeSpec(ticket: TicketRecord, fallbackRepoRoot?: string) {
     const root = ticket.flow === undefined
       ? undefined
       : flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)?.root
-    const rootTicketId = root?.id ?? ticket.id
-    const plan = ticket.worktree ?? root?.worktree
     const mappedRoot = fallbackRepoRoot ?? (() => {
       const pid = this.projectOfTicket(ticket)
       return pid === undefined ? undefined : this.ctx.workspaceRegistry.get(pid as WorkspaceId)?.path
     })()
-    const { flow } = this.stepMetaOf(ticket)
-    const detection = detectTicketTargetRepo(
-      { title: ticket.title, mandateScope: ticket.mandate?.scope, acceptanceCriteria: ticket.acceptanceCriteria },
-      [mappedRoot, fallbackRepoRoot],
-    )
-    const decision = decideRepoRoot({ detection, planRepoRoot: plan?.repoRoot, mappedRoot })
-    const repoRoot = decision.repoRoot
-    const hasGitRepo = repoRoot !== undefined && existsSync(join(repoRoot, '.git'))
-    let mode: 'worktree' | 'in-place' | 'none'
-    if (ticket.workspaceMode === 'in-place') {
-      mode = 'in-place'
-    } else if (plan?.mode !== undefined) {
-      mode = plan.mode
-    } else if (ticket.workspaceMode === 'worktree') {
-      mode = hasGitRepo ? 'worktree' : 'in-place'
-    } else {
-      mode = hasGitRepo ? 'worktree' : (repoRoot !== undefined ? 'in-place' : 'none')
-    }
-    if (mode === 'worktree' && !hasGitRepo) {
-      mode = repoRoot !== undefined ? 'in-place' : 'none'
-    }
-    const branch = worktreeBranchFor(rootTicketId, plan?.branch)
-    const baseBranch = plan?.baseBranch?.trim() || 'main'
-    const plannedPath = plan?.path !== undefined && plan.path.trim() !== '' ? plan.path.trim() : undefined
-    const plannedPathInsideRoot = plannedPath !== undefined && repoRoot !== undefined
-      && resolve(plannedPath).startsWith(`${resolve(repoRoot)}/`)
-    const path = plannedPathInsideRoot
-      ? plannedPath
-      : (repoRoot === undefined ? undefined : worktreePathFor(repoRoot, rootTicketId, { branch: plan?.branch }))
-    const mergeTarget = plan?.mergeTarget?.trim() || undefined
-    return {
-      rootTicketId,
-      mode,
-      ...(repoRoot === undefined ? {} : { repoRoot }),
-      baseBranch,
-      branch,
-      ...(path === undefined ? {} : { path }),
-      ...(mergeTarget === undefined ? {} : { mergeTarget }),
-      ...(decision.targetRepoError === undefined ? {} : { targetRepoError: decision.targetRepoError }),
-    }
+    return resolveTicketWorktreeSpec(ticket, { rootTicket: root, mappedRoot, fallbackRepoRoot })
   }
 
   private worktreePlanPromptLines(spec: ReturnType<DshManagerExecutor['resolveWorktreeSpec']> | undefined): readonly string[] {
@@ -1653,16 +1630,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     const root = ticket.flow === undefined
       ? undefined
       : flowChain(this.ctx.dshManagerBoard.ticketRecords(), ticket.id)?.root
-    const scratchDir = ticket.scratchDir ?? root?.scratchDir
-    const scope = ticket.mandate?.scope ?? root?.mandate?.scope
-    const acceptanceCriteria = ticket.acceptanceCriteria ?? root?.acceptanceCriteria
-    return resolveTaskScratchDir({
-      ...(scratchDir === undefined ? {} : { scratchDir }),
-      ...(scope === undefined ? {} : { scope }),
-      ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
-      rootTicketId: root?.id ?? ticket.id,
-      basePath,
-    })
+    return resolveTicketScratchDir(ticket, { rootTicket: root, basePath })
   }
 
   private upstreamStageLines(ticket: TicketRecord): readonly string[] {

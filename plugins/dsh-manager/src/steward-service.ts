@@ -30,7 +30,7 @@ import {
 } from './prompt/prompt-builder.ts'
 import { decisionsDomain, type DecisionRecord } from './decisions/decisions-domain.ts'
 import { askAttention, classifyConfirmationAnswer, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
-import { resolveTaskScratchDir } from './dispatch/scratch-artifacts.ts'
+import { resolveTicketScratchDir } from './dispatch/scratch-artifacts.ts'
 import { inheritMandate } from './mandate/mandate-core.ts'
 import { SessionGovernor, SessionInconclusiveError } from './session/governor.ts'
 import { externalObjectEnded } from './triggers/trigger-core.ts'
@@ -470,6 +470,8 @@ export class DshManagerSteward extends TypertRemoteService {
     await this.runPending()
     this.pruneDispatchGuards()
     if (this.disposed || this.paused !== undefined) return
+    await this.dispatchUnblockedTickets()
+    if (this.disposed || this.paused !== undefined) return
     await this.runEndSuggestions()
   }
 
@@ -767,13 +769,7 @@ export class DshManagerSteward extends TypertRemoteService {
     if (!hasHint && ticket.mandate?.scope === undefined && ticket.acceptanceCriteria === undefined) {
       return undefined
     }
-    return resolveTaskScratchDir({
-      ...(ticket.scratchDir === undefined ? {} : { scratchDir: ticket.scratchDir }),
-      ...(ticket.mandate?.scope === undefined ? {} : { scope: ticket.mandate.scope }),
-      ...(ticket.acceptanceCriteria === undefined ? {} : { acceptanceCriteria: ticket.acceptanceCriteria }),
-      rootTicketId: ticket.id,
-      basePath,
-    })
+    return resolveTicketScratchDir(ticket, { basePath })
   }
 
   /** Resolve fallback directory root for storing `.dsh-manager/jobs/<ticketId>.md`. */
@@ -919,6 +915,39 @@ export class DshManagerSteward extends TypertRemoteService {
 
   private routeLocks = new Map<string, Promise<void>>()
   private dispatched = new Set<string>()
+  private waitingDependencies = new Set<string>()
+
+  ownsTicket(ticketId: string): boolean {
+    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    if (ticket === undefined) return false
+    if (ticket.ownerSessionId !== undefined || ticket.threadId !== '') return true
+    if (this.waitingDependencies.has(ticketId)) return true
+    if (this.domain !== undefined) {
+      for (const [, decision] of this.domain.table('decisions').entries()) {
+        if (decision.ticketId === ticketId) return true
+      }
+    }
+    return false
+  }
+
+  async dispatchUnblockedTickets(): Promise<void> {
+    if (this.disposed || this.paused !== undefined) return
+    const all = this.ctx.dshManagerBoard.ticketRecords()
+    const dispatches = this.ctx.dshManagerBoard.dispatchStore().listDispatches()
+    const ticketsWithDispatches = new Set(dispatches.map(record => record.ticketId))
+    const candidates = all.filter(ticket =>
+      ticket.state === 'todo'
+      && ticket.ownerSessionId === undefined
+      && !this.dispatched.has(ticket.id)
+      && !ticketsWithDispatches.has(ticket.id)
+      && this.ownsTicket(ticket.id)
+      && unresolvedDependencies(all, ticket).length === 0,
+    )
+    for (const ticket of candidates) {
+      this.waitingDependencies.delete(ticket.id)
+      await this.routeAndDispatch(ticket.id)
+    }
+  }
 
   private async routeAndDispatch(ticketId: string): Promise<void> {
     const previous = this.routeLocks.get(ticketId) ?? Promise.resolve()
@@ -941,15 +970,18 @@ export class DshManagerSteward extends TypertRemoteService {
     }
     const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
     if (waitingOn.length > 0) {
+      this.waitingDependencies.add(ticketId)
       this.note('eval-decision', `waiting (${waitingOn.length} dep) · ${ticketId}`)
       return
     }
+    this.waitingDependencies.delete(ticketId)
     this.note('eval-decision', `owner start · ${ticket.playbookId ?? 'owner picks playbook'} · ${ticketId}`)
     this.dispatched.add(ticketId)
     void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
       this.dispatched.delete(ticketId)
-      void this.ctx.dshManagerBoard
-        .patchTicket(ticketId, { ownerSessionId: undefined, state: 'todo' })
+      if (this.disposed) return
+      void this.ctx.get('dshManagerBoard')
+        ?.patchTicket(ticketId, { ownerSessionId: undefined, state: 'todo' })
         .catch(rollbackError => {
           this.ctx.logger?.warn('dsh-manager: owner-start rollback failed for %s: %s', ticketId, String(rollbackError))
         })

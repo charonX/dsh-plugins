@@ -293,8 +293,8 @@ export function buildStewardBatchEvalPrompt(input: {
     ...input.items,
     ...input.portfolio,
     ...input.repoContext,
-    'Dedup rule: If an incoming thread is already resolved or actively covered by a portfolio ticket above, pass action="ignore" with supersededBy="<ticketId>".',
-    'Sequencing rule: pass dependsOn=["<ticketId>"] ONLY if the new ticket depends on another ticket (same files/module or strict order); otherwise omit dependsOn to run in parallel.',
+    'Dedup & consolidation rule: If an incoming thread is already resolved or actively covered by a portfolio ticket above, pass action="ignore" with supersededBy="<ticketId>". Do not turn overlapping same-repo audit findings into N independent parallel tickets without isolation/order.',
+    'Sequencing rule: pass dependsOn=["<ticketId>"] if the new ticket touches the same repository/plugin/files or shares build/test state with another ticket; otherwise omit dependsOn to run in parallel.',
     'Playbook rule: do not pick a playbook; the ticket owner session chooses it from the flow catalog when it starts.',
     'Submit every decision through record_triage_batch (passing evalId, action, strength, title, scope, rationale, optional supersededBy and dependsOn). You may call record_decision for individual items.',
   ].filter(Boolean).join('\n\n')
