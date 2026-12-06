@@ -36,7 +36,9 @@ const OPENAI_COMPATIBLE_NPM: readonly string[] = ['@ai-sdk/openai-compatible', '
  * Endpoint fragments pi-ai's `detectCompat()` already recognises. A preset for
  * one of these must not declare a thinking format: pi-ai's own answer is more
  * informed than a shape guess. Source: `pi-ai/dist/api/openai-completions.js`
- * `detectCompat()`; update both together.
+ * `detectCompat()`. This list is mirrored by the contract gate
+ * `scripts/check-detect-compat-mirror.mjs` (run by `pnpm check:hygiene`), which
+ * fails when the upstream fragment set changes.
  */
 const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'deepseek.com',
