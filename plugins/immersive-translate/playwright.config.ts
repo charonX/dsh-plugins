@@ -1,13 +1,5 @@
 import { defineConfig } from '@playwright/test'
 
-/**
- * End-to-end configuration for the browser half.
- *
- * The suite drives a real `dsh web` (start it with `../dev.sh` or
- * `pnpm dsh web --port 3080`) and stubs only the translate route, so the DOM
- * scanning, batching, painting, and restore paths run against the real page.
- * The model is never called: no API key, no quota, no flaky latency.
- */
 export default defineConfig({
   testDir: 'e2e',
   timeout: 90_000,

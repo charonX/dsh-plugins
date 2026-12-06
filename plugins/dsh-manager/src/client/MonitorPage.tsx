@@ -99,7 +99,6 @@ function StewardStatusStrip({ snapshot, onRetry, onResume, t }: {
   )
 }
 
-/** Chronological Steward activity timeline (newest first). */
 function StewardActivityFeed({ snapshot, onStewardPrompt, t }: {
   snapshot: StewardSnapshot
   onStewardPrompt?: ((promptId: string) => Promise<StewardPromptView | undefined>) | undefined

@@ -20,7 +20,6 @@ import { defineConfig } from 'tsdown'
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'
 
-/** The package name stamped into the loader handoff and the style tags. */
 const PLUGIN_ID = '@charonx/dsh-manager'
 
 /**
@@ -49,7 +48,6 @@ function styleInjectionModule(fileId: string, css: string, classMap: Readonly<Re
   ].join('\n')
 }
 
-/** Resolve a stylesheet import specifier against its importer to a physical path. */
 function stylesheetPath(source: string, importer: string | undefined): string {
   if (importer === undefined) return source
   if (!source.startsWith('.') && !isAbsolute(source)) return createRequire(importer).resolve(source)

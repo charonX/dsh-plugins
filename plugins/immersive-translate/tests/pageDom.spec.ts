@@ -25,12 +25,10 @@ import {
   yieldToMain,
 } from '../src/client/pageTranslator.ts'
 
-/** Render one fixture into the document body. */
 function mount(html: string): void {
   document.body.innerHTML = html
 }
 
-/** Source texts the scanner considers pending, in document order. */
 function pendingTexts(): string[] {
   return pendingBlocks(document.body).map(block => block.text)
 }
@@ -39,8 +37,6 @@ beforeEach(() => { document.body.innerHTML = '' })
 
 describe('pendingBlocks: what counts as one block', () => {
   it('splits div-based card content instead of missing it', () => {
-    // The reported bug: the skills page is built from divs, so a tag whitelist
-    // found one paragraph and then claimed the page had nothing to translate.
     mount(`
       <div class="card">
         <div class="name">architect</div>
@@ -56,7 +52,6 @@ describe('pendingBlocks: what counts as one block', () => {
 
   it('keeps inline markup in one block, in order', () => {
     mount('<p>Use <strong>care</strong> and <code>git status</code> here.</p>')
-    // `code` is never sent; the rest of the sentence stays one unit.
     expect(pendingTexts()).toEqual(['Use care and here.'])
   })
 
@@ -130,7 +125,7 @@ describe('pendingBlocks: translation memory', () => {
   it('does not set translation attribute when translation is identical to source text or empty', () => {
     mount('<div class="a">Original</div><div class="b">Same</div>')
     const blocks = pendingBlocks(document.body)
-    applyTranslation(blocks[0]!, 'Original') // identical
+    applyTranslation(blocks[0]!, 'Original')
     applyTranslation(blocks[1]!, '   ') // empty
     expect(document.querySelectorAll(`[${TRANSLATION_ATTRIBUTE}]`)).toHaveLength(0)
   })
@@ -171,7 +166,7 @@ describe('pendingBlocks: translation memory', () => {
     expect(element.getAttribute(PLACEHOLDER_ATTRIBUTE)).toBe('正在翻译…')
     expect(element.getAttribute(STATUS_ATTRIBUTE)).toBe('active')
     const sub2 = findOwnedSub(element)
-    expect(sub2).toBe(sub1) // Reuses existing node
+    expect(sub2).toBe(sub1)
     expect(sub2?.getAttribute('data-status')).toBe('active')
     expect(sub2?.textContent).toBe('正在翻译…')
 
@@ -217,7 +212,7 @@ describe('pendingBlocks: translation memory', () => {
     mount('<div class="a">Original</div>')
     const [block] = pendingBlocks(document.body)
     setPlaceholder(block!.element, 'active', '正在翻译…')
-    applyTranslation(block!, 'Original') // identical text -> translation skipped
+    applyTranslation(block!, 'Original')
     expect(block!.element.getAttribute(PLACEHOLDER_ATTRIBUTE)).toBeNull()
     expect(block!.element.getAttribute(STATUS_ATTRIBUTE)).toBeNull()
     expect(block!.element.getAttribute(TRANSLATION_ATTRIBUTE)).toBeNull()

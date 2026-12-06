@@ -21,14 +21,12 @@ describe('owner contracts & finish verdict gate', () => {
     const nested = join(root, 'repos', 'dsh', '.dsh-worktrees', 'wt-1')
     await mkdir(nested, { recursive: true })
 
-    // Without workspace override -> falls back to bundled builtin contracts.
     const builtin = await resolveOwnerContracts(nested)
     expect(builtin.ownerSource).toBe('builtin')
     expect(builtin.workerSource).toBe('builtin')
     expect(builtin.ownerText).toContain('Owner 运行契约')
     expect(builtin.workerPath).toContain('worker.md')
 
-    // With workspace skills/do/{owner,worker}.md -> workspace wins immediately without rebuild.
     const doDir = join(root, 'skills', 'do')
     await mkdir(doDir, { recursive: true })
     await writeFile(join(doDir, 'owner.md'), '# Workspace Owner\nLIVE_MARKER_V1\n', 'utf8')
@@ -109,14 +107,12 @@ describe('owner contracts & finish verdict gate', () => {
 
     const owner = new DshManagerOwner(ctx)
 
-    // 1. Missing verdict.md -> blocked, no attention, no closed phase.
     const blocked = await owner.finishTicketFromOwner(ticket.id, 'done')
     expect(blocked.closed).toBe(false)
     expect(blocked.blockedReason).toContain('verdict.md')
     expect(patched).toEqual([])
     expect(attentions).toEqual([])
 
-    // 2. Write VERDICT: PASS -> proceeds to awaiting acceptance.
     await writeFile(join(scratch, 'verdict.md'), 'VERDICT: PASS\nall green\n', 'utf8')
     const allowed = await owner.finishTicketFromOwner(ticket.id, 'done with proof')
     expect(allowed.closed).toBe(false)

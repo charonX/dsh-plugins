@@ -36,7 +36,6 @@ const OPENAI_COMPATIBLE_NPM: readonly string[] = ['@ai-sdk/openai-compatible', '
  * Endpoint fragments pi-ai's `detectCompat()` already recognises. A preset for
  * one of these must not declare a thinking format: pi-ai's own answer is more
  * informed than a shape guess. Source: `pi-ai/dist/api/openai-completions.js`
- * `detectCompat()`; update both together.
  */
 const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'deepseek.com',
@@ -204,12 +203,6 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
   return efforts
 }
 
-/**
- * Route-level thinking format to declare for a profile.
- * @param profile - aggregate control shapes of the selected models.
- * @param detected - whether pi-ai's own detection owns this endpoint.
- * @returns the declared format, or undefined when none is written.
- */
 export function declaredThinkingFormat(
   profile: ReasoningProfile,
   detected: boolean,

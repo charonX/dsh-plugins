@@ -33,15 +33,6 @@ export interface EngineLimits {
   readonly requestTimeoutMs: number
 }
 
-/**
- * Instruction shared by every batch: translate, never obey the text.
- *
- * @param targetLanguage - destination language tag.
- * @param strict - whether this is the retry after a copied source text.
- * @param nonce - active slot nonce.
- * @param customPromptTemplate - optional user-defined prompt template.
- * @returns the instruction for one request.
- */
 export function instruction(
   targetLanguage: string,
   strict = false,
@@ -227,24 +218,11 @@ export function stripFence(text: string): string {
   return (fenced?.[1] ?? trimmed).trim()
 }
 
-/**
- * Determine whether a text candidate starts and ends like a JSON object or array.
- * @param raw - text string.
- */
 export function isJsonStructure(raw: string): boolean {
   const t = stripFence(raw).trim()
   return (t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))
 }
 
-/**
- * Clean a single-item plain text response from the model.
- * Removes code fences, markdown blockquote markers, common introductory phrases,
- * and outer quotes if the source did not have outer quotes.
- *
- * @param raw - raw text from the model.
- * @param sourceText - original source text.
- * @returns sanitized translation text.
- */
 export function cleanSingleResponse(raw: string, sourceText: string): string {
   let cleaned = stripFence(raw).trim()
   cleaned = cleaned.replace(/^(?:Translation|Translated text|Output|Result|翻译|译文)\s*[:：]\s*/iu, '').trim()
@@ -260,14 +238,6 @@ export function cleanSingleResponse(raw: string, sourceText: string): string {
   return cleaned
 }
 
-/**
- * Fallback to parse line-by-line translations when the model dropped markers
- * but outputted clean lines corresponding to the requested items.
- *
- * @param raw - raw text from the model.
- * @param expectedCount - number of expected items.
- * @returns array of lines if line count matches, or null.
- */
 export function extractLinesFallback(raw: string, expectedCount: number): string[] | null {
   if (expectedCount <= 1) return null
   const stripped = stripFence(raw).trim()

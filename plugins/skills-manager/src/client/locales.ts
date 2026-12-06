@@ -123,7 +123,6 @@ export const en = {
   linkOneSucceeded: 'Linked {skill} into {project}.',
 } as const
 
-/** Keys of the namespace dictionary. */
 export type MessageKey = keyof typeof en
 
 export const zh: Record<MessageKey, string> = {

@@ -69,7 +69,6 @@ export function detectTicketTargetRepo(
   }
 }
 
-/** Precedence when the plan root, the workspace root, and the ticket text disagree. */
 export interface RepoRootDecision {
   readonly repoRoot: string | undefined
   readonly targetRepoError?: string

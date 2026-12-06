@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** Unit and slot-tier specs for Manager 4-tab IA, legacy cache migration, and Board-to-Monitor shortcut. */
 import { fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'

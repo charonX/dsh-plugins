@@ -76,7 +76,6 @@ describe('ExternalAgentConfigStore & ExternalQuotaStore', () => {
     const store2 = new ExternalAgentConfigStore(configPath)
     expect(store2.getSnapshot().hostTools).toEqual({ schedule_create: false, extra_review_tool: true })
 
-    // Replace-map semantics: absent entries are no longer overridden.
     store2.update({ hostTools: { schedule_view: false } })
     expect(store2.getSnapshot().hostTools).toEqual({ schedule_view: false })
 

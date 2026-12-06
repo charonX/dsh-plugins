@@ -66,9 +66,6 @@ const STATE_VERSION = 1
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir'
 
 export class LinkManager {
-  /**
-   * @param options - resolved library, record, state, and logger dependencies.
-   */
   constructor(private readonly options: LinkManagerOptions) {}
 
   listProjects(): ProjectLinkView[] {
@@ -188,10 +185,7 @@ export class LinkManager {
 
   detach(source: string, skillName?: string): void {
     const sourceDir = join(this.options.libraryDir, source)
-    for (const project of Object.keys(this.readFile().projects)) {
-      const record = this.readFile().projects[project]
-      /* v8 ignore next -- projects come from the same snapshot */
-      if (record === undefined) continue
+    for (const [project, record] of Object.entries(this.readFile().projects)) {
       for (const target of targetDirs(project, record.agents)) {
         for (const entry of record.entries) {
           if (entry.source !== source || (skillName !== undefined && entry.skillName !== skillName)) continue

@@ -12,8 +12,6 @@
   padding: 4px clamp(24px, 4vw, 48px) 24px;
 }
 
-/* Embedded variant (the eval page's embedded section): same stack,
-   no page padding. */
 .embedded {
   display: flex;
   flex-direction: column;
@@ -21,7 +19,6 @@
   min-width: 0;
 }
 
-/* Section heading. */
 .pageTitle {
   margin: 0;
   font-size: 16px;
@@ -29,8 +26,6 @@
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
-
-/* --- Filter / manual-entry forms -------------------------------------- */
 
 .filterRow {
   display: flex;
@@ -141,8 +136,6 @@
   min-width: 160px;
 }
 
-/* The official control recipe; selects swap the native marker for the
-   shared chevron with a 28px right inset. */
 .manualInput {
   box-sizing: border-box;
   height: 32px;
@@ -168,9 +161,6 @@ select.manualInput {
   background-position: right 8px center;
 }
 
-/* --- Buttons (Button-primitive shapes at sm size) ---------------------- */
-
-/* Primary: the accept/confirm/add path. */
 .accept {
   box-sizing: border-box;
   align-self: flex-start;
@@ -195,7 +185,6 @@ select.manualInput {
   opacity: 0.4;
 }
 
-/* Outline: the secondary path (reject, ignore, open detail, toggles). */
 .detailOpen {
   box-sizing: border-box;
   align-self: flex-start;
@@ -221,7 +210,6 @@ select.manualInput {
   opacity: 0.4;
 }
 
-/* Ghost text button: the retry affordance. */
 .retry {
   border: none;
   background: none;
@@ -235,8 +223,6 @@ select.manualInput {
 .retry:hover {
   text-decoration: underline;
 }
-
-/* --- Kanban columns ----------------------------------------------------- */
 
 .columns {
   display: grid;
@@ -265,14 +251,11 @@ select.manualInput {
   color: var(--dsw-alias-label-secondary);
 }
 
-/* The inbox column lights up while a pool drag hovers over it. */
 .column[data-drop='open'] {
   outline: 1.5px dashed var(--dsw-alias-state-business-primary);
   outline-offset: -2px;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, var(--dsw-alias-bg-layer-1));
 }
-
-/* --- Rework pool selection ---------------------------------------------- */
 
 /* The bulk action bar above the columns while a pool selection is live. */
 .bulkBar {
@@ -296,7 +279,6 @@ select.manualInput {
   color: var(--dsw-alias-label-secondary);
 }
 
-/* The pool card's status badge, tinted per retirement reason. */
 .badge {
   padding: 1px 8px;
   border-radius: 999px;
@@ -315,7 +297,6 @@ select.manualInput {
   color: var(--dsw-alias-state-warn-primary);
 }
 
-/* A selected pool card follows its checkbox. */
 .card[data-selected='true'] {
   border-color: var(--dsw-alias-state-business-primary);
 }
@@ -475,8 +456,6 @@ a.cardTitle:hover {
 .fanIn a {
   color: var(--dsw-alias-brand-primary);
 }
-
-/* --- Ticket detail overlay --------------------------------------------- */
 
 .detailOverlay {
   position: fixed;
@@ -999,10 +978,6 @@ a.cardTitle:hover {
   word-break: break-all;
 }
 
-/* --- Toast feed --------------------------------------------------------- */
-
-
-/* --- Attention (pending-human-input) styling ---------------------------- */
 
 .attentionCount {
   padding: 1px 8px;
@@ -1129,8 +1104,6 @@ a.cardTitle:hover {
   color: var(--dsw-alias-state-error-primary);
   font-size: 11px;
 }
-
-/* ── Ticket workbench drawer ─────────────────────────────────────── */
 
 .wbOverlay {
   position: fixed;
@@ -1300,8 +1273,6 @@ a.cardTitle:hover {
   padding: 6px 0 2px;
 }
 
-/* ── Timeline ────────────────────────────────────────────────────── */
-
 .timelineWrap {
   display: flex;
   flex-direction: column;
@@ -1330,8 +1301,6 @@ a.cardTitle:hover {
   padding: 4px 0 12px;
 }
 
-/* Each turn is a block: a solid rule plus its own vertical rhythm, so the eye
-   finds the boundary before it reads the rows. */
 .timelineTurn + .timelineTurn {
   border-top: 1px solid var(--dsw-alias-border-l3);
   padding-top: 14px;
@@ -1526,8 +1495,6 @@ a.cardTitle:hover {
 }
 
 .timelineSystemAt { margin-left: auto; font-size: 10.5px; color: var(--dsw-alias-label-caption); }
-
-/* ── Composer ────────────────────────────────────────────────────── */
 
 .composerWrap {
   border-top: 0.5px solid var(--dsw-alias-border-l3);

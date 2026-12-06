@@ -1,8 +1,3 @@
-/**
- * Boot-tier integration spec for DshManagerIm: verifies optional `ctx.dshIm`
- * discovery, default attention-only fan-out, echo suppression for `im-tool`
- * origin, and global DSH tools (`dsh_manager_*`) interacting with board/executor.
- */
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -235,7 +230,6 @@ test('direct hand-off mints todo ticket with session & projectId and notifies ba
       mandate: { strength: 'explicit', scope: 'Only touch health route handler and unit test' },
     })
 
-    // AC-4: a direct mint leaves an intake record explaining why the ticket exists.
     const intake = (await ctx.dshManagerSteward.intakeList()).intakes
     const direct = intake.find(entry => entry.ticketId === handoffResult.ticketId)
     expect(direct).toMatchObject({ origin: 'direct', title: 'Implement health endpoint' })

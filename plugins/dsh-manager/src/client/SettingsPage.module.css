@@ -44,8 +44,6 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* --- General section ----------------------------------------------------- */
-
 .sectionTitle {
   margin: 0;
   font-size: 15px;
@@ -119,8 +117,6 @@
   font-size: 12px;
   color: var(--dsw-alias-state-error-primary);
 }
-
-/* --- IM Bridge section --------------------------------------------------- */
 
 .imStack {
   display: flex;

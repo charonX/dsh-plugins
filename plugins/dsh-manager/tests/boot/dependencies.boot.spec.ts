@@ -1,9 +1,3 @@
-/**
- * Boot-tier integration spec for deterministic dependency gating (`dependsOn`):
- * 1) Direct dispatch of a ticket with unresolved prerequisites fails with `dshManager/ticket-blocked`.
- * 2) When the prerequisite reaches `ended` via `finishTicket`, the Executor pump automatically dispatches the waiting ticket.
- * 3) Clearing `dependsOn` via `setTicketDependencies` immediately unblocks and dispatches the ticket.
- */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

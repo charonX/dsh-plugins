@@ -1,8 +1,6 @@
-/** Domain-core spec: trigger dedupe and thread grouping. */
 import { describe, expect, test } from 'vitest'
 import { ingestTriggers, threadIdOf, triggerIdOf, type IncomingTrigger, type TriggerStorePort } from '../../src/triggers/trigger-core.ts'
 
-/** An in-memory store the core drives. */
 function memoryStore(): TriggerStorePort & {
   triggers: Map<string, { fingerprint: string; threadId: string; collectedAt: number }>
   threads: Map<string, { updatedAt: number; title: string }>
@@ -67,7 +65,6 @@ describe('ingestTriggers', () => {
     expect(store.triggers.size).toBe(2)
     const threadIds = new Set([...store.triggers.values()].map(trigger => trigger.threadId))
     expect(threadIds.size).toBe(1)
-    // The second change carries no occurredAt, so the collection time drives the clock.
     expect(store.threads.get(threadIdOf('conn-1', 'PROJ-1'))?.updatedAt).toBe(2000)
   })
 

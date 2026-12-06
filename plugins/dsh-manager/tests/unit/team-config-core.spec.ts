@@ -1,4 +1,3 @@
-/** Unit tests for Flow IR v3 YAML parsing, serialization, cross-entity validation, and v1/v2 migration. */
 import { describe, expect, test } from 'vitest'
 import {
   emptyTeamConfig,

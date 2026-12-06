@@ -1,8 +1,3 @@
-/**
- * Main-seam spec: the project-mapping config API against the real harness
- * workspace registry — create, query, and the explicit failure of a mapping
- * whose project was deleted or whose directory vanished (spec story 85).
- */
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

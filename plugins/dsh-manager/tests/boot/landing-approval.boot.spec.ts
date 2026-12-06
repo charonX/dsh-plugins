@@ -1,10 +1,3 @@
-/**
- * Boot-tier integration spec for Slice 3 & Slice 4:
- * - Executor prompt carries a `Repo rules` pointer plus git branch/remote context, never the doc bodies (zero static config).
- * - `check_branch_rebase` executes immediately without approval.
- * - `local_merge_branch` is intercepted at `tools/pre-execute` as `'merge-mr'` Approval,
- *   does not mutate `main` until approved, and lands cleanly onto `main` after approval.
- */
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

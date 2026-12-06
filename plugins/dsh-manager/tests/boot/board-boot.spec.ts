@@ -1,4 +1,3 @@
-/** Boot-level spec: the out-of-tree bundle mounts into the shipped web profile. */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'

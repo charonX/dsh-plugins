@@ -41,7 +41,6 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
   return Math.max(min, Math.min(max, Math.floor(value)))
 }
 
-/** The breaker itself; all mutating methods take the current clock. */
 export class StewardCircuit {
   private failures = 0
   private openUntil: number | undefined
@@ -77,10 +76,6 @@ export class StewardCircuit {
     return { changed }
   }
 
-  /**
-   * Record a failed turn. Returns whether the visible state changed, so the
-   * caller logs one activity line per transition instead of one per tick.
-   */
   recordFailure(now: number, error: string): { readonly changed: boolean; readonly snapshot: StewardCircuitSnapshot } {
     const before = this.snapshot(now).state
     this.probing = false

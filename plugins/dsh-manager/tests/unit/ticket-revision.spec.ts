@@ -1,4 +1,3 @@
-/** Unit tests for the pure ticket-revision decision layer. */
 import { describe, expect, test } from 'vitest'
 import type { TicketRecord } from '../../src/board-domain.ts'
 import { applyTicketRevision } from '../../src/ticket-revision.ts'

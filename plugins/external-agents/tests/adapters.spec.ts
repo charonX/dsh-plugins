@@ -291,8 +291,6 @@ describe('external agent stream parsers and probes', () => {
       },
     ])
 
-    // Child assistant frames with parent_tool_use_id must not pollute main lastText,
-    // and child tool_use surfaces as task_progress.
     expect(parseClaudeLine(JSON.stringify({
       type: 'assistant',
       parent_tool_use_id: 'tu-agent-1',
@@ -988,7 +986,6 @@ describe('external agent stream parsers and probes', () => {
   it('probes slash commands using the caller-supplied workspace cwd for Agy, Claude Code, and Pi', async () => {
     const projectDir = '/tmp/project-with-skills'
 
-    // 1. Agy ACP probeCommands forwards cwd to both subprocess.spawn and ACP session/new
     const agySpawnCwds: string[] = []
     const agySpawnArgvs: string[][] = []
     let agySessionNewCwd: unknown
@@ -1060,7 +1057,6 @@ describe('external agent stream parsers and probes', () => {
     expect(agySessionNewCwd).toBe(projectDir)
     expect(agyCmds).toEqual([{ name: 'align', description: 'Project alignment skill', source: 'acp' }])
 
-    // 2. ClaudeCodeAdapter probeCommands spawns in projectDir
     const claudeSpawnCwds: string[] = []
     const claudeStdout = new PassThrough()
     const claudeStdin = new PassThrough()
@@ -1100,7 +1096,6 @@ describe('external agent stream parsers and probes', () => {
     expect(claudeSpawnCwds).toEqual([projectDir])
     expect(claudeCmds).toEqual([{ name: 'align', description: 'Project skill', source: 'custom' }])
 
-    // 3. PiAdapter probeCommands spawns in projectDir
     const piSpawnCwds: string[] = []
     const piStdout = new PassThrough()
     let piDoneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
@@ -1496,7 +1491,6 @@ describe('external agent stream parsers and probes', () => {
   })
 
   it('hardens Claude Code: bidirectional control_request, prompt_too_long/refusal, resume usage baseline, and error linger termination', async () => {
-    // 1. control_request forces run_in_background=false and keeps stdin open until replied
     const replyJson = buildClaudeControlResponse({
       type: 'control_request',
       request_id: 'req-1',
@@ -1507,11 +1501,9 @@ describe('external agent stream parsers and probes', () => {
     expect(reply.response.response.behavior).toBe('allow')
     expect(reply.response.response.updatedInput.run_in_background).toBe(false)
 
-    // 2. Root/sudo bypassPermissions preflight
     expect(() => checkClaudeRootSudoPreflight('bypassPermissions', {}, () => 0)).toThrow(/root\/sudo/i)
     expect(() => checkClaudeRootSudoPreflight('bypassPermissions', { IS_SANDBOX: '1' }, () => 0)).not.toThrow()
 
-    // 3. prompt_too_long & refusal & transitional narration clearing
     const overflowState: ClaudeParseState = { sawStreamDeltas: false, lastText: '' }
     parseClaudeLine(JSON.stringify({
       type: 'assistant',
@@ -1540,7 +1532,6 @@ describe('external agent stream parsers and probes', () => {
     expect(refusalState.resumeRejected).toBe(true)
     expect(refusalState.errorText).toContain('stop_reason=refusal')
 
-    // 4. --resume cumulative modelUsage with & without baseline
     const resumeNoBaseline: ClaudeParseState = { sawStreamDeltas: false, lastText: '', isResume: true }
     expect(parseClaudeLine(JSON.stringify({
       type: 'result',
@@ -1569,7 +1560,6 @@ describe('external agent stream parsers and probes', () => {
       isTurnTotal: true,
     }])
 
-    // 5. Bidirectional runTurn: control_request answered + error-result linger termination
     let terminatedByLinger = false
     const wroteFrames: string[] = []
     const claudeSubprocess = {
@@ -1638,7 +1628,6 @@ describe('external agent stream parsers and probes', () => {
   })
 
   it('hardens Pi: retry recovery clears errorText, strips control/tool markup, locks --session, and answers extension_ui_request', async () => {
-    // 1. Control & tool call markup stripping (complete + chunked streaming)
     expect(stripPiToolCallMarkup('Hi <|tool_call|>call:bash{cmd:<|"|>ls<|"|>}<tool_call|> world!')).toBe('Hi  world!')
 
     const piState: PiParseState = { sawStreamDeltas: false, lastText: '' }
@@ -1660,7 +1649,6 @@ describe('external agent stream parsers and probes', () => {
     expect(streamedChunks.join('')).toBe('Hello  done')
     expect(piState.errorText).toBe('429 transient')
 
-    // 2. auto_retry_start / turn_start clears errorText and residual text
     parsePiLine(JSON.stringify({ type: 'auto_retry_start' }), piState)
     expect(piState.errorText).toBeUndefined()
     expect(piState.lastText).toBe('')
@@ -1674,7 +1662,6 @@ describe('external agent stream parsers and probes', () => {
     expect(piState.lastText).toBe('Recovered answer')
     expect(piState.sawAgentEnd).toBe(true)
 
-    // 3. --session concurrency lock prevents overlapping runs
     const sessionDir = mkdtempSync(join(tmpdir(), 'pi-lock-test-'))
     const sessionFile = join(sessionDir, 'sess.jsonl')
     try {
@@ -1687,14 +1674,12 @@ describe('external agent stream parsers and probes', () => {
       rmSync(sessionDir, { recursive: true, force: true })
     }
 
-    // 4. RPC extension_ui_request dismissal
     expect(JSON.parse(buildPiExtensionDialogResponse({
       type: 'extension_ui_request',
       id: 'ui-1',
       method: 'confirm',
     })!)).toEqual({ type: 'extension_ui_response', id: 'ui-1', cancelled: true })
 
-    // 5. PiAdapter.runTurn RPC mode answers extension_ui_request and fails closed without agent_end
     const rpcWrites: string[] = []
     const piSubprocess = {
       resolveExecutable: async () => '/usr/local/bin/pi',

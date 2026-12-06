@@ -1,4 +1,3 @@
-/** Main-seam spec: the effect queue survives a mid-delivery crash (ADR-0003). */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

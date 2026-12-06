@@ -57,12 +57,6 @@ export interface AttentionAskInput {
   readonly ref?: string
 }
 
-/**
- * Record one new pending attention.
- * @param store - durable attention storage.
- * @param input - the structured ask; the kind defaults to `question`.
- * @param now - epoch millis.
- */
 export async function askAttention(store: AttentionStorePort, input: AttentionAskInput, now: number): Promise<AttentionRecord> {
   const record: AttentionRecord = {
     id: `att-${crypto.randomUUID()}`,

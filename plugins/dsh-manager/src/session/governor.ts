@@ -60,8 +60,6 @@ export interface SessionAttemptStore {
 export function classifySessionFailure(error: unknown): SessionTurnOutcome {
   const message = error instanceof Error ? error.message : String(error)
   if (/\btimed out\b|timeout/i.test(message)) return 'timeout'
-  // Quota, credits and 402 are terminal provider verdicts: a retry only spends
-  // the remaining allowance.
   if (/quota|credits?|prepayment|rate limit|upgrade your subscription|resource[_ -]?exhausted|\b402\b/i.test(message)) {
     return 'provider-exhausted'
   }
@@ -129,8 +127,6 @@ export class SessionGovernor {
       detail = error instanceof Error ? error.message : String(error)
       await this.settle(key, request, outcome, detail, now)
       if (outcome === 'provider-exhausted') {
-        // Terminal: the provider is out of allowance, so every further turn is
-        // a wasted session. Breach unconditionally, retry budget or not.
         this.options.onBreach?.({
           kind: request.kind,
           entityId: request.entityId,
@@ -155,10 +151,6 @@ export class SessionGovernor {
     this.gate(kind, entityId, Date.now())
   }
 
-  /**
-   * The shared admission checks: attempt budget, then the sliding hourly rate
-   * window. A passed gate has already counted its start.
-   */
   private gate(kind: string, entityId: string, now: number): void {
     const policy = this.options.policy()
     const request = { kind, entityId }

@@ -134,7 +134,6 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     await page.locator('#dsh-manager-tab-team').click()
     await expect(page.locator('#dsh-team-workbench')).toBeVisible()
 
-    // 1. Create a Flow IR manually (`New flow`) and inspect it on Topology + List views.
     await page.getByRole('button', { name: /新建流程|New flow/ }).click()
     const flowDialog = page.getByRole('dialog')
     await expect(flowDialog).toBeVisible()
@@ -147,17 +146,14 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     await expect(flowDialog).toBeHidden()
     await expect(page.locator('#dsh-team-workbench')).toContainText('E2E-知识创作流')
 
-    // Verify List mode + Topology inspector
     await page.locator('#dsh-team-workbench-mode-list').click()
     await expect(page.locator('#dsh-team-flows')).toContainText('E2E-知识创作流')
 
-    // 2. Reload the whole app and confirm storage persistence in team-config.yaml.
     await openManager(page)
     await page.locator('#dsh-manager-tab-team').click()
     await page.locator('#dsh-team-workbench-mode-list').click()
     await expect(page.locator('#dsh-team-flows')).toContainText('E2E-知识创作流')
 
-    // 3. Clean up the created flow.
     const flowCard = page.locator('#dsh-team-flows article', { hasText: 'E2E-知识创作流' }).first()
     await flowCard.getByRole('button', { name: /^(删除|Remove)$/ }).click()
     await expect(page.locator('#dsh-team-flows')).not.toContainText('E2E-知识创作流')
@@ -218,7 +214,6 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     await expect(page.locator('#dsh-team-flows')).toContainText(/架构重构/)
     await expect(page.locator('#dsh-team-flows')).toContainText('/writing')
 
-    // Apply preset from discovered Playbook catalog (creates an editable `(2)` copy).
     await page.getByRole('button', { name: /从预设复制|Copy from preset/ }).click()
     const presetDialog = page.getByRole('dialog')
     await expect(presetDialog).toBeVisible()
@@ -228,7 +223,6 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
 
     await expect(page.locator('#dsh-team-flows')).toContainText(/\(2\)/)
 
-    // Import & compile a Markdown Playbook once into Flow IR
     await page.getByRole('button', { name: /从 Playbook 识别|Import Playbook/ }).click()
     const playbookDialog = page.getByRole('dialog')
     await expect(playbookDialog).toBeVisible()
@@ -250,7 +244,6 @@ test.describe.serial('@charonx/dsh-manager E2E', () => {
     if (evidenceDir !== undefined && evidenceDir !== '') {
       await page.locator('#dsh-team-workbench-mode-graph').click()
       await page.waitForTimeout(300)
-      // Inspector + editor: right-panel padding and the widened dialog.
       const nodeButtons = page.locator('#dsh-team-flows button[title]')
       if (await nodeButtons.count() > 1) {
         await nodeButtons.nth(1).click()

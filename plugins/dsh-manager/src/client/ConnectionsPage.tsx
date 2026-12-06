@@ -35,7 +35,6 @@ const STATUS_KEYS = {
   'ok': 'connections.status.ok',
 } as const satisfies Record<ConnectionView['status'], `connections.status.${ConnectionView['status']}`>
 
-/** The mutable form fields; `secret` stays blank in edit mode unless retyped. */
 interface FormState {
   readonly connector: ConnectorKind
   readonly name: string

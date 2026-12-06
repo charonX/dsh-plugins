@@ -1,8 +1,3 @@
-/**
- * Main-seam spec: the Jira Source against a fake Jira — a poll turns changes
- * into triggers, a repeated poll dedupes, a restart never re-collects, and
- * rate limiting surfaces as a structured error (spec stories 19–22, 26–28).
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

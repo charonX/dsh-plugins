@@ -1,17 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
-/** Mirrors `TRANSLATION_ATTRIBUTE` in the browser half; kept literal so the
- * spec does not depend on the client module graph. */
-const TRANSLATION_ATTRIBUTE = 'data-dsh-tr'
+import { TRANSLATION_ATTRIBUTE } from '../src/client/pageDom.ts'
 
-/** Marker the stub prepends, so an applied answer is recognizable in the DOM. */
 const MARK = '译:'
 
-/**
- * Serve every translate request locally and record what was asked.
- * @param page - the page under test.
- * @returns the recorded batches; each is a list of `{ id, text }`.
- */
 async function stubModel(page: Page): Promise<{ id: string; text: string }[][]> {
   const batches: { id: string; text: string }[][] = []
   await page.route('**/dsh-immersive-translate/api/translate', async (route) => {
@@ -31,10 +23,8 @@ async function stubModel(page: Page): Promise<{ id: string; text: string }[][]> 
   return batches
 }
 
-/** URL to load: the one `dsh web` printed, token included. */
 const APP_URL = process.env.DSH_E2E_URL ?? '/'
 
-/** Open the panel from its floating pill. */
 async function openPanel(page: Page): Promise<void> {
   await page.waitForSelector('[data-dsh-translate-ui]', { timeout: 60_000 })
   await page.getByRole('button', { name: /翻译|Translate/ }).last().click()
@@ -49,7 +39,6 @@ test('translates the visible page and restores it', async ({ page }) => {
   await expect(translatePage).toBeVisible()
   await translatePage.click()
 
-  // Every distinct string is requested once and every block carrying it is painted.
   await expect.poll(async () => page.locator(`[${TRANSLATION_ATTRIBUTE}]`).count()).toBeGreaterThan(4)
   const attributes = await page.locator(`[${TRANSLATION_ATTRIBUTE}]`).evaluateAll(nodes =>
     nodes.map(node => node.getAttribute('data-dsh-tr')))
@@ -62,20 +51,16 @@ test('translates the visible page and restores it', async ({ page }) => {
   // ...and its answer paints every block that carried it.
   expect(await page.locator(`[${TRANSLATION_ATTRIBUTE}]`).count()).toBeGreaterThanOrEqual(requested.length)
 
-  // Nothing literal and nothing of this plugin's own UI may be translated.
   const leaked = await page.evaluate(() => {
     const mine = '[data-dsh-tr]'
     return document.querySelectorAll(`pre ${mine}, code ${mine}, [data-dsh-translate-ui] ${mine}`).length
   })
   expect(leaked).toBe(0)
 
-  // Blocks built from divs - the case a tag whitelist missed entirely.
   const divBlocks = await page.evaluate(() => [...document.querySelectorAll('[data-dsh-tr]')]
     .filter(node => node.tagName === 'DIV').length)
   expect(divBlocks).toBeGreaterThan(0)
 
-  // The panel must never claim there was nothing to translate right after it
-  // translated something; that was the second half of the reported bug.
   await expect(page.getByText(/没有需要翻译|Nothing on this page/)).toHaveCount(0)
 
   await page.getByRole('button', { name: /还原原文|Restore original text/ }).click()
@@ -89,7 +74,6 @@ test('top-up translates content that appears after the sweep', async ({ page }) 
   await page.getByRole('button', { name: /翻译此页|Translate this page/ }).click()
   await expect.poll(async () => page.locator(`[${TRANSLATION_ATTRIBUTE}]`).count()).toBeGreaterThan(0)
 
-  // Stand-in for a streaming answer or a route change: new blocks appear later.
   await page.evaluate(() => {
     const block = document.createElement('div')
     block.textContent = 'a block that appeared after the sweep'
@@ -107,9 +91,6 @@ test('translates a div-built card exactly once per block', async ({ page }) => {
   await page.getByRole('button', { name: /翻译此页|Translate this page/ }).click()
   await expect.poll(async () => page.locator(`[${TRANSLATION_ATTRIBUTE}]`).count()).toBeGreaterThan(0)
 
-  // The shape the skills page uses: a card div holding name, description, and a
-  // meta row, with no p/li/heading anywhere. A tag whitelist reports "nothing to
-  // translate" here; the leaf-block rule must find three blocks and no fourth.
   await page.evaluate(() => {
     const card = document.createElement('div')
     card.id = 'e2e-card'

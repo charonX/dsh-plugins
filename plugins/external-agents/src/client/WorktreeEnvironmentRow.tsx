@@ -56,7 +56,6 @@ export function WorktreeEnvironmentRow({
       const next = await fetchWorkspaceStatus(String(sessionId))
       if (mountedRef.current) setStatus(next)
     } catch {
-      // Keep previous reading if transient probe fails.
     } finally {
       if (mountedRef.current) setRefreshing(false)
     }
@@ -66,7 +65,6 @@ export function WorktreeEnvironmentRow({
     void loadStatus()
   }, [loadStatus, workingDirectory])
 
-  // Refresh after a turn finishes so worktrees created by an external skill/CLI appear immediately.
   useEffect(() => {
     if (prevRunningRef.current && !running) {
       void loadStatus()

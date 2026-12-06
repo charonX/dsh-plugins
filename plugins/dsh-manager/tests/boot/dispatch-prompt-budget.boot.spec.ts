@@ -1,11 +1,3 @@
-/**
- * Boot-tier spec for the dispatch prompt budget (ADR 0011):
- * - a dispatched prompt stays inside 8000 chars and carries no inlined repo docs,
- *   only a `Repo rules` pointer;
- * - the worktree lands in the sub-repo the ticket names, not in the workspace root;
- * - artifacts point at a real scratch directory (no doubled workspace segments);
- * - an over-budget ticket fails loudly with an attention instead of a truncated prompt.
- */
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

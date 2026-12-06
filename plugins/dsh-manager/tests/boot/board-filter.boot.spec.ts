@@ -1,9 +1,3 @@
-/**
- * Main-seam spec for the board filter (spec story 33): one accepted Jira
- * ticket and one accepted manual ticket coexist, and the combined
- * connection/project/kind filter returns the intersection both on
- * `ticketList` and on the `summary` column counts.
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -66,7 +60,6 @@ function evalIdOf(options: GenerateOptions): string {
   return evalId
 }
 
-/** One reusable Steward turn: a decision tool call on the eval prompt, a plain closing text otherwise. */
 function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
@@ -97,7 +90,6 @@ function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   }
 }
 
-/** Scripted adapter: every model call consumes the next entry and is recorded. */
 class ScriptedAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
 

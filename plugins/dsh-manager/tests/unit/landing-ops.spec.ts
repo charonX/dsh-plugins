@@ -1,10 +1,3 @@
-/**
- * Real-git integration & unit tests for Slice 3 & Slice 4:
- * - Dynamic repository discovery (`AGENTS.md`, project-local PR skills, remotes, branches, safe fallback).
- * - Non-destructive `checkBranchRebaseStatus` + per-project `withProjectLandingLock`.
- * - `localMergeBranch` (rebase-then-ff success + worktree cleanup, and clean abort on conflict).
- * - `pushBranch` against a real bare git remote and `createMrOrPr` via fake `gh`/`glab` CLI shims.
- */
 import { spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -108,14 +101,12 @@ describe('adaptive landing discovery & git landing ops', () => {
   test('discovers AGENTS.md, project-local PR skills, forge type, and safe manual fallback', async () => {
     const { subprocess, repoDir } = await createSeededRepo('dsh-land-disc-')
 
-    // Without AGENTS.md, skills, or remotes -> safe manual fallback.
     const bareFacts = await discoverProjectLandingFacts(subprocess, repoDir)
     expect(bareFacts.hasExplicitLandingPolicy).toBe(false)
     expect(bareFacts.recommendedFallback).toBe('manual')
     expect(bareFacts.forge).toBe('none')
     expect(bareFacts.existingBaseBranches).toEqual(['main'])
 
-    // Add repo AGENTS.md + project-local PR skill + GitHub origin remote.
     await writeFile(join(repoDir, 'AGENTS.md'), '# Repo Guide\nLanding: Open a Pull Request on GitHub via project /release-pr skill.\n', 'utf8')
     await mkdir(join(repoDir, '.agents/skills/release-pr'), { recursive: true })
     await writeFile(
@@ -140,24 +131,20 @@ describe('adaptive landing discovery & git landing ops', () => {
   test('checks rebase readiness, aborts conflicts cleanly, and lands via localMergeBranch + cleanup', async () => {
     const { subprocess, repoDir } = await createSeededRepo('dsh-land-merge-')
 
-    // Clean ticket worktree #1 that commits a new non-conflicting file.
     const wt1 = await ensureTicketWorktree(subprocess, repoDir, 'ticket-1')
     await writeFile(join(wt1, 'feature.txt'), 'feat-1\n', 'utf8')
     await git(subprocess, wt1, 'add', 'feature.txt')
     await git(subprocess, wt1, 'commit', '-m', 'add feature 1')
 
-    // Ticket worktree #2 modifies shared.txt -> main also modifies shared.txt to simulate drift/conflict.
     const wt2 = await ensureTicketWorktree(subprocess, repoDir, 'ticket-2')
     await writeFile(join(wt2, 'shared.txt'), 'from ticket 2\n', 'utf8')
     await git(subprocess, wt2, 'add', 'shared.txt')
     await git(subprocess, wt2, 'commit', '-m', 'wt2 shared')
 
-    // Advance main with shared.txt conflict.
     await writeFile(join(repoDir, 'shared.txt'), 'from main\n', 'utf8')
     await git(subprocess, repoDir, 'add', 'shared.txt')
     await git(subprocess, repoDir, 'commit', '-m', 'main shared')
 
-    // Ticket #1 rebases and merges cleanly onto updated main, and removes its worktree.
     const probe1 = await checkBranchRebaseStatus(subprocess, wt1, 'main')
     expect(probe1.ok).toBe(true)
     expect(probe1.behind).toBe(1)
@@ -179,7 +166,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     expect(merged1.worktreeRemoved).toBe(true)
     expect(await readFile(join(repoDir, 'feature.txt'), 'utf8')).toBe('feat-1\n')
 
-    // Ticket #2 conflicts with main -> non-destructive check detects it AND localMergeBranch aborts cleanly.
     const probe2 = await checkBranchRebaseStatus(subprocess, wt2, 'main')
     expect(probe2.ok).toBe(true)
     expect(probe2.rebaseWouldConflict).toBe(true)
@@ -195,7 +181,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     expect(merged2.merged).toBe(false)
     expect(merged2.aborted).toBe(true)
     expect(merged2.conflictFiles).toContain('shared.txt')
-    // Worktree must NOT be left in a half-rebased dirty state.
     expect(await git(subprocess, wt2, 'status', '--porcelain')).toBe('')
   })
 
@@ -214,7 +199,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     ])
     expect(events).toEqual(['1-start', '1-end', '2-start', '2-end'])
 
-    // Real bare remote push test + temp PATH CLI shims for gh/glab.
     const binDir = await mkdtemp(join(tmpdir(), 'dsh-fake-cli-'))
     const bareDir = await mkdtemp(join(tmpdir(), 'dsh-bare-remote-'))
     tempDirs.push(binDir, bareDir)
@@ -234,7 +218,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     const remoteBranches = await git(subprocess, bareDir, 'branch')
     expect(remoteBranches).toContain(worktreeBranchFor('ticket-push'))
 
-    // Fake `gh` and `glab` scripts verify invocation args & URL capture.
     const ghPath = join(binDir, 'gh')
     const glabPath = join(binDir, 'glab')
     await writeFile(ghPath, '#!/bin/sh\necho "https://github.com/org/repo/pull/99"\n', 'utf8')
@@ -316,7 +299,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     expect(before.hasChanges).toBe(true)
     expect(before.patchId).toBeTruthy()
 
-    // Advance main at the top of app.ts so rebasing shifts hunk line numbers without conflicting.
     await git(subprocess, repoDir, 'checkout', 'main')
     await writeFile(join(repoDir, 'app.ts'), 'header\nline1\nline2\nline3\nline4\nline5\n', 'utf8')
     await git(subprocess, repoDir, 'add', 'app.ts')
@@ -329,7 +311,6 @@ describe('adaptive landing discovery & git landing ops', () => {
     expect(afterRebase.ok).toBe(true)
     expect(afterRebase.patchId).toBe(before.patchId)
 
-    // Changing actual patch content must produce a new patchId.
     await writeFile(join(repoDir, 'app.ts'), 'header\nline1\nline2\nline3\nline4\nline5-edited-again\n', 'utf8')
     await git(subprocess, repoDir, 'add', 'app.ts')
     await git(subprocess, repoDir, 'commit', '-m', 'change patch')

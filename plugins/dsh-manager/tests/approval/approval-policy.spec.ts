@@ -1,4 +1,3 @@
-/** Action-level approval: which tool calls the executor must not run unapproved. */
 import { describe, expect, test } from 'vitest'
 import {
   ACTION_CATEGORIES, categorizeTool, requiresApproval,
@@ -15,7 +14,6 @@ describe('approval policy', () => {
     for (const category of EXPECTED_CATEGORIES) {
       expect(requiresApproval(category)).toBe(true)
     }
-    // The removed, runtime-configurable category no longer exists.
     expect(requiresApproval('policy-change' as never)).toBe(false)
   })
 

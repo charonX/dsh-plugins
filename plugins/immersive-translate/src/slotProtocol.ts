@@ -1,6 +1,5 @@
 export interface SerializedTranslationSlots {
   readonly payload: string
-  /** Begin markers in slot order. */
   readonly starts: readonly string[]
   /** End markers in slot order. */
   readonly ends: readonly string[]
@@ -25,16 +24,6 @@ export function slotMarkerPattern(nonce: string): RegExp {
   return new RegExp(`___DSH_TRANSLATE_${nonce}_(\\d+)_(BEGIN|END)___`, 'gu')
 }
 
-/**
- * Serialize an array of source texts into collision-free slot markers.
- *
- * If any source text happens to contain a marker with the candidate nonce,
- * an incremented collision counter is appended until no collision occurs.
- *
- * @param sources - source texts in request order.
- * @param requestedNonce - optional base nonce override.
- * @returns serialized slots payload and marker lists.
- */
 export function serializeTranslationSlots(
   sources: readonly string[],
   requestedNonce = hashSlotSources(sources),

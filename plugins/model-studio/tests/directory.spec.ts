@@ -7,8 +7,6 @@ const view = (entries: readonly { ns: string; value: unknown }[]): NamespaceView
 
 describe('provider namespace discovery', () => {
   it('finds the pi-ai namespace from the mirror alone, without the Remote directory', () => {
-    // The page must render even when llm/listConfigurableProviders is
-    // unavailable: the mirror already holds the value.
     expect(providerNamespaceOf(view([
       { ns: 'llm-deepseek', value: { models: [] } },
       { ns: 'llm-pi-ai', value: { providers: { siliconflow: { models: [] } } } },

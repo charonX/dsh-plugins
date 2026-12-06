@@ -8,14 +8,8 @@ import { BatchArchive, ItemArchive } from '../src/records.ts'
 import type { AuditStore } from '../src/audit.ts'
 import { ROUTE_PREFIX, type TranslatePrefs } from '../src/shared/api.ts'
 
-/** Collects warnings instead of printing them. */
 const logger = { warn: (): void => {} }
 
-/**
- * Serve one plugin handler on an ephemeral port.
- * @param deps - route dependencies.
- * @returns the base URL and a disposer.
- */
 async function serve(deps: HttpDeps): Promise<{ base: string; close: () => Promise<void> }> {
   const handler = createRequestHandler(deps)
   const server: Server = createServer((request, response) => { void handler(request, response) })
@@ -29,11 +23,6 @@ async function serve(deps: HttpDeps): Promise<{ base: string; close: () => Promi
   }
 }
 
-/**
- * Stand-in runtime answering one batch with the reference translation.
- * @param capture - receives the prompt the engine dispatched.
- * @returns an LLM runtime shaped like the Host service.
- */
 function fakeLlm(capture: { instruction?: string } = {}): LlmRuntime {
   return {
     prepareCall: async (config: Record<string, unknown>) => {
@@ -55,11 +44,6 @@ function fakeLlm(capture: { instruction?: string } = {}): LlmRuntime {
 
 const prefs: TranslatePrefs = { targetLanguage: 'zh-CN', followDefaultModel: true, submitKey: 'enter' }
 
-/**
- * Build route dependencies over fakes.
- * @param overrides - fields to replace for one case.
- * @returns the dependency set.
- */
 function deps(overrides: Partial<HttpDeps> = {}): HttpDeps {
   return {
     prefix: ROUTE_PREFIX,
@@ -178,7 +162,6 @@ describe('routes', () => {
       body: JSON.stringify({ sessionId: 's-1', items: [{ id: 'a', text: 'one' }] }),
     })
     expect(response.status).toBe(200)
-    // The route has no reasoning metadata, so this batch neither reasoned nor retried.
     expect(payloads[0]).toMatchObject({ reasoned: false, attempts: 1 })
     expect(payloads[0]).toHaveProperty('durationMs')
     expect(pointer[0]).toMatchObject({ reasoned: false, attempts: 1, itemCount: 1 })

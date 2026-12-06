@@ -44,8 +44,6 @@ export function pendingBacklog(
     if (evalRecord.status === 'failed') continue
     for (const triggerId of evalRecord.triggerIds) covered.add(triggerId)
   }
-  // A live ticket subscribes its originating thread: new triggers there are
-  // context for the ticket, not new work.
   const subscribed = new Set(
     tickets.filter(ticket => ticket.state !== 'ended' && ticket.threadId !== '')
       .map(ticket => ticket.threadId))
@@ -144,7 +142,7 @@ export interface TicketOrigin {
  * @param now - epoch millis the eval finished.
  * @param origin - the external origin facts the minted ticket carries.
  * @returns the finished eval and, on acceptance, its ticket.
- * @throws when the eval does not exist or is not running.
+ * @throws when the eval does not exist, or is neither running nor waiting as a candidate.
  */
 export async function finishEval(
   store: EvalStorePort,
@@ -157,8 +155,6 @@ export async function finishEval(
 ): Promise<FinishOutcome> {
   const evalRecord = store.getEval(evalId)
   if (evalRecord === undefined) throw new Error(`eval ${evalId} does not exist`)
-  // A human confirms a candidate through this path too: the recorded
-  // acceptance finishes into its ticket.
   if (evalRecord.status !== 'running' && evalRecord.status !== 'candidate') {
     throw new Error(`eval ${evalId} is not running`)
   }
@@ -179,15 +175,13 @@ export async function finishEval(
     return { eval: finished }
   }
 
-  // Idempotent acceptance: a ticket covering any batch trigger wins.
   const coveringEval = store.listEvals().find(previous =>
     previous.status === 'accepted'
     && previous.ticketId !== undefined
     && previous.triggerIds.some(triggerId => evalRecord.triggerIds.includes(triggerId)))
+  const isHumanConfirmation = evalRecord.status === 'candidate'
   const mandate: Mandate = {
-    // A candidate finishing through the human path carries the user's own
-    // confirmation, which is explicit by definition.
-    strength: evalRecord.status === 'candidate' ? 'explicit' : decision.strength,
+    strength: isHumanConfirmation ? 'explicit' : decision.strength,
     scope: decision.scope ?? '',
   }
   const existingTicketId = coveringEval?.ticketId

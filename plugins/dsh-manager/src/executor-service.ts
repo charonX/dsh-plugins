@@ -64,19 +64,16 @@ declare module '@deepseek-ai/cordis' {
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
-    /** The addressed ticket does not exist. */
     'dshManager/ticket-not-found': { readonly id: string }
     /** The ticket already has a dispatch that has not ended. */
     'dshManager/dispatch-active': { readonly id: string }
     /** The ticket is waiting on unresolved prerequisite dependencies or a dependency update failed validation. */
     'dshManager/ticket-blocked': { readonly id: string; readonly waitingOn?: readonly string[] }
-    /** The addressed dispatch does not exist. */
     'dshManager/dispatch-not-found': { readonly id: string }
     /** The addressed attention is missing or no longer pending. */
     'dshManager/attention-not-found': { readonly id: string }
     /** The ticket still has a pending attention; answer it before continuing. */
     'dshManager/attention-pending': { readonly id: string }
-    /** The continuation instruction was empty. */
     'dshManager/empty-instruction': Record<string, never>
   }
 }
@@ -201,12 +198,9 @@ export class DshManagerExecutor extends TypertRemoteService {
     for (const record of store.listDispatches()) {
       if (record.state === 'running') await interruptDispatch(store, record.id, Date.now())
     }
-    // The dedicated executor preset: the tools the dispatched work needs —
-    // files and a shell for local edits and test runs, `present` for
-    // deliverables. The shell row is platform-conditional (pwsh on Windows,
-    // bash elsewhere). `workspace-changes` is deliberately absent: the host
-    // loads it once at the root and observes every top-level session there —
-    // a preset row would provide its service a second time and fail.
+    // `workspace-changes` is deliberately absent: the host provides it once at
+    // the root and observes every top-level session, so a preset row would
+    // provide the service a second time and fail.
     const unregisterPreset = await this.ctx.agentPresets.register({
       id: EXECUTOR_PRESET_ID,
       name: 'Dsh Manager Executor',
@@ -879,11 +873,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     })
   }
 
-  /**
-   * One changed file's comparison, served straight from the harness diff
-   * view by Session id, event seq, and file index — the same comparison the
-   * harness UI renders, never a copy.
-   */
   @Remote
   async ticketChangeDiff(rawInput: TicketChangeDiffInput): Promise<{ readonly diff?: FileDiffView }> {
     const input = ticketChangeDiffInputSchema.parse(rawInput)
@@ -969,11 +958,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     return { removed: result.removed }
   }
 
-  /**
-   * Start every queued dispatch within the concurrency ceiling, oldest first.
-   * The scheduler, the effects delivery, and the tests share this path; each
-   * started executor runs detached, so the pump never blocks on a turn.
-   */
   async pump(): Promise<void> {
     if (this.pumping || this.isDisposing()) return
     this.pumping = true

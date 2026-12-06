@@ -1,8 +1,6 @@
-/** One agent directory convention. */
 export interface AgentTarget {
   /** Stable registry key, used in link requests and records. */
   readonly name: string
-  /** Human-readable agent name. */
   readonly displayName: string
   /** Project-relative skills directory, POSIX separators. */
   readonly skillsDir: string
@@ -93,11 +91,6 @@ export const AGENT_TARGETS: readonly AgentTarget[] = [
   { name: "zenflow", displayName: "Zenflow", skillsDir: ".zencoder/skills", universal: false },
 ]
 
-/**
- * Look up one registry row.
- * @param name - registry key.
- * @returns the row, or undefined for an unknown key.
- */
 export function findAgentTarget(name: string): AgentTarget | undefined {
   return AGENT_TARGETS.find((agent) => agent.name === name)
 }

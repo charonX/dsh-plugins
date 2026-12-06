@@ -77,13 +77,10 @@ test('a verdict recorded through the store numbers its round and keeps its origi
 test('only a passed acceptance can end a ticket', () => {
   const reworked = [review({ verdict: 'rework' })]
   const passed = [review({ verdict: 'pass' })]
-  // No verdict path ends a ticket on its own.
   expect(canEndTicket(reworked, 'ticket-a', 'dispatch-ready')).toBe(false)
   expect(canEndTicket(reworked, 'ticket-a', 'acceptance-passed')).toBe(false)
   expect(canEndTicket(passed, 'ticket-a', 'dispatch-ready')).toBe(false)
   expect(canEndTicket(passed, 'ticket-a', 'rework')).toBe(false)
-  // Only the human's acceptance over a passed review does.
   expect(canEndTicket(passed, 'ticket-a', 'acceptance-passed')).toBe(true)
-  // A pass on another ticket never ends this one.
   expect(canEndTicket(passed, 'ticket-b', 'acceptance-passed')).toBe(false)
 })

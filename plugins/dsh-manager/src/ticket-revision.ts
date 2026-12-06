@@ -87,7 +87,6 @@ export function applyTicketRevision(
   }
 
   if (patch.closePolicy !== undefined) {
-    // `human` is explicit so a ticket can opt out of its flow's `auto`.
     const policy = patch.closePolicy ?? null
     if (policy !== (record.closePolicy ?? null)) {
       next = setOrClear(next, 'closePolicy', policy)

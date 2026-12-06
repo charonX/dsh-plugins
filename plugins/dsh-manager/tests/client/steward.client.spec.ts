@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** Slot-tier specs for the steward status page against a scripted Remote namespace. */
 import { fireEvent } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -7,7 +6,6 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { StewardStatusView } from '../../src/evals/wire-types.ts'
 import { registerUi, PANEL_ID, UI_INJECT } from '../../src/client/register.ts'
 
-/** A steward status with sensible defaults. */
 function statusOf(overrides: Partial<StewardStatusView> = {}): StewardStatusView {
   return {
     busy: false,

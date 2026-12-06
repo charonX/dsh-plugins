@@ -27,7 +27,6 @@ export const ticketFlow = z.object({
   pipelineId: z.string(),
   /** The pipeline's name at accept time; template renames never rewrite live tickets. */
   pipelineName: z.string(),
-  /** This ticket's zero-based stage index in the pipeline. */
   stageIndex: z.number().int().min(0),
   stageCount: z.number().int().min(1),
   skipped: z.array(z.object({
@@ -62,7 +61,6 @@ export const ticketRecord = z.object({
   title: z.string(),
   threadId: z.string().default(''),
   projectId: z.string().optional(),
-  /** Current lifecycle state; never stored as a column. */
   state: z.enum(TICKET_STATES).default('todo'),
   mandate: mandateRecord.optional(),
   flow: ticketFlow.optional(),

@@ -99,7 +99,6 @@ describe('planPage', () => {
     ])
     expect(plan.requestOf.get('a')).toBe('b0')
     expect(plan.requestOf.get('c')).toBe('b0')
-    // One answer paints both blocks that carried the same string.
     expect(plan.blocksByRequest.get('b0')).toEqual(['a', 'c'])
     expect(plan.blocksByRequest.get('b1')).toEqual(['b'])
   })

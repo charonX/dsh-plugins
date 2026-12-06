@@ -459,13 +459,7 @@ export function isTrustedRequest(request: IncomingMessage, trustedHosts: readonl
   if (origin === undefined) return true
   try {
     const originUrl = new URL(origin)
-    if (originUrl.host === host) return true
-    // Chrome 151+ omits the port on loopback Origins.
-    if (originUrl.port === '' && host !== undefined && isLoopbackAuthority(host)) {
-      const hostUrl = parseAuthority(host)
-      return hostUrl !== null && originUrl.hostname === hostUrl.hostname
-    }
-    return false
+    return originUrl.host === host
   } catch {
     return false
   }

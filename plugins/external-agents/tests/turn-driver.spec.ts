@@ -792,7 +792,6 @@ describe('external turn driver', () => {
         permissionModes: [],
       }),
       runTurn: async (_subprocess, request) => {
-        // Scenario 1: parallel tools A & B in same step, plus text_delta while A/B remain open before late results settle
         await request.onEvent({ type: 'thinking_delta', delta: 'Inspecting workspace' })
         await request.onEvent({ type: 'tool_start', callId: 'call-par-1', name: 'read_file', arguments: '{"path":"a.ts"}' })
         await request.onEvent({ type: 'tool_start', callId: 'call-par-2', name: 'read_file', arguments: '{"path":"b.ts"}' })
@@ -800,7 +799,6 @@ describe('external turn driver', () => {
         await request.onEvent({ type: 'tool_result', callId: 'call-par-1', content: 'contents-a', isError: false })
         await request.onEvent({ type: 'tool_result', callId: 'call-par-2', content: 'contents-b', isError: false })
 
-        // Scenario 2: parallel tool_start while a backgrounded call result settles alongside it, plus duplicate start guard
         await request.onEvent({ type: 'text_delta', delta: 'Checking question next' })
         await request.onEvent({ type: 'tool_start', callId: 'call-ask-1', name: 'Run ask_question', arguments: '{}' })
         await request.onEvent({ type: 'tool_start', callId: 'call-ask-1', name: 'Run ask_question', arguments: '{}' })
@@ -809,7 +807,6 @@ describe('external turn driver', () => {
         // Tool result arrives later in the same turn (after narrative step split!)
         await request.onEvent({ type: 'tool_result', callId: 'call-ask-1', content: 'User answered Yes', isError: false })
 
-        // Scenario 3: synthetic task_started followed by text_delta then task_completed later in same turn
         await request.onEvent({ type: 'task_started', taskId: 'sub-9', description: 'Run audit' })
         await request.onEvent({ type: 'text_delta', delta: 'Subagent running in parallel.' })
         await request.onEvent({ type: 'task_completed', taskId: 'sub-9', status: 'completed', summary: 'Audit clean' })
@@ -1186,7 +1183,6 @@ describe('external turn driver', () => {
     }, { global: true })
     ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
 
-    // 1. Fail-Closed when terminalConfirmed is false
     const fcHandle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-fc-1'),
       meta: { cwd: dir },
@@ -1205,7 +1201,6 @@ describe('external turn driver', () => {
     const fcTurnEnd = fcEvents.findLast(e => e.type === 'turn/end')
     expect(fcTurnEnd?.type === 'turn/end' ? fcTurnEnd.data.reason.kind : undefined).toBe('error')
 
-    // 2. Pre-tool narration followed by tool call and empty finalText must NOT create an empty Step 2 assistant/message
     agyMode = 'empty-after-tool'
     const nar1Handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-nar-1'),
@@ -1223,7 +1218,6 @@ describe('external turn driver', () => {
     const nar1Msgs = nar1Events.filter((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
     expect(nar1Msgs).toHaveLength(1)
 
-    // 3. Pre-tool narration must NOT block finalText when no post-tool text_delta was streamed
     agyMode = 'final-after-tool'
     const nar2Handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-nar-2'),
@@ -1307,7 +1301,6 @@ describe('external turn driver', () => {
     const events: SessionEvent[] = []
     ctx.on('session/event', (s, e) => { if (s.id === 'sess-heal-1') events.push(e) }, { global: true })
 
-    // 1. ResumeRejected clears dead-ext-1, retries once with undefined, and commits fresh-ext-2
     const healHandle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-heal-1'),
       meta: { cwd: dir },
@@ -1328,7 +1321,6 @@ describe('external turn driver', () => {
     expect(store.get('sess-heal-1')?.externalSessionId).toBe('fresh-ext-2')
     assertV4ToolStepLifecycle(events)
 
-    // 2. Transient error keeps healthy-ext-9 intact and does NOT retry
     mode = 'transient'
     seenResumeArgs.length = 0
     const trHandle = await ctx.agents.create({

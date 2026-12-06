@@ -43,7 +43,6 @@ describe('generated catalogue', () => {
         if (efforts === undefined) continue
         expect(Object.keys(efforts)[0]).toBe('off')
         expect(efforts['off']).toBeNull()
-        // A declared ladder must offer at least one selectable level.
         expect(Object.keys(efforts).length).toBeGreaterThan(1)
       }
     }

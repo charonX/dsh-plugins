@@ -38,7 +38,6 @@ const routes: readonly ModelRouteView[] = [
     storedCompat: { thinkingFormat: 'qwen' },
     models: [
       {
-        index: 0,
         id: 'Qwen/Qwen3-8B',
         name: 'Qwen3 8B',
         path: ['providers', 'siliconflow', 'models', '0'],
@@ -47,7 +46,6 @@ const routes: readonly ModelRouteView[] = [
         levels: ['off', 'high'],
       },
       {
-        index: 1,
         id: 'deepseek-ai/DeepSeek-OCR',
         name: 'DeepSeek OCR',
         path: ['providers', 'siliconflow', 'models', '1'],
@@ -154,7 +152,6 @@ describe('ModelOverridesPage', () => {
         path: ['providers', 'gw-x'],
         baseURL: 'https://example.test/v1',
         models: [{
-          index: 0,
           id: 'model-a',
           name: 'Model A',
           path: ['providers', 'gw-x', 'models', '0'],

@@ -57,7 +57,6 @@ const IDLE: PageState = {
 
 const SETTLE_MS = 300
 
-/** Page translation kept out of React: DOM attributes plus a stylesheet. */
 export class PageTranslator {
   constructor(private readonly t: (key: MessageKey) => string = (key) => zh[key] ?? key) {}
 
@@ -94,12 +93,6 @@ export class PageTranslator {
     void this.sweep(root)
   }
 
-  /**
-   * Stop topping the page up and remove every translation.
-   *
-   * Applied translations are removed even when a sweep failed, so this is always
-   * the way back to the untouched page.
-   */
   restore(): void {
     this.request?.abort()
     this.request = null
@@ -176,15 +169,6 @@ export class PageTranslator {
     }, SETTLE_MS)
   }
 
-  /**
-   * Translate every block that has no current translation.
-   *
-   * Batches are prioritized: visible viewport blocks are requested first so
-   * translations appear immediately, followed by offscreen content. If mutations
-   * marked a compact set of dirty roots, only those roots are scanned.
-   *
-   * @param root - the observed root.
-   */
   private async sweep(root: HTMLElement): Promise<void> {
     const options = this.options
     if (options === null) return

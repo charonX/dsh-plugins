@@ -1,4 +1,3 @@
-/** Unit tests for Flow IR topology layout (entry -> flow -> steps + onFail rework arcs). */
 import { describe, expect, test } from 'vitest'
 import type { FlowDef } from '../../src/flow/flow-ir.ts'
 import { connectedNodeIds, layoutFlowMap, roundedOrthogonalPath } from '../../src/client/route-graph.ts'
@@ -85,7 +84,6 @@ describe('route-graph edges', () => {
       for (let i = 1; i < edge.points.length; i += 1) {
         const a = edge.points[i - 1]!
         const b = edge.points[i]!
-        // An orthogonal connector only changes x or only changes y per segment.
         expect(a.x === b.x || a.y === b.y).toBe(true)
       }
     }

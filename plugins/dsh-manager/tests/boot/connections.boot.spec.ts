@@ -1,8 +1,3 @@
-/**
- * Main-seam spec: the connections config API against fake Jira and GitLab
- * servers — success, 401, 403, unreachable, both auth methods, credential
- * rotation, and the credentials-store seam.
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,7 +14,6 @@ const servers: Server[] = []
 const serverDisposers: (() => Promise<void>)[] = []
 const seenAuthHeaders: string[] = []
 
-/** One fake Jira answering `myself` with the scripted status. */
 async function fakeJira(status: number): Promise<string> {
   const server = createServer((request: IncomingMessage, response) => {
     seenAuthHeaders.push(String(request.headers.authorization))
@@ -34,7 +28,6 @@ async function fakeJira(status: number): Promise<string> {
   return `http://127.0.0.1:${address.port}`
 }
 
-/** One fake GitLab answering `/api/v4/user` with the scripted status. */
 async function fakeGitLab(status: number): Promise<string> {
   const server = createServer((request: IncomingMessage, response) => {
     seenAuthHeaders.push(String(request.headers['private-token']))

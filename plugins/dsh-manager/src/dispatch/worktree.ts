@@ -136,7 +136,6 @@ export async function ensureTicketWorktree(
     ? ['worktree', 'add', worktreePath, '-b', branch]
     : ['worktree', 'add', worktreePath, '-b', branch, startPoint]
   const created = await runGit(subprocess, git, addArgs, repoRoot)
-  // A branch left behind by a pruned worktree is reused, not recreated.
   const settled = created.exitCode === 0
     ? created
     : await runGit(subprocess, git, ['worktree', 'add', worktreePath, branch], repoRoot)

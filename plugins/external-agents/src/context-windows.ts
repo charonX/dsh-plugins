@@ -5,9 +5,6 @@ const FOUR_HUNDRED_K = 400_000
 const TWO_HUNDRED_K = 200_000
 const ONE_TWENTY_EIGHT_K = 128_000
 
-/**
- * Parse compact context sizes such as `1.0M`, `1M`, `192K`, or `128000`.
- */
 export function parseContextSizeString(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined
   const trimmed = raw.trim()

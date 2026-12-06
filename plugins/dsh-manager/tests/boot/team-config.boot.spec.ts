@@ -1,11 +1,3 @@
-/**
- * Boot-tier integration spec for DshManagerTeamConfig (Slice 1):
- * 1) One-time migration from legacy storage-domain tables into `team-config.yaml`
- * 2) Bidirectional sync when mutating through Crew / Pipeline / Route services
- * 3) External file edit hot reload via `fs.watch`
- * 4) All-or-nothing validation: invalid YAML / broken references keep the previous
- *    valid config in memory and recover cleanly once fixed.
- */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -166,7 +158,6 @@ test('hot reloads external YAML edits, keeps last valid state on errors, and rec
     await waitUntilService(ctx, 'dshManagerFlow')
     const yamlPath = ctx.dshManagerTeamConfig.status().filePath
 
-    // 1. Seed valid Flow IR v3 YAML from external file write and wait for fs.watch hot reload.
     await writeFile(yamlPath, [
       'version: 3',
       'flows:',
@@ -191,7 +182,6 @@ test('hot reloads external YAML edits, keeps last valid state on errors, and rec
     expect(ctx.dshManagerTeamConfig.status().lastError).toBeUndefined()
     const validRevision = ctx.dshManagerTeamConfig.status().revision
 
-    // 2. Write a manifest with a duplicate flow id -> keep previous valid state & surface error.
     await writeFile(yamlPath, [
       'version: 3',
       'flows:',
@@ -215,7 +205,6 @@ test('hot reloads external YAML edits, keeps last valid state on errors, and rec
     expect(ctx.dshManagerFlow.list().map(f => f.id)).toEqual(['standard'])
     expect(ctx.dshManagerFlow.require('standard').name).toBe('Standard Line')
 
-    // 3. Fix YAML with valid v3 Flow IR & extra review step -> error clears and new state activates.
     await writeFile(yamlPath, [
       'version: 3',
       'flows:',

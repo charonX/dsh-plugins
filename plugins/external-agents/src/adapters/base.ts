@@ -312,7 +312,6 @@ export function buildGuiFallbackPath(
   return merged.join(sep)
 }
 
-/** Return a clean string-only env object with internal Claude Code markers removed and GUI PATH enriched. */
 export function sanitizeExternalCliEnv(
   baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   extraEnv?: Readonly<NodeJS.ProcessEnv>,
@@ -396,7 +395,6 @@ export function buildSanitizedChildEnv(
   return buildExternalSubprocessEnv(extra, ambientEnv)
 }
 
-/** Wrap spawn failures with actionable diagnostics (e.g. ENOEXEC on non-executable stubs). */
 export function diagnoseSpawnError(error: unknown, executablePath: string): Error {
   const err = error instanceof Error ? error : new Error(String(error))
   const code = (error as { code?: unknown } | null)?.code
@@ -685,7 +683,6 @@ export function positiveInt(value: unknown): number | undefined {
   return Math.round(value)
 }
 
-/** Normalize discovered slash commands: strip leading slashes, deduplicate, and bound description length. */
 export function normalizeCommandList(commands: readonly AgentCommandOption[]): readonly AgentCommandOption[] {
   const seen = new Set<string>()
   const result: AgentCommandOption[] = []

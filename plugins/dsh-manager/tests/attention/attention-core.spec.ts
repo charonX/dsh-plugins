@@ -10,7 +10,6 @@ import {
   type AttentionRecord, type AttentionStorePort,
 } from '../../src/attention/attention-core.ts'
 
-/** In-memory attention store. */
 function memoryStore(): AttentionStorePort & { records: Map<string, AttentionRecord> } {
   const records = new Map<string, AttentionRecord>()
   return {

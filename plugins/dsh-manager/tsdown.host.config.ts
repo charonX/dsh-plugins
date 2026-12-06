@@ -36,7 +36,6 @@ function decoratorLowering(): {
   }
 }
 
-/** Node-host face: the Cordis plugin service. */
 export default defineConfig({
   entry: ['src/index.ts'],
   outDir: 'lib',

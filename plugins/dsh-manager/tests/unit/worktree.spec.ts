@@ -1,9 +1,3 @@
-/**
- * Real-git tests for `ensureTicketWorktree` remote base alignment (AC-4):
- * - Fetches `origin/<baseBranch>` and cuts the worktree branch from `origin/<baseBranch>`
- *   even when local `<baseBranch>` is behind the remote.
- * - Gracefully falls back to local `<baseBranch>` without throwing when offline / remote unavailable.
- */
 import { execFileSync } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -83,13 +77,11 @@ describe('ensureTicketWorktree remote base alignment', () => {
     gitSync(seedDir, 'remote', 'add', 'origin', bareDir)
     gitSync(seedDir, 'push', '-u', 'origin', 'main')
 
-    // Local checkout is at v1 and never pulls again.
     gitSync(root, 'clone', bareDir, localDir)
     gitSync(localDir, 'config', 'user.email', 'test@example.com')
     gitSync(localDir, 'config', 'user.name', 'Test')
     const localMainSha = gitSync(localDir, 'rev-parse', 'main')
 
-    // Another contributor pushes v2 directly to origin/main.
     await writeFile(join(seedDir, 'remote-only.txt'), 'from origin/main v2\n', 'utf8')
     gitSync(seedDir, 'add', 'remote-only.txt')
     gitSync(seedDir, 'commit', '-m', 'remote v2')

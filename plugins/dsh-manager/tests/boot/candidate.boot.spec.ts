@@ -1,10 +1,3 @@
-/**
- * Main-seam spec for accept modes and inbox candidates: an inferred-evidence
- * acceptance under the default auto mode lands as a candidate (no ticket), a
- * repeated pass does not re-evaluate it, the user's acceptance mints the
- * ticket with a human-confirmed mandate, and observe mode offers even
- * explicit evidence as a candidate (spec stories 23, 25, 31, 32).
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -53,7 +46,6 @@ function evalIdOf(options: GenerateOptions): string {
   return evalId
 }
 
-/** One reusable Steward turn whose decision carries the given strength. */
 function stewardTurn(strength: 'explicit' | 'inferred', dependsOn?: readonly string[]): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
@@ -84,7 +76,6 @@ function stewardTurn(strength: 'explicit' | 'inferred', dependsOn?: readonly str
   }
 }
 
-/** Scripted adapter: every model call consumes the next entry and is recorded. */
 class ScriptedAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
 
@@ -159,14 +150,11 @@ test(
       state: expect.stringMatching(/^(todo|running)$/),
       mandate: { strength: 'explicit', scope: 'the triggered change' },
     })
-    // AC-1: accepting a candidate mints the ticket and starts its owner session;
-    // the playbook is chosen by the owner, not by the eval turn.
     await vi.waitFor(() => {
       const record = ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)
       expect(record?.ownerSessionId).toBe(`dsh-manager-owner-${tickets[0]!.id}`)
       expect(record?.playbookId).toBeUndefined()
     })
-    // AC-5: a deterministic fallback binds a playbook when the owner never picked one.
     const fallback = await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)
     expect(fallback).toBeTypeOf('string')
     expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(fallback)

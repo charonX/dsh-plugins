@@ -114,7 +114,6 @@ describe('ExternalAgentsService', () => {
     const svc = ctx.externalAgents
     expect(svc).toBeDefined()
 
-    // No fake ext-* providers in ctx.llm and no ext-* AgentPresets registered.
     expect(ctx.llm.listProviders().some(p => p.id.startsWith('ext-'))).toBe(false)
     expect(registeredPresetIds).toEqual([])
 

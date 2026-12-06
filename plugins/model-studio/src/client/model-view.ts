@@ -1,6 +1,4 @@
 export interface ModelEntryView {
-  /** Position in the route's `models[]`; the write path addresses it. */
-  readonly index: number
   readonly id: string
   readonly name: string
   readonly path: readonly string[]
@@ -28,7 +26,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function modelEntryOf(value: unknown, index: number, path: readonly string[]): ModelEntryView | undefined {
+function modelEntryOf(value: unknown, path: readonly string[]): ModelEntryView | undefined {
   if (!isRecord(value)) return undefined
   const id = typeof value['id'] === 'string' ? value['id'] : undefined
   if (id === undefined || id.length === 0) return undefined
@@ -37,7 +35,6 @@ function modelEntryOf(value: unknown, index: number, path: readonly string[]): M
   const contextWindow = value['contextWindow']
   const maxTokens = value['maxTokens']
   return {
-    index,
     id,
     name: typeof value['name'] === 'string' && value['name'].length > 0 ? value['name'] : id,
     path,
@@ -64,7 +61,7 @@ export function modelRoutesOf(value: unknown, routePrefix: readonly string[]): M
     if (!isRecord(profile)) continue
     const models = Array.isArray(profile['models']) ? profile['models'] : []
     const entries = models
-      .map((model, index) => modelEntryOf(model, index, [...routePrefix, routeId, 'models', String(index)]))
+      .map((model, index) => modelEntryOf(model, [...routePrefix, routeId, 'models', String(index)]))
       .filter((entry): entry is ModelEntryView => entry !== undefined)
     if (entries.length === 0) continue
     routes.push({

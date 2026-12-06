@@ -1,4 +1,3 @@
-/** The attention state machine: ask, answer once, refuse re-answers and unknown ids. */
 import { expect, test } from 'vitest'
 import { answerAttention, askAttention, type AttentionRecord, type AttentionStorePort } from '../../src/attention/attention-core.ts'
 

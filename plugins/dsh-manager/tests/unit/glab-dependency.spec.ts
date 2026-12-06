@@ -1,4 +1,3 @@
-/** The `glab` dependency detection and per-platform install guidance seams. */
 import { describe, expect, test } from 'vitest'
 import { detectGlab, glabInstallCommand, type CommandProbe } from '../../src/connections/glab-dependency.ts'
 

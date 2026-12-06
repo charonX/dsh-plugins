@@ -15,13 +15,11 @@ import type { Translate } from './locales.ts'
 export interface StudioDialogProps {
   /** Localizer for the ownership marker and the close label. */
   t: Translate
-  /** Dialog title. */
   title: string
   /** Dismissal (close button, Escape, mask click). */
   onClose(): void
   /** Action row, right-aligned. */
   footer: ReactNode
-  /** Dialog body. */
   children: ReactNode
 }
 

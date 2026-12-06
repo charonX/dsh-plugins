@@ -83,7 +83,6 @@ export interface HostFace {
 
 const FALLBACK_NAMESPACE = 'llm-pi-ai'
 
-/** Root path pi-ai profiles live under. */
 const ROUTE_PREFIX: readonly string[] = ['providers']
 
 function field(source: unknown, key: string): unknown {
@@ -101,20 +100,7 @@ function field(source: unknown, key: string): unknown {
  * @returns the service, or undefined when this composition does not provide it.
  */
 function service<T>(ctx: Context, name: string): T | undefined {
-  const read = (ctx as unknown as { get?: (name: string) => unknown }).get
-  if (typeof read === 'function') {
-    try {
-      const value = read.call(ctx, name)
-      if (value !== undefined) return value as T
-    } catch {
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, T | undefined>)[name]
-  } catch {
-    // Property access without a declared inject throws by design.
-    return undefined
-  }
+  return ctx.get(name) as T | undefined
 }
 
 /**

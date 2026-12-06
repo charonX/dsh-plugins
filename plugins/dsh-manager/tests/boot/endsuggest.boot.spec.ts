@@ -1,10 +1,3 @@
-/**
- * Main-seam spec for suggesting a ticket's end (spec story 66): the fake
- * GitLab's MR is merged, the Source collects the ended-state trigger and it
- * fans out to the subscribed ticket, the Steward's main Session marks the
- * ticket 建议结束 through its suggest_end tool — never ending it itself —
- * and the user's confirmation ends it.
- */
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,10 +8,8 @@ import { ToolCallId, LlmAdapter, type GenerateOptions, type StreamChunk } from '
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
 
-/** Temp roots this file created; cleaned up after the suite. */
 const tempRoots: string[] = []
 
-/** The fake GitLab's mutable MR state; the test flips the MR to merged. */
 const mrState = {
   opened: [] as readonly Record<string, unknown>[],
   merged: [] as readonly Record<string, unknown>[],
@@ -34,7 +25,6 @@ const MR = {
   references: { full: 'group/alpha!5' },
 }
 
-/** One fake GitLab: identity, per-state MR sweeps, no notes. */
 const server: Server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost')
   const json = (body: unknown): void => {
@@ -97,10 +87,6 @@ function evalIdOf(options: GenerateOptions): string {
   return evalId
 }
 
-/**
- * One adaptive turn: title probes, the Steward's eval, and its end-suggestion
- * turns share one adapter. An end-suggestion turn suggests closing.
- */
 function adaptiveTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
   return async options => {
     const last = options.messages.at(-1)
@@ -132,7 +118,6 @@ function adaptiveTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
   }
 }
 
-/** Scripted adapter: one adaptive function serves every model call. */
 class AdaptiveAdapter extends LlmAdapter {
   constructor(private entry: (options: GenerateOptions) => Promise<StreamChunk[]>) { super() }
 

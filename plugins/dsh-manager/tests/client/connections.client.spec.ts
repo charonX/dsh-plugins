@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** Slot-tier specs for the connections config page against a scripted Remote namespace. */
 import { fireEvent, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -9,7 +8,6 @@ import { registerUi, PANEL_ID, UI_INJECT } from '../../src/client/register.ts'
 import { settingsStubs } from './settings-stubs.ts'
 
 
-/** Whether a modal is currently open on the document body. */
 function dialogElExists(): boolean {
   return document.querySelector('[role="dialog"]') !== null
 }

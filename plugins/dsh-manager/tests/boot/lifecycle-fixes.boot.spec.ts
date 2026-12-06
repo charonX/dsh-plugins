@@ -1,12 +1,3 @@
-/**
- * Boot-tier integration spec verifying the three lifecycle fixes:
- * 1) Manual `closeTicket` aborts active work/attentions, closes the ticket (to `ended`),
- *    and wakes waiting downstream `dependsOn` tickets.
- * 2) Pipeline handover automatically moves completed upstream stage tickets out of `todo`
- *    to `ended` without releasing downstream `dependsOn` until the final stage passes human review.
- * 3) Human confirmations (Chinese free-text Steward confirm + answered questions after dispatch exit)
- *    reliably continue execution with the human's reply in prompt context.
- */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -173,7 +164,6 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       ],
     })
 
-    // --- 1) Manual closeTicket aborts pending work and unblocks downstream ticket ---
     const victim = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Manual-Close Victim',
       scope: 'Will be manually closed',
@@ -205,7 +195,6 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
 
-    // --- 3a) Steward confirmation answered with Chinese natural text ('确认') continues dispatch ---
     const stewardAskTicket = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Steward-Asked Ticket',
       scope: 'Needs human dispatch confirmation',
@@ -223,7 +212,6 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
 
-    // --- 3b) Question answered after dispatch session ended (e.g., restart / CLI exit) wakes a fresh resume dispatch ---
     const resumeTicket = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Need-Input Ticket',
       scope: 'Ask once then continue after session ends',
@@ -250,7 +238,6 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
 
-    // --- 4) Duplicate escalation attentions settle cleanly on answer or manual re-dispatch ---
     const escalatedRedispatch = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Escalated Redispatch Ticket',
       scope: 'Settle sibling escalations on manual re-dispatch',

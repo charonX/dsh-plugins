@@ -1,9 +1,3 @@
-/**
- * Main-seam spec for manual input: the user's own request becomes a `manual`
- * trigger, walks the normal eval path, and the Steward's acceptance — not
- * the form — mints the ticket with the optional project attached
- * (spec story 35).
- */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,7 +27,6 @@ function evalIdOf(options: GenerateOptions): string {
   return evalId
 }
 
-/** One reusable accept turn. */
 function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
@@ -63,7 +56,6 @@ function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   }
 }
 
-/** Scripted adapter: every model call consumes the next entry and is recorded. */
 class ScriptedAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
 

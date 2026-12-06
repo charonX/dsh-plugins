@@ -1,9 +1,3 @@
-/**
- * Boot-tier integration spec for global Flow IR config MCP tools:
- * - `dsh_manager_team_config_get`
- * - `dsh_manager_team_config_replace`
- * Plus `ctx.dshManagerFlow` CRUD persisting to `team-config.yaml`.
- */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

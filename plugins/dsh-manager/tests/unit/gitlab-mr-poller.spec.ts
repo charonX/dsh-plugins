@@ -1,4 +1,3 @@
-/** GitLab MR poller spec: scope merge, comment mapping, self-produced drop. */
 import { describe, expect, test } from 'vitest'
 import { pollGitLabMrs } from '../../src/sources/gitlab-mr-poller.ts'
 import type { IncomingTrigger } from '../../src/triggers/trigger-core.ts'
@@ -48,7 +47,6 @@ const MR_CLOSED = {
   references: { full: 'group/beta!44' },
 }
 
-/** A fake GitLab: three scopes with overlapping MRs, per-state sweeps, per-MR notes. */
 function fakeGitLab(options: {
   assigned: readonly unknown[]
   review: readonly unknown[]
@@ -114,7 +112,6 @@ describe('pollGitLabMrs', () => {
   })
 
   test('a comment the credential itself authored is dropped', async () => {
-    // The only note is the user's own — a change Dsh Manager produced.
     const issues = await poll(fakeGitLab({
       assigned: [MR_1], review: [], created: [],
       notes: { 12: [{ id: 9, body: 'my own comment', created_at: '2026-01-04T00:00:00.000Z', author: { username: 'me' } }] },
@@ -148,7 +145,6 @@ describe('pollGitLabMrs', () => {
     })
     expect(ended[0]!.payload).toMatchObject({ kind: 'mr', state: 'merged', projectId: 7, iid: 12 })
     expect(ended[1]!.payload).toMatchObject({ kind: 'mr', state: 'closed' })
-    // A merged MR's notes are not swept: the thread is closing.
     expect(issues.filter(issue => (issue.payload as { kind: string }).kind === 'comment')).toHaveLength(0)
   })
 

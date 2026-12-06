@@ -1,4 +1,3 @@
-/** Unit tests for the Playbook manifest compiler: frontmatter facts + prose body + hash cache. */
 import { describe, expect, test } from 'vitest'
 import { compilePlaybookToFlow } from '../../src/flow/playbook-compiler.ts'
 

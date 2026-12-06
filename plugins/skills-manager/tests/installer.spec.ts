@@ -233,7 +233,6 @@ describe('git sources', () => {
       expect(readFileSync(tree.path('library', slug, 'skills', 'beta', 'SKILL.md'), 'utf8'))
         .toContain('name: beta')
 
-      // A local copy has no upstream to pull from.
       writeSkill(tree.path('local'), skillFields('local'))
       const localSlug = await installLocalSource(newJob(), options, tree.path('local'), false)
       await expect(updateGitSource(newJob(), options, tree.path('library', localSlug)))
@@ -299,7 +298,6 @@ describe('git sources', () => {
       const options = { libraryDir: tree.path('library'), allowFileProtocol: true }
       const slug = await installGitSource(newJob(), options, `file://${tree.path('remote')}`)
 
-      // Rewrite the clone's history so the pull cannot fast-forward.
       writeSkill(tree.path('remote'), skillFields('conflict'))
       commitAll(tree.path('remote'), 'second')
       const clone = tree.path('library', slug)

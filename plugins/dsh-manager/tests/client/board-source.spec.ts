@@ -1,4 +1,3 @@
-/** Unit tests for board snapshot loading and failure handling. */
 import { describe, expect, test, vi } from 'vitest'
 import { createBoardSource } from '../../src/client/board-source.ts'
 import type { BoardDependencies } from '../../src/client/board-source.ts'

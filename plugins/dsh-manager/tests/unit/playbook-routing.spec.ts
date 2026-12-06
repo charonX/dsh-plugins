@@ -1,4 +1,3 @@
-/** Routes a minted ticket to the playbook whose `when` best matches its text. */
 import { expect, test } from 'vitest'
 import type { FlowDef } from '../../src/flow/flow-ir.ts'
 import type { TicketRecord } from '../../src/board-domain.ts'

@@ -63,8 +63,6 @@ describe('listCatalog', () => {
       name: 'OK Provider',
       models: [{ id: 'm1', name: 'Model One' }, { id: 'm2', name: 'Model Two' }],
     }])
-    // The settings selector never shows reasoning capability, so the state read
-    // must not pay a per-model adapter round trip for it.
     expect(resolved).toBe(0)
   })
 })

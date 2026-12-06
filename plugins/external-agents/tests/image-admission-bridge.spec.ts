@@ -147,7 +147,6 @@ describe('prompt image admission bridge', () => {
     cleanups.push(() => textOnlyNativeHandle.dispose())
 
     await svc.selectSessionAgent({ sessionId: 'sess-ext-missing-native', agentId: 'claude-code' })
-    // Native model selection stays untouched.
     expect(missingNativeHandle.agent.model.current()?.provider).toBe('unregistered-provider')
 
     const controller = (ctx as unknown as { sessionController: StubSessionController }).sessionController

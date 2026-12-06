@@ -107,7 +107,7 @@ export default defineConfig({
     include: ['tests/**/*.spec.ts'],
     testTimeout: 60_000,
     hookTimeout: 60_000,
-    // Boot tests bind the web profile's fixed port; suites must not overlap.
+    // Boot tests rewrite process-level DSH_HOME and PATH, so suites run one file at a time.
     fileParallelism: false,
     server: {
       deps: {

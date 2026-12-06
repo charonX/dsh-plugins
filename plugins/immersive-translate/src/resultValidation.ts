@@ -1,13 +1,3 @@
-/**
- * Normalize a text for comparison:
- * - Unicode NFKC normalization
- * - Strip zero-width characters (ZWSP, ZWNJ, ZWJ, BOM)
- * - Collapse whitespace runs to single space and trim edges
- * - Normalize fullwidth colons and quotes
- *
- * @param value - string to normalize.
- * @returns canonical comparable string.
- */
 export function normalizeComparable(value: string): string {
   return value
     .normalize('NFKC')
@@ -42,18 +32,6 @@ export function isUnchangedTranslationResponse(source: string, translation: stri
   return srcWords !== '' && srcWords === dstWords
 }
 
-/**
- * Determine whether a translation response is likely untranslated or in the wrong language.
- *
- * For Chinese target languages (zh, zh-CN, etc.):
- * If source contains Latin words, the translation MUST contain Chinese characters (Hanzi).
- * A pure Latin output when translating to Chinese is rejected as an untranslated echo.
- *
- * @param source - source text.
- * @param translation - candidate translation.
- * @param targetLanguage - requested destination language tag.
- * @returns true if the response is likely untranslated.
- */
 export function isLikelyUntranslatedResponse(
   source: string,
   translation: string,

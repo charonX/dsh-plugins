@@ -118,22 +118,18 @@ describe('WifiMonitor watchdog', () => {
     const driver = new FakeWifiDriver()
     const { monitor } = createMonitor(driver, { failureThreshold: 2 })
 
-    // Healthy check
     await monitor.checkOnce()
     expect(monitor.getView().status.phase).toBe('healthy')
     expect(driver.actions).toEqual([])
 
-    // Disconnect simulated
     driver.connected = false
     driver.ssid = null
 
-    // 1st failure: degraded, no recovery yet
     await monitor.checkOnce()
     expect(monitor.getView().status.phase).toBe('degraded')
     expect(monitor.getView().status.consecutiveFailures).toBe(1)
     expect(driver.actions).toEqual([])
 
-    // 2nd failure: triggers auto recovery asynchronously
     await monitor.checkOnce()
     await new Promise(resolve => setTimeout(resolve, 20))
 

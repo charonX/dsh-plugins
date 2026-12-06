@@ -91,7 +91,6 @@ export interface StewardActivityView {
   readonly at: number
   readonly kind: StewardActivityKind
   readonly text: string
-  /** Identifier of the rendered turn prompt retained in the Steward's 20-entry history ring. */
   readonly promptId?: string
 }
 

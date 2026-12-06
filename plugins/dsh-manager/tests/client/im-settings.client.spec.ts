@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** Slot-tier specs for the Settings page IM companion section. */
 import { fireEvent } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'

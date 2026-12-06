@@ -1,22 +1,18 @@
-/** The Jira Connector's connectivity mapping against a scripted fake Jira. */
-import { createServer, type IncomingMessage, type Server } from 'node:http'
-import { afterAll, afterEach, describe, expect, test } from 'vitest'
+import { createServer, type IncomingMessage } from 'node:http'
+import { afterAll, describe, expect, test } from 'vitest'
 import { jiraConnector, testJiraConnection, type ConnectivityResult } from '../../src/connections/jira-connector.ts'
 
-const servers: Server[] = []
 const cleanup: (() => Promise<void>)[] = []
 afterAll(async () => {
   await Promise.all(cleanup.splice(0).map(dispose => dispose()))
 })
 
-/** One fake Jira answering `myself` with the scripted status. */
 async function fakeJira(status: number, body: unknown = {}): Promise<string> {
   const server = createServer((_request, response) => {
     lastRequest = _request
     response.writeHead(status, { 'content-type': 'application/json' })
     response.end(JSON.stringify(body))
   })
-  servers.push(server)
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('no port')
@@ -26,17 +22,11 @@ async function fakeJira(status: number, body: unknown = {}): Promise<string> {
 
 let lastRequest: IncomingMessage | undefined
 
-/** The Authorization header the most recent request carried. */
 function lastAuthHeader(): string | undefined {
   return lastRequest?.headers.authorization
 }
 
 describe('testJiraConnection', () => {
-  afterEach(() => {
-    // No failure detail may ever carry the token.
-    for (const server of servers) void server
-  })
-
   test('a 200 myself answers success', async () => {
     const baseUrl = await fakeJira(200, { name: 'jira-user' })
     const result = await testJiraConnection(baseUrl, { kind: 'pat', pat: 'pat-value' })
@@ -58,7 +48,6 @@ describe('testJiraConnection', () => {
   })
 
   test('a closed port maps to unreachable', async () => {
-    // Take a port and immediately free it: nothing listens there.
     const server = createServer()
     await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
     const port = (server.address() as { port: number }).port
