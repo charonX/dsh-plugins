@@ -2,14 +2,12 @@ import { describe, expect, test } from 'vitest'
 import type { ReportActivity, ReportKind, ReportRecord } from '../../src/dispatch/dispatch-core.ts'
 import { eventOfReport } from '../../src/timeline/report-event.ts'
 
-/** The host record shape this pure mapping reads: only `kind` and `activity` steer it. */
 type ReportInput = Pick<ReportRecord, 'kind' | 'activity'>
 
 function reportOf(kind: ReportKind, activity?: ReportActivity): ReportInput {
   return { kind, ...(activity === undefined ? {} : { activity }) }
 }
 
-/** Every activity category plus the absence of one; the event kind depends on nothing else. */
 const ACTIVITY_CASES: readonly {
   readonly name: string
   readonly activity: ReportActivity | undefined
@@ -23,7 +21,6 @@ const ACTIVITY_CASES: readonly {
   { name: 'error', activity: { category: 'error', target: 'cancelled' }, kind: 'report' },
 ]
 
-/** At least two report kinds per activity: the code must follow the report, never the mapped kind. */
 const REPORT_KINDS: readonly ReportKind[] = ['progress', 'ready', 'failed']
 
 describe('eventOfReport', () => {

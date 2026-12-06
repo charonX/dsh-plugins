@@ -1,10 +1,3 @@
-/**
- * The one report → timeline-event mapping. Both the host ledger writer
- * (`timeline-core.ts`) and the client's pre-ledger fallback
- * (`client/TicketTimeline.tsx`) call this, so a report renders exactly as it
- * was recorded; this module imports types only, keeping it out of the client
- * bundle's runtime graph.
- */
 import type { ReportRecord } from '../dispatch/dispatch-core.ts'
 import type { TimelineEvent } from './timeline-core.ts'
 

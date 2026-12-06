@@ -203,10 +203,6 @@ async function appendNow(
   return appended ?? current
 }
 
-/**
- * Report mapping lives in `report-event.ts` so the client's pre-ledger fallback
- * derives the same event; re-exported here to keep the ledger's write API whole.
- */
 export { eventOfReport }
 
 /**

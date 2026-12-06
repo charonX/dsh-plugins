@@ -14,20 +14,15 @@ const TICKET: TicketView = {
   updatedAt: 1,
 }
 
-/**
- * The pre-ledger payload an older host still sends: no `events`, so the client
- * derives the same mapping from `dispatches[].reports`. The cast is the point
- * of the fixture — the field is absent, not empty.
- */
-function legacyDetailOf(dispatches: readonly DispatchView[]): TicketDetailView {
-  const legacy: Omit<TicketDetailView, 'events'> = {
+function detailOf(dispatches: readonly DispatchView[]): TicketDetailView {
+  return {
     ticket: TICKET,
     dispatches,
     deliverables: [],
     changes: [],
+    events: [],
     followUps: [],
   }
-  return legacy as TicketDetailView
 }
 
 const REPORTS: readonly ReportView[] = [
@@ -49,12 +44,8 @@ const DISPATCH: DispatchView = {
   updatedAt: 20,
 }
 
-const events = timelineOf(legacyDetailOf([DISPATCH]))
+const events = timelineOf(detailOf([DISPATCH]))
 
-/**
- * The client must emit exactly what the host writes into the ledger. Any fork
- * of the kind/code rules (the old `report-${mappedKind}`) fails here.
- */
 describe('legacy timelineOf report events', () => {
   for (const report of REPORTS) {
     test(`${report.id} matches the host mapping`, () => {
