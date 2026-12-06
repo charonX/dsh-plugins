@@ -1088,18 +1088,13 @@
 }
 
 .modalBody {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   max-height: min(68vh, 640px);
   overflow-y: auto;
   padding-right: 6px;
-}
-
-/* The body scrolls; its children keep their natural height instead of
-   shrinking to fit the capped box (the step tabs lost their strip that way). */
-.modalBody > * {
-  flex: 0 0 auto;
 }
 
 .textarea {
