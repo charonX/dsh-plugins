@@ -375,7 +375,6 @@ export class DshManagerOwner extends Service {
         const flow = self.flows.require(args.flowId)
         if (!flow.enabled) throw new Error(`playbook ${flow.id} is disabled`)
         const steward = self.ctx.get('dshManagerSteward') as { bindPlaybook?(ticketId: string, flowId: string): Promise<void> } | undefined
-        // The steward owns the serialized write; without it there is no safe path.
         if (steward?.bindPlaybook === undefined) throw new Error('dshManagerSteward is unavailable; cannot bind a playbook')
         await steward.bindPlaybook(ticket.id, flow.id)
         await self.writePhase(ticket, self.scratchDirOf(ticket), 'running', undefined, `playbook：${flow.name}（${args.rationale}）`)
@@ -391,7 +390,9 @@ export class DshManagerOwner extends Service {
     let ticket = this.requireTicket(ticketId)
     if (ticket.playbookId === undefined) {
       const steward = this.ctx.get('dshManagerSteward') as { ensurePlaybook?(id: string): Promise<string | undefined> } | undefined
-      await steward?.ensurePlaybook?.(ticketId).catch(() => undefined)
+      await steward?.ensurePlaybook?.(ticketId).catch(error => {
+        this.ctx.logger?.warn('dsh-manager: playbook fallback failed for %s: %s', ticketId, String(error))
+      })
       ticket = this.requireTicket(ticketId)
     }
     const scratchDir = this.scratchDirOf(ticket)
@@ -502,8 +503,6 @@ export class DshManagerOwner extends Service {
     currentStep?: string,
   ): Promise<void> {
     const current = await ownerRecordOf(scratchDir, ticket.id)
-    // The caller may hold a pre-binding snapshot; the record and the phase
-    // patch must describe the ticket as it is now.
     const latest = this.board.ticketRecord(ticket.id) ?? ticket
     const record: OwnerRecord = {
       ticketId: ticket.id,

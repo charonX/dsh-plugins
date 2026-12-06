@@ -1,4 +1,4 @@
-import type { AttentionKind } from '../attention/attention-core.ts'
+import type { StoredAttentionKind } from '../attention/attention-core.ts'
 
 export type NotificationKind = 'attention' | 'progress'
 
@@ -14,7 +14,7 @@ export interface ManagerNotification {
   readonly title: string
   readonly at: number
   /** Optional kind of attention, when `kind === 'attention'`. */
-  readonly attentionKind?: AttentionKind
+  readonly attentionKind?: StoredAttentionKind
   readonly details?: string
   /** Optional origin so an IM outlet skips echoing actions just performed inside IM. */
   readonly origin?: NotificationOrigin

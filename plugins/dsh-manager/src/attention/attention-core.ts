@@ -1,26 +1,30 @@
 import { z } from 'zod'
-import { ACTION_CATEGORIES, type ActionCategory } from '../approval/approval-policy.ts'
+import { ACTION_CATEGORIES, LEGACY_ACTION_CATEGORIES, type ActionCategory, type StoredActionCategory } from '../approval/approval-policy.ts'
 
 export const ATTENTION_KINDS = ['question', 'approval', 'review', 'suggest-end'] as const
 export type AttentionKind = (typeof ATTENTION_KINDS)[number]
+/** Read-only compatibility for records written before the Policy feature was retired. */
+export const LEGACY_ATTENTION_KINDS = ['policy'] as const
+export type StoredAttentionKind = AttentionKind | (typeof LEGACY_ATTENTION_KINDS)[number]
 
 export const ATTENTION_STATUSES = ['pending', 'answered'] as const
 export type AttentionStatus = (typeof ATTENTION_STATUSES)[number]
 
 /** The structured external action an approval carries; the Channel replays it verbatim on approval. */
 export const attentionAction = z.object({
-  category: z.enum(ACTION_CATEGORIES),
+  category: z.enum([...ACTION_CATEGORIES, ...LEGACY_ACTION_CATEGORIES]),
   tool: z.string(),
   payload: z.any(),
 })
 
-export type AttentionAction = z.infer<typeof attentionAction> & { readonly category: ActionCategory }
+export type AttentionAction = z.infer<typeof attentionAction> & { readonly category: StoredActionCategory }
+export type AttentionActionInput = Omit<AttentionAction, 'category'> & { readonly category: ActionCategory }
 
 export const attentionRecord = z.object({
   id: z.string(),
   ticketId: z.string(),
   dispatchId: z.string(),
-  kind: z.enum(ATTENTION_KINDS).default('question'),
+  kind: z.enum([...ATTENTION_KINDS, ...LEGACY_ATTENTION_KINDS]).default('question'),
   question: z.string(),
   details: z.string().optional(),
   action: attentionAction.optional(),
@@ -49,7 +53,7 @@ export interface AttentionAskInput {
   readonly kind?: AttentionKind
   readonly question: string
   readonly details?: string
-  readonly action?: AttentionAction
+  readonly action?: AttentionActionInput
   readonly ref?: string
 }
 

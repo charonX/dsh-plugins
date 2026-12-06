@@ -44,6 +44,12 @@ import { applyTicketRevision, type TicketRevisionPatch, type TicketRevisionResul
 
 export type { BoardColumn, BoardSummary } from './board-domain.ts'
 
+class TicketRevisionRejected extends Error {
+  constructor(readonly result: TicketRevisionResult) {
+    super('ticket revision rejected')
+  }
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     dshManagerBoard: DshManagerBoard
@@ -159,10 +165,15 @@ export class DshManagerBoard extends TypertRemoteService {
    * board and the Watchdog stay flow-agnostic.
    */
   async annotateFlow(id: string, flow: TicketFlow): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined || record.state === 'ended') return undefined
-    const updated: TicketRecord = { ...record, flow, updatedAt: Date.now() }
-    await this.domain!.table('tickets').put(id as never, updated)
+    const current = this.domain!.table('tickets').get(id as never)
+    if (current === undefined || current.state === 'ended') return undefined
+    let updated: TicketRecord | undefined
+    await this.domain!.table('tickets').update(id as never, (record) => {
+      if (record.state === 'ended') return record
+      updated = { ...record, flow, updatedAt: Date.now() }
+      return updated
+    })
+    if (updated === undefined) return undefined
     await this.touchFlowMirror(id)
     return updated
   }
@@ -177,27 +188,32 @@ export class DshManagerBoard extends TypertRemoteService {
     id: string,
     patch: Partial<Pick<TicketRecord, 'ownerSessionId' | 'playbookId' | 'workspaceMode' | 'state' | 'flow'>>,
   ): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined) return undefined
-    const updated: TicketRecord = { ...record, ...patch, updatedAt: Date.now() }
-    await this.domain!.table('tickets').put(id as never, updated)
+    if (this.domain!.table('tickets').get(id as never) === undefined) return undefined
+    let updated: TicketRecord | undefined
+    await this.domain!.table('tickets').update(id as never, (record) => {
+      updated = { ...record, ...patch, updatedAt: Date.now() }
+      return updated
+    })
+    if (updated === undefined) return undefined
     if (patch.flow !== undefined) await this.touchFlowMirror(id)
     return updated
   }
 
   async updateWorktreePlan(id: string, patch: TicketWorktreePlan): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined) return undefined
-    const merged: TicketWorktreePlan = {
-      mode: patch.mode,
-      ...((patch.repoRoot ?? record.worktree?.repoRoot) === undefined ? {} : { repoRoot: patch.repoRoot ?? record.worktree?.repoRoot }),
-      ...((patch.baseBranch ?? record.worktree?.baseBranch) === undefined ? {} : { baseBranch: patch.baseBranch ?? record.worktree?.baseBranch }),
-      ...((patch.branch ?? record.worktree?.branch) === undefined ? {} : { branch: patch.branch ?? record.worktree?.branch }),
-      ...((patch.mergeTarget ?? record.worktree?.mergeTarget) === undefined ? {} : { mergeTarget: patch.mergeTarget ?? record.worktree?.mergeTarget }),
-      ...((patch.path ?? record.worktree?.path) === undefined ? {} : { path: patch.path ?? record.worktree?.path }),
-    }
-    const updated: TicketRecord = { ...record, worktree: merged, updatedAt: Date.now() }
-    await this.domain!.table('tickets').put(id as never, updated)
+    if (this.domain!.table('tickets').get(id as never) === undefined) return undefined
+    let updated: TicketRecord | undefined
+    await this.domain!.table('tickets').update(id as never, (record) => {
+      const merged: TicketWorktreePlan = {
+        mode: patch.mode,
+        ...((patch.repoRoot ?? record.worktree?.repoRoot) === undefined ? {} : { repoRoot: patch.repoRoot ?? record.worktree?.repoRoot }),
+        ...((patch.baseBranch ?? record.worktree?.baseBranch) === undefined ? {} : { baseBranch: patch.baseBranch ?? record.worktree?.baseBranch }),
+        ...((patch.branch ?? record.worktree?.branch) === undefined ? {} : { branch: patch.branch ?? record.worktree?.branch }),
+        ...((patch.mergeTarget ?? record.worktree?.mergeTarget) === undefined ? {} : { mergeTarget: patch.mergeTarget ?? record.worktree?.mergeTarget }),
+        ...((patch.path ?? record.worktree?.path) === undefined ? {} : { path: patch.path ?? record.worktree?.path }),
+      }
+      updated = { ...record, worktree: merged, updatedAt: Date.now() }
+      return updated
+    })
     return updated
   }
 
@@ -211,12 +227,23 @@ export class DshManagerBoard extends TypertRemoteService {
     patch: TicketRevisionPatch,
     options?: { readonly reason?: string; readonly author?: 'user' | 'steward' },
   ): Promise<TicketRevisionResult> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined) return { ok: false, reason: `unknown ticket ${id}` }
+    if (this.domain!.table('tickets').get(id as never) === undefined) {
+      return { ok: false, reason: `unknown ticket ${id}` }
+    }
     const now = Date.now()
-    const result = applyTicketRevision(record, patch, now)
-    if (!result.ok) return result
-    await this.domain!.table('tickets').put(id as never, result.record)
+    let result: Extract<TicketRevisionResult, { ok: true }> | undefined
+    try {
+      await this.domain!.table('tickets').update(id as never, (record) => {
+        const revision = applyTicketRevision(record, patch, now)
+        if (!revision.ok) throw new TicketRevisionRejected(revision)
+        result = revision
+        return revision.record
+      })
+    } catch (error) {
+      if (error instanceof TicketRevisionRejected) return error.result
+      throw error
+    }
+    if (result === undefined) throw new Error(`ticket ${id} revision produced no record`)
     const reason = options?.reason?.trim()
     await this.appendTicketEvent(
       id,
@@ -268,42 +295,21 @@ export class DshManagerBoard extends TypertRemoteService {
     return this.flowsCwd
   }
 
-  async replaceFlow(id: string, flow: TicketFlow | undefined): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined) return undefined
-    const updated: TicketRecord = {
-      ...record,
-      ...(flow === undefined ? {} : { flow }),
-      updatedAt: Date.now(),
-    }
-    await this.domain!.table('tickets').put(id as never, updated)
-    await this.touchFlowMirror(id)
-    return updated
-  }
-
-  /**
-   * Quietly mark an upstream pipeline stage as `ended` once it hands off to a
-   * successor stage so completed stages leave the `todo` column immediately.
-   * Does not emit a ticket-completed notification or wake downstream dependents.
-   */
-  async completeSupersededStage(id: string, now: number): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined || record.state === 'ended') return record
-    const updated: TicketRecord = { ...record, state: 'ended', updatedAt: now }
-    await this.domain!.table('tickets').put(id as never, updated)
-    await this.touchFlowMirror(id)
-    return updated
-  }
-
   async reopenStageTicket(
     id: string,
     options?: { readonly reason?: string, readonly author?: 'steward' | 'user' },
   ): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(id as never)
-    if (record === undefined || record.state !== 'ended') return record
+    const current = this.domain!.table('tickets').get(id as never)
+    if (current === undefined) return undefined
+    if (current.state !== 'ended') return current
     const now = Date.now()
-    const updated: TicketRecord = { ...record, state: 'todo', updatedAt: now }
-    await this.domain!.table('tickets').put(id as never, updated)
+    let updated: TicketRecord | undefined
+    await this.domain!.table('tickets').update(id as never, (record) => {
+      if (record.state !== 'ended') return record
+      updated = { ...record, state: 'todo', updatedAt: now }
+      return updated
+    })
+    if (updated === undefined) return undefined
     await this.appendTicketEvent(id, now, 'reopened', options?.reason ?? '', options?.author ?? 'steward')
     await this.touchFlowMirror(id)
     return updated
@@ -334,8 +340,16 @@ export class DshManagerBoard extends TypertRemoteService {
         if (entry.id === id) mutatedTarget = entry
         continue
       }
-      const updated: TicketRecord = { ...entry, state: 'ended', updatedAt: now }
-      await this.domain!.table('tickets').put(entry.id as never, updated)
+      let updated: TicketRecord | undefined
+      await this.domain!.table('tickets').update(entry.id as never, (record) => {
+        if (record.state === 'ended') return record
+        updated = { ...record, state: 'ended', updatedAt: now }
+        return updated
+      })
+      if (updated === undefined) {
+        if (entry.id === id) mutatedTarget = this.domain!.table('tickets').get(entry.id as never)
+        continue
+      }
       anyEnded = true
       if (entry.id === id) mutatedTarget = updated
     }
@@ -412,10 +426,12 @@ export class DshManagerBoard extends TypertRemoteService {
         { id: record.id },
       )
     }
-    const next: TicketRecord = { ...record, updatedAt: Date.now() }
-    if (validated.length > 0) next.dependsOn = validated
-    else delete next.dependsOn
-    await this.domain!.table('tickets').put(record.id as never, next)
+    const next = await this.domain!.table('tickets').update(record.id as never, (current) => {
+      const copy: TicketRecord = { ...current, updatedAt: Date.now() }
+      if (validated.length > 0) copy.dependsOn = validated
+      else delete copy.dependsOn
+      return copy
+    })
     const executor = this.ctx.get('dshManagerExecutor')
     if (executor !== undefined) {
       if (
@@ -433,10 +449,12 @@ export class DshManagerBoard extends TypertRemoteService {
   }
 
   async markSuperseded(ticketId: string, supersededBy: string): Promise<TicketRecord | undefined> {
-    const record = this.domain!.table('tickets').get(ticketId as never)
-    if (record === undefined) return undefined
-    const updated: TicketRecord = { ...record, supersededBy, updatedAt: Date.now() }
-    await this.domain!.table('tickets').put(ticketId as never, updated)
+    if (this.domain!.table('tickets').get(ticketId as never) === undefined) return undefined
+    let updated: TicketRecord | undefined
+    await this.domain!.table('tickets').update(ticketId as never, (record) => {
+      updated = { ...record, supersededBy, updatedAt: Date.now() }
+      return updated
+    })
     return updated
   }
 

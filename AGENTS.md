@@ -186,7 +186,7 @@ pnpm run test:docs      # 文档快速门禁，doc-sync 为完整门禁
    - harness：`pnpm run typecheck`、定向 `pnpm vitest run <path>`、文档改动加 `pnpm run test:docs`
    - 插件仓库：`pnpm typecheck`、`pnpm test`（初次搭建后需先补上这两个脚本）
 5. 不提交密钥、token、`.env`、`node_modules`、构建产物；日志与临时文件放各仓库忽略路径。
-6. 注释与文档写契约、失败行为、时序、所有权，不写推理过程；文件结尾保留且仅保留一个换行。
+6. **注释纪律：AI 写码默认不写注释。** 只有五类允许存活：公开 API 的契约注释、指向 Issue/ADR 的外部决策链接、外部依赖/系统强制的非显然行为、经查证的 lint/类型抑制、License 头。禁止复述代码、叙述过程、为自家写法辩解的注释；能靠命名、类型、测试或重构消除的，一律改代码而不是加注释。文档（`docs/`、`README`、ADR）照常写清契约与失败行为。文件结尾保留且仅保留一个换行。
 7. 面向用户的回复用中文；代码标识符、命令、路径保持原文。
 
 ## 新建插件项目 checklist

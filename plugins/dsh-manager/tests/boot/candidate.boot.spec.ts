@@ -177,12 +177,11 @@ test(
     // Already bound: the fallback never overwrites an explicit choice.
     expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(fallback)
     const other = ctx.dshManagerFlow.list().find(flow => flow.enabled && flow.id !== fallback)
-    if (other !== undefined) {
-      await ctx.dshManagerSteward.bindPlaybook(tickets[0]!.id, other.id)
-      expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(other.id)
-      expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow?.pipelineId).toBe(other.id)
-      expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(other.id)
-    }
+    expect(other).toBeDefined()
+    await ctx.dshManagerSteward.bindPlaybook(tickets[0]!.id, other!.id)
+    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(other!.id)
+    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow?.pipelineId).toBe(other!.id)
+    expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(other!.id)
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(1)
     const decisions = await ctx.dshManagerSteward.listDecisions()
     const confirmation = decisions.find(record => record.evalId === evalId && record.rationale.includes('accepted by the user'))
@@ -256,7 +255,7 @@ test(
     const ownerStarts = (await ctx.dshManagerSteward.stewardStatus()).activity
       .filter(entry => entry.text.includes('owner start') && entry.text.includes(prereq.id))
     expect(ownerStarts).toHaveLength(1)
-    const adapter = new ScriptedAdapter(Array.from({ length: 8 }, () => stewardTurn('inferred', [prereq.id])))
+    const adapter = new ScriptedAdapter(Array.from({ length: 8 }, () => stewardTurn('inferred', [prereq.id, 'ticket-missing'])))
     ctx.llm.registerAdapter(['mock'], adapter)
     const connection = await ctx.dshManagerConnections.connectionAdd({
       connector: 'jira', name: 'deps-prod', deployment: 'server-dc', baseUrl, authMethod: 'pat', secret: 'pat-value',
@@ -279,9 +278,11 @@ test(
 
     const confirmation = (await ctx.dshManagerSteward.listDecisions())
       .find(record => record.evalId === evalId && record.action === 'accept')
-    expect(confirmation?.dependsOn).toEqual([prereq.id])
+    expect(confirmation?.dependsOn).toEqual([prereq.id, 'ticket-missing'])
+    expect(confirmation?.droppedDependsOn).toEqual(['ticket-missing'])
     const evalView = (await ctx.dshManagerSteward.evalList({})).evals.find(view => view.id === evalId)
-    expect(evalView?.decision?.dependsOn).toEqual([prereq.id])
+    expect(evalView?.decision?.dependsOn).toEqual([prereq.id, 'ticket-missing'])
+    expect(evalView?.decision?.droppedDependsOn).toEqual(['ticket-missing'])
     // The eval decision stays on the eval ledger, never in the direct intake list.
     const intakes = (await ctx.dshManagerSteward.intakeList()).intakes
     expect(intakes.some(entry => entry.ticketId === minted?.id)).toBe(false)

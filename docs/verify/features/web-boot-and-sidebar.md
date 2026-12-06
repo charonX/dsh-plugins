@@ -14,7 +14,7 @@
 
 1. **实例在跑.** 运行 `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/`。输出 `200`；不是 200 先按 [../README.md](../README.md) §3 Launch 起来，不要对着旧实例验。
 2. **加载 + 侧栏入口 + 控制台干净.** 运行 `./docs/verify/scripts/run.sh web-boot`。输出含 `PASS web-boot` 且无 `FAIL` 行；截图 `web-boot-01-loaded.png` / `web-boot-02-manager.png` 落在证据目录。
-3. **五个顶层标签页.** 运行 `./docs/verify/scripts/run.sh manager-tabs`。输出含 `PASS manager-tabs`；截图 `manager-tab-<n>-<标签名>.png` 落在证据目录。
+3. **四个顶层标签页.** 运行 `./docs/verify/scripts/run.sh manager-tabs`。输出含 `PASS manager-tabs`；截图 `manager-tab-<n>-<标签名>.png` 落在证据目录。
 4. **主题切换.** 运行 `./docs/verify/scripts/run.sh theme-switch`。输出含 `PASS theme-switch`（脚本待补，见下）。
 5. 其余自建插件（系统监控 / 模型工坊 / 技能管理 / 沉浸式翻译）各一条脚本，缺脚本的按第一次散文驱动并当场补。
 

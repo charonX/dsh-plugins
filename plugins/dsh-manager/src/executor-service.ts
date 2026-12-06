@@ -19,9 +19,9 @@ import z from '@deepseek-ai/schemastery'
 import type { TicketRecord, TicketWorktreePlan } from './board-domain.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { answerAttention, askAttention, classifyConfirmationAnswer, isEscalationAttention, settleMatchingPendingAttentions, settlePendingEscalationAttentions, type AttentionAction, type AttentionRecord, type AttentionStorePort } from './attention/attention-core.ts'
+import { answerAttention, askAttention, classifyConfirmationAnswer, isEscalationAttention, settleMatchingPendingAttentions, settlePendingEscalationAttentions, type AttentionRecord, type AttentionStorePort } from './attention/attention-core.ts'
 import type { NotificationOrigin } from './notifications/notification-core.ts'
-import { categorizeTool, requiresApproval } from './approval/approval-policy.ts'
+import { categorizeTool, requiresApproval, type ActionCategory } from './approval/approval-policy.ts'
 import { resolveAgentModelOptions, type ModelOptionLayer } from './agent-model-options.ts'
 import { createDomainAttentionStore } from './attention/storage-store.ts'
 import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAnswerInput, type AttentionListInput, type AttentionView } from './attention/wire-types.ts'
@@ -473,14 +473,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     }
     if (answered.kind === 'review') {
       if (input.answer.startsWith('approved')) {
-        const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
-        if (ticket?.flow !== undefined) {
-          const liveCount = 1
-          if (ticket.flow.stageIndex < liveCount - 1) {
-            await this.ctx.dshManagerEffects.enqueue('flow-advance', { ticketId: answered.ticketId })
-            return this.attentionViewOf(answered)
-          }
-        }
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
       } else {
         const opinion = input.answer.replace(/^rejected:\s*/, '')
@@ -505,14 +497,6 @@ export class DshManagerExecutor extends TypertRemoteService {
       if (classifyConfirmationAnswer(input.answer) === 'confirm') {
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
       }
-      return this.attentionViewOf(answered)
-    }
-    if (answered.kind === 'question' && answered.dispatchId === 'steward' && answered.question.startsWith('[skip]')) {
-      const decisionKind = classifyConfirmationAnswer(input.answer)
-      await this.ctx.dshManagerEffects.enqueue('flow-advance', {
-        ticketId: answered.ticketId,
-        skipDecision: decisionKind === 'confirm' ? 'approved' : 'rejected',
-      })
       return this.attentionViewOf(answered)
     }
     if (answered.kind === 'question' && answered.dispatchId === 'watchdog') {
@@ -568,14 +552,6 @@ export class DshManagerExecutor extends TypertRemoteService {
     if (isEscalationAttention(answered)) {
       if (classifyConfirmationAnswer(input.answer) === 'confirm') {
         await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, input.answer, now)
-        const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
-        if (ticket?.flow !== undefined) {
-          const liveCount = 1
-          if (ticket.flow.stageIndex < liveCount - 1) {
-            await this.ctx.dshManagerEffects.enqueue('flow-advance', { ticketId: answered.ticketId })
-            return this.attentionViewOf(answered)
-          }
-        }
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
         return this.attentionViewOf(answered)
       }
@@ -2273,7 +2249,7 @@ export class DshManagerExecutor extends TypertRemoteService {
     toolName: string,
     payload: unknown,
     signal: AbortSignal | undefined,
-    category: AttentionAction['category'],
+    category: ActionCategory,
   ) {
     const attention = await askAttention(this.attentionStore(), {
       ticketId: record.ticketId,

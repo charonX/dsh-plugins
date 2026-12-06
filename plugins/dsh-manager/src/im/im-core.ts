@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { AttentionKind, AttentionRecord } from '../attention/attention-core.ts'
+import type { AttentionRecord, StoredAttentionKind } from '../attention/attention-core.ts'
 import type { ManagerNotification } from '../notifications/notification-core.ts'
 import type { ImSettingsView } from './wire-types.ts'
 
@@ -98,11 +98,12 @@ export function shouldSendNotification(settings: ImSettingsRecord, notification:
   return false
 }
 
-const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
+const ATTENTION_KIND_LABELS: Record<StoredAttentionKind, string> = {
   approval: '待审批',
   question: '待回复',
   review: '待验收',
   'suggest-end': '待结单确认',
+  policy: '策略变更确认（历史）',
 }
 
 export interface FormatImNotificationOptions {
@@ -174,7 +175,7 @@ export function resolveAttentionAnswer(
   text?: string,
 ): { readonly ok: true; readonly answer: string } | { readonly ok: false; readonly reason: string } {
   const note = text?.trim() ?? ''
-  if (attention.kind === 'approval' || attention.kind === 'review') {
+  if (attention.kind === 'approval' || attention.kind === 'review' || attention.kind === 'policy') {
     if (action === 'approve') return { ok: true, answer: 'approved' }
     if (action === 'reject') return { ok: true, answer: note === '' ? 'rejected' : `rejected: ${note}` }
     return { ok: false, reason: `attention ${attention.id} (${attention.kind}) expects approve or reject` }

@@ -23,3 +23,8 @@ Steward 的 Eval 曾同时承担两件事：判断一批 Trigger 是否该成票
 - 工单的 playbook 可能在 Owner 启动后几百毫秒内才落库；依赖 `playbookId` 的消费方需要容忍“暂时为空”，`ensurePlaybook` 提供确定性收口。
 - `record_route` 工具与 `applyRoutePick` 一并移除；历史 tickets 上已写入的 `playbookId` 继续有效。
 - 评估记录页新增“直接建票与后续工单”区块，与 eval 决策分开展示，避免把 intake 记录误读为分诊结论。
+
+## 边界
+
+- `dependsOn` 只接受**已经存在**的工单 ID；同一个批量里刚被接受、尚未 mint 的兄弟票无法引用（票 ID 由 evalId 推导，模型也不应依赖该格式）。这类依赖会被丢弃，并在决策记录 `droppedDependsOn` 中留证。
+- intake 记录只证明“这张票为什么存在”，不承担执行期审计；执行细节仍以 dispatch / timeline / review 为准。

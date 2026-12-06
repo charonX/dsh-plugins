@@ -10,6 +10,9 @@ export const ACTION_CATEGORIES = [
   'mandate-expansion',
 ] as const
 export type ActionCategory = (typeof ACTION_CATEGORIES)[number]
+/** Read-only compatibility for records written before the Policy feature was retired. */
+export const LEGACY_ACTION_CATEGORIES = ['policy-change'] as const
+export type StoredActionCategory = ActionCategory | (typeof LEGACY_ACTION_CATEGORIES)[number]
 
 export const TOOL_CATEGORIES: Readonly<Record<string, ActionCategory>> = {
   'post_mr_comment': 'comment',

@@ -34,6 +34,8 @@ export const decisionRecord = z.object({
    * applied set is on `ticket.dependsOn`.
    */
   dependsOn: z.array(z.string()).optional(),
+  /** Declared prerequisites that could not be applied (unknown/self ids). */
+  droppedDependsOn: z.array(z.string()).optional(),
   /** The parent ticket for a follow-up intake record. */
   parentTicketId: z.string().optional(),
   rationale: z.string(),

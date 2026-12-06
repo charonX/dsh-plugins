@@ -1,10 +1,10 @@
 // docs/verify/scripts/manager-tabs.js — features/web-boot-and-sidebar.md 第 2 条
 //
-// 覆盖：中控台五个顶层标签页逐个可切换（看板 / 团队与流程 / 策略 / 运行监控 / 设置），
+// 覆盖：中控台四个顶层标签页逐个可切换（看板 / 团队与流程 / 运行监控 / 设置），
 // 每次切换后该 tab 处于选中态、页面仍有内容、console 全程零报错。
 // 由 run.sh 拼接 lib.js 后执行：./docs/verify/scripts/run.sh manager-tabs
 
-const TABS = ["看板", "团队与流程", "策略", "运行监控", "设置"]
+const TABS = ["看板", "团队与流程", "运行监控", "设置"]
 const MANAGER = "中控台"
 
 const page = await openPage(VERIFY_URL)
@@ -23,7 +23,7 @@ await page.evaluate(`(() => {
   return !!hit
 })()`)
 const tabbed = await waitFor(page, `document.querySelectorAll('[role="tab"]').length >= ${TABS.length}`)
-record(tabbed, "中控台渲染出五个顶层标签页", tabbed ? `found tabs` : `未找到 ${TABS.length} 个 [role="tab"]`)
+record(tabbed, "中控台渲染出四个顶层标签页", tabbed ? `found tabs` : `未找到 ${TABS.length} 个 [role="tab"]`)
 
 // ② 逐个切换：点完后该 tab 必须变为选中态，且页面仍有内容
 for (const [i, tab] of TABS.entries()) {
