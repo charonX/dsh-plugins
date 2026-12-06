@@ -16,7 +16,11 @@
  * The extraction is fail-closed: every `.includes(` call inside `detectCompat()`
  * must also match the literal endpoint shape, so an endpoint introduced through
  * a variable, a helper array, or optional chaining fails the gate instead of
- * silently passing as an unmodeled endpoint.
+ * silently passing as an unmodeled endpoint. It is also baseUrl-token
+ * fail-closed: after dropping the standard `const baseUrl = model.baseUrl`
+ * declaration, the remaining `baseUrl` tokens must equal the literal matches,
+ * so matching via startsWith/indexOf/===, a helper call, or a non-standard
+ * declaration fails the gate instead of slipping through.
  */
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
@@ -97,6 +101,14 @@ export function extractDetectCompatFragments(sourceText) {
   if (includesCalls !== matches.length) {
     throw new Error(
       `detectCompat() contains ${includesCalls} .includes() call(s) but only ${matches.length} matched a baseUrl string-literal endpoint. These non-literal forms (variables, helper arrays, optional chaining) cannot be mirrored automatically — update the extraction rule or review the upstream by hand.`,
+    )
+  }
+
+  const withoutDeclaration = body.replace(/const\s+baseUrl\s*=\s*model\.baseUrl\s*(?:;|\n|$)/gm, '')
+  const residualBaseUrls = (withoutDeclaration.match(/\bbaseUrl\b/g) ?? []).length
+  if (residualBaseUrls !== matches.length) {
+    throw new Error(
+      `detectCompat() still references baseUrl ${residualBaseUrls} time(s) in the function body beyond the ${matches.length} matched string-literal endpoint(s). Matching via startsWith/indexOf/===, a helper call, optional chaining, or a non-standard baseUrl declaration cannot be mirrored automatically — update the extraction rule or review the upstream by hand.`,
     )
   }
 

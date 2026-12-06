@@ -90,6 +90,94 @@ test('extractDetectCompatFragments fails closed when detectCompat() has non-lite
   )
 })
 
+test('extractDetectCompatFragments fails closed when detectCompat() matches endpoints with startsWith()', () => {
+  const startsWithForm = `function detectCompat(model) {
+    const baseUrl = model.baseUrl;
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    const isNew = baseUrl.startsWith("api.new.example");
+    return isAlpha || isNew;
+}
+`
+  assert.throws(
+    () => extractDetectCompatFragments(startsWithForm),
+    (error) => {
+      assert.match(error.message, /baseUrl/)
+      assert.match(error.message, /startsWith/)
+      assert.match(error.message, /update the extraction rule/)
+      return true
+    },
+  )
+})
+
+test('extractDetectCompatFragments fails closed when detectCompat() matches endpoints with indexOf()', () => {
+  const indexOfForm = `function detectCompat(model) {
+    const baseUrl = model.baseUrl;
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    const index = baseUrl.indexOf("api.index.example");
+    return isAlpha || index >= 0;
+}
+`
+  assert.throws(
+    () => extractDetectCompatFragments(indexOfForm),
+    (error) => {
+      assert.match(error.message, /baseUrl/)
+      assert.match(error.message, /indexOf/)
+      assert.match(error.message, /update the extraction rule/)
+      return true
+    },
+  )
+})
+
+test('extractDetectCompatFragments fails closed when detectCompat() hands baseUrl to a helper', () => {
+  const helperForm = `function detectCompat(model) {
+    const baseUrl = model.baseUrl;
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    const isKnown = matchesKnownHost(baseUrl);
+    return isAlpha || isKnown;
+}
+`
+  assert.throws(
+    () => extractDetectCompatFragments(helperForm),
+    (error) => {
+      assert.match(error.message, /baseUrl/)
+      assert.match(error.message, /2 time/)
+      assert.match(error.message, /helper call/)
+      return true
+    },
+  )
+})
+
+test('extractDetectCompatFragments fails closed when the baseUrl declaration is non-standard', () => {
+  const reassignedDeclaration = `function detectCompat(model) {
+    let baseUrl = model.baseUrl ?? "";
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    return isAlpha;
+}
+`
+  assert.throws(() => extractDetectCompatFragments(reassignedDeclaration), /baseUrl/)
+
+  const destructuredDeclaration = `function detectCompat(model) {
+    const { baseUrl } = model;
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    return isAlpha;
+}
+`
+  assert.throws(() => extractDetectCompatFragments(destructuredDeclaration), /baseUrl/)
+})
+
+test('extractDetectCompatFragments accepts a literal endpoint matched through model.baseUrl', () => {
+  const modelBaseUrlForm = `function detectCompat(model) {
+    const baseUrl = model.baseUrl;
+    const isAlpha = baseUrl.includes("api.alpha.example");
+    return isAlpha || model.baseUrl.includes("api.model.example");
+}
+`
+  assert.deepEqual(extractDetectCompatFragments(modelBaseUrlForm), [
+    'api.alpha.example',
+    'api.model.example',
+  ])
+})
+
 test('extractDeclaredFragments parses the array literal past the readonly string[] annotation', () => {
   const source = `const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'deepseek.com',
