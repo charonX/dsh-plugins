@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -474,4 +474,167 @@ describe('dsh-manager owner seams', () => {
     expect(createTool.description).toMatch(/NEVER ask\/nudge/i)
     expect(createTool.description).toMatch(/ONE coordinated ticket/i)
   })
+
+  test('BUGFIX: owner-close reply "关闭吧" finishes ticket without waking owner agent, and delivery failure rolls back pending attention', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'owner-close-fix-'))
+    tempDirs.push(dir)
+    const followed: { sessionId: string; text: string }[] = []
+    const { ctx } = await bootHarnessBoard(dir, followed)
+    try {
+      const ticketClose = await ctx.dshManagerBoard.mintDirectTicket({
+        title: 'Owner close via Chinese confirmation',
+        scope: '只读检查，不修改代码',
+        projectId: 'proj-1',
+      }, Date.now())
+      const sessionId = `dsh-manager-owner-${ticketClose.id}`
+      await ctx.dshManagerBoard.patchTicket(ticketClose.id, { ownerSessionId: sessionId, state: 'attention' })
+      const ownedErr = Object.assign(new Error(`session "${sessionId}" is already owned by an active write handle`), {
+        name: 'SessionAlreadyOwnedError',
+      })
+      const createSpy = vi.fn(ctx.agents.create.bind(ctx.agents))
+      ;(ctx.agents as unknown as { resume: () => Promise<never>; create: typeof ctx.agents.create }).resume = async () => { throw ownedErr }
+      ;(ctx.agents as unknown as { create: typeof ctx.agents.create }).create = createSpy
+
+      const closeAtt = await askAttention(ctx.dshManagerBoard.attentionStore(), {
+        ticketId: ticketClose.id,
+        dispatchId: '',
+        kind: 'question',
+        question: 'owner 已完成，验收并关闭工单？',
+      }, Date.now())
+
+      const view = await ctx.dshManagerExecutor.answerAttention({
+        attentionId: closeAtt.id,
+        answer: '关闭吧',
+      })
+      expect(view.status).toBe('answered')
+      expect(ctx.dshManagerBoard.ticketRecord(ticketClose.id)?.state).toBe('ended')
+
+      const ticketRework = await ctx.dshManagerBoard.mintDirectTicket({
+        title: 'Delivery failure preserves pending attention',
+        scope: '只读检查，不修改代码',
+        projectId: 'proj-1',
+      }, Date.now())
+      await ctx.dshManagerBoard.patchTicket(ticketRework.id, {
+        ownerSessionId: `dsh-manager-owner-${ticketRework.id}`,
+        state: 'attention',
+      })
+      const failAtt = await askAttention(ctx.dshManagerBoard.attentionStore(), {
+        ticketId: ticketRework.id,
+        dispatchId: '',
+        kind: 'review',
+        ref: 'owner-close',
+        question: 'owner 已完成，验收并关闭工单？',
+      }, Date.now())
+
+      await expect(ctx.dshManagerExecutor.answerAttention({
+        attentionId: failAtt.id,
+        answer: '请补充回归测试',
+      })).rejects.toThrow(/SessionAlreadyOwnedError|already owned/i)
+
+      const rolledBack = ctx.dshManagerBoard.attentionStore().getAttention(failAtt.id)
+      expect(rolledBack?.status).toBe('pending')
+      expect(rolledBack?.answer).toBeUndefined()
+      expect(ctx.dshManagerBoard.ticketRecord(ticketRework.id)?.state).toBe('attention')
+      expect(createSpy).not.toHaveBeenCalled()
+      const timelineAfterFail = ctx.dshManagerBoard.timelineStore().getTimeline(ticketRework.id)
+      expect(timelineAfterFail?.events.some(e => e.id === `attention:${failAtt.id}:answered`)).toBe(false)
+
+      await ctx.dshManagerExecutor.answerAttention({
+        attentionId: failAtt.id,
+        answer: '关闭吧',
+      })
+      expect(ctx.dshManagerBoard.ticketRecord(ticketRework.id)?.state).toBe('ended')
+      const timelineAfterRetry = ctx.dshManagerBoard.timelineStore().getTimeline(ticketRework.id)
+      expect(timelineAfterRetry?.events.find(e => e.id === `attention:${failAtt.id}:answered`)?.body).toBe('关闭吧')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 30_000)
+
+  test('BUGFIX: ensureAgent reuses host-live session, switches cwd, and deduplicates grantRoot on repeat calls', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'owner-host-live-'))
+    tempDirs.push(dir)
+    const followed: { sessionId: string; text: string }[] = []
+    const { ctx, workspacePath } = await bootHarnessBoard(dir, followed)
+    try {
+      const worktreeDir = await mkdtemp(join(dir, 'wt-'))
+      tempDirs.push(worktreeDir)
+      const ticket = await ctx.dshManagerBoard.mintDirectTicket({
+        title: 'Host-owned owner session continuation',
+        scope: '只读检查，不修改代码',
+        projectId: 'proj-1',
+      }, Date.now())
+      const sessionId = `dsh-manager-owner-${ticket.id}`
+      await ctx.dshManagerBoard.patchTicket(ticket.id, { ownerSessionId: sessionId })
+      await ctx.dshManagerBoard.updateWorktreePlan(ticket.id, {
+        mode: 'worktree',
+        repoRoot: workspacePath,
+        baseBranch: 'test',
+        branch: 'feat-host-live',
+        path: worktreeDir,
+      })
+
+      let sessionHeaderCwd = workspacePath
+      const setCwdCalls: string[] = []
+      const wd = ctx.get('workingDirectory' as never) as unknown as { set: (agent: unknown, path: string) => Promise<string> }
+      const origSet = wd.set.bind(wd)
+      wd.set = async (agent, path) => {
+        setCwdCalls.push(path)
+        sessionHeaderCwd = path
+        return await origSet(agent, path)
+      }
+      const origSessionsGet = ctx.sessions.get.bind(ctx.sessions)
+      ;(ctx.sessions as unknown as { get: (id: string) => unknown }).get = (id: string) => {
+        if (id === sessionId) {
+          return {
+            id: sessionId,
+            header: { cwd: sessionHeaderCwd },
+            snapshotEvents: () => [{ type: 'turn/end', data: { reason: { kind: 'completed' } } }],
+            append: () => {},
+          }
+        }
+        return origSessionsGet(id as never)
+      }
+      const grantSpy = vi.spyOn(ctx.sandboxPolicy, 'registerWritableRoot')
+
+      const registeredToolNames: string[] = []
+      const hostAgent = {
+        id: sessionId,
+        ctx: {
+          tools: {
+            get: (name: string) => (registeredToolNames.includes(name) ? { name } : undefined),
+            register: (tool: { name: string }) => {
+              registeredToolNames.push(tool.name)
+              return () => {}
+            },
+          },
+        },
+        followup: (msg: { content: { type: string; text?: string }[] }) => {
+          followed.push({ sessionId, text: msg.content.map(c => c.text ?? '').join('') })
+        },
+        whenIdle: async () => {},
+      }
+      ;(ctx.agents as unknown as { get?: (id: string) => unknown }).get = (id: string) =>
+        id === sessionId ? hostAgent : undefined
+      ;(ctx.agents as unknown as { resume: () => Promise<never> }).resume = async () => {
+        throw Object.assign(new Error(`session "${sessionId}" is already owned`), { name: 'SessionAlreadyOwnedError' })
+      }
+      ;(ctx.agents as unknown as { create: () => Promise<never> }).create = async () => {
+        throw new Error('must not recreate already-owned session')
+      }
+
+      const result = await ctx.dshManagerOwner.continueTicket(ticket.id, '请继续完成检查')
+      expect(result.phase).toBe('running')
+      expect(followed.some(entry => entry.sessionId === sessionId && entry.text.includes('请继续完成检查'))).toBe(true)
+      expect(registeredToolNames).toEqual(expect.arrayContaining(['ask_user', 'select_playbook', 'finish_ticket']))
+      expect(setCwdCalls).toContain(realpathSync(worktreeDir))
+      const grantsAfterFirst = grantSpy.mock.calls.length
+      expect(grantsAfterFirst).toBeGreaterThanOrEqual(1)
+
+      await ctx.dshManagerOwner.continueTicket(ticket.id, '第二次追问')
+      expect(grantSpy.mock.calls.length).toBe(grantsAfterFirst)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 30_000)
 })

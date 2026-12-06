@@ -9,7 +9,7 @@ import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { resolveAgentModelOptions } from '../agent-model-options.ts'
-import { askAttention, answerAttention, classifyConfirmationAnswer, type AttentionRecord, type AttentionStorePort } from '../attention/attention-core.ts'
+import { askAttention, answerAttention, isOwnerCloseConfirmation, type AttentionRecord, type AttentionStorePort } from '../attention/attention-core.ts'
 import type { TicketRecord, TicketWorktreePlan } from '../board-domain.ts'
 import { resolveTicketScratchDir } from '../dispatch/scratch-artifacts.ts'
 import { ensureTicketWorktree } from '../dispatch/worktree.ts'
@@ -19,12 +19,10 @@ import { appendTimelineEvent, type TimelineStorePort } from '../timeline/timelin
 import { buildOwnerSeed, interruptedNotice } from './owner-prompt.ts'
 import { checkOwnerVerdictGate, resolveOwnerContracts } from './owner-contracts.ts'
 import { ownerRecordOf, putOwnerRecord } from './owner-state.ts'
-import { ownerSessionAnchor, ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
+import { OWNER_CLOSE_QUESTION, OWNER_CLOSE_REF, ownerSessionAnchor, ownerSessionIdOf, ownerSessionTitleOf, type OwnerPhase, type OwnerRecord } from './owner-types.ts'
 import { effectiveClosePolicy } from '../review/close-policy.ts'
 
 const OWNER_PRESET_ID = 'dsh-manager-owner'
-const OWNER_CLOSE_REF = 'owner-close'
-const OWNER_CLOSE_QUESTION = 'owner 已完成，验收并关闭工单？'
 
 function isOwnerCloseAttention(record: Pick<AttentionRecord, 'ref' | 'kind' | 'dispatchId' | 'question'>): boolean {
   return record.ref === OWNER_CLOSE_REF
@@ -35,6 +33,13 @@ function isOwnerCloseAttention(record: Pick<AttentionRecord, 'ref' | 'kind' | 'd
 function isReadOnlyTicketIntent(ticket: Pick<TicketRecord, 'title' | 'mandate'>): boolean {
   const text = `${ticket.title}\n${ticket.mandate?.scope ?? ''}`
   return /只读|不改(?:任何)?代码|不修改(?:任何)?代码|\bread-?only\b/i.test(text)
+}
+
+function isSessionNotFoundError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return error.name === 'SessionPersistenceNotFoundError'
+    || /^session\b.*\bnot found$/i.test(error.message)
+    || error.message === 'no stored session'
 }
 
 export interface OwnerWorkspace {
@@ -99,6 +104,7 @@ export class DshManagerOwner extends Service {
   private readonly abortedTickets = new Set<string>()
   private readonly lifecycleLocks = new Map<string, Promise<void>>()
   private readonly stateLocks = new Map<string, Promise<void>>()
+  private readonly configuredHostAgents = new WeakSet<Agent>()
   private disposed = false
 
   constructor(ctx: Context) {
@@ -244,7 +250,7 @@ export class DshManagerOwner extends Service {
     const ticket = this.board.ticketRecord(record.ticketId)
     if (ticket === undefined) return
     if (isOwnerCloseAttention(record)) {
-      if (classifyConfirmationAnswer(answer) === 'confirm') {
+      if (isOwnerCloseConfirmation(answer)) {
         if (this.board.finishTicket !== undefined) {
           await this.board.finishTicket(ticket.id, Date.now(), { reason: 'accepted by human' })
         } else {
@@ -252,20 +258,37 @@ export class DshManagerOwner extends Service {
         }
         return
       }
-      if (ticket.state === 'ended') {
+      const wasEnded = ticket.state === 'ended'
+      if (wasEnded) {
         await this.board.reopenStageTicket?.(ticket.id, { reason: answer, author: 'user' })
       }
       const opinion = answer.replace(/^rejected:\s*/i, '').trim() || answer.trim()
-      await this.continueTicket(ticket.id, `用户退回验收：${opinion}`)
+      try {
+        await this.continueTicket(ticket.id, `用户退回验收：${opinion}`)
+      } catch (error) {
+        if (wasEnded) await this.board.patchTicket(ticket.id, { state: 'ended' }).catch(() => {})
+        throw error
+      }
       return
     }
     await this.continueTicket(ticket.id, `用户回答：${answer}`)
   }
 
   async answerTicketAttention(attentionId: string, answer: string): Promise<void> {
+    const previous = this.board.attentionStore().getAttention(attentionId)
     const record = await answerAttention(this.board.attentionStore(), attentionId, answer, Date.now())
     if (record === undefined) return
-    await this.deliverAttentionAnswer(record, answer)
+    try {
+      await this.deliverAttentionAnswer(record, answer)
+    } catch (error) {
+      if (previous !== undefined && previous.status === 'pending') {
+        const current = this.board.attentionStore().getAttention(record.id)
+        if (current?.status === 'answered' && current.updatedAt === record.updatedAt) {
+          await this.board.attentionStore().putAttention(previous).catch(() => {})
+        }
+      }
+      throw error
+    }
   }
 
   async abortTicket(ticketId: string, reason?: string): Promise<void> {
@@ -427,40 +450,35 @@ export class DshManagerOwner extends Service {
     }
   }
 
-  private async ensureAgent(ticket: TicketRecord): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly scratchDir: string; readonly cwd: string } | undefined> {
-    const scratchDir = this.scratchDirOf(ticket)
-    const cwd = this.workingDirOf(ticket)
-    const sessionId = (ticket.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as SessionId
-    const existing = this.live.get(sessionId)
-    if (existing !== undefined) return { agent: existing.agent, sessionId, scratchDir, cwd }
-    const agentOptions = resolveAgentModelOptions(this.ctx)
-    const setup = this.makeSetup(ticket, sessionId)
-    const workspace = this.workspaceOf(ticket)
-    const workingDirectory = this.workingDirectoryService()
-    // Harness `workspace.attachSession` requires `header.cwd === workspace.path`.
-    // Anchor a fresh owner session to the mapped workspace root and move the
-    // agent into the ticket directory afterwards, so the session groups under
-    // its project instead of "Ungrouped".
-    const sessionMetaCwd = ownerSessionAnchor({
-      cwd,
-      ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
-      canSwitchWorkingDirectory: workingDirectory?.set !== undefined,
-    })
-    let handle: AgentHandle
+  private hostLiveAgent(sessionId: SessionId): Agent | undefined {
+    return (this.ctx.agents as { get?(id: SessionId): Agent | undefined } | undefined)?.get?.(sessionId)
+  }
+
+  private ensureOwnerTools(agent: Agent, ticket: TicketRecord): void {
+    const agentCtx = (agent as { ctx?: Context & { tools?: { get?(name: string, scope: Agent): unknown; register(tool: unknown): () => void } } }).ctx
+    if (agentCtx === undefined) return
+    const tools = agentCtx.tools
+    if (tools === undefined) return
     try {
-      handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
-    } catch {
-      handle = await this.ctx.agents.create({ sessionId, agentOptions, meta: { cwd: sessionMetaCwd }, setup })
+      agentCtx.fiber?.assertActive?.()
+      if (tools.get?.('ask_user', agent) === undefined) tools.register(this.askTool(ticket))
+      if (tools.get?.('select_playbook', agent) === undefined) tools.register(this.selectPlaybookTool(ticket))
+      if (tools.get?.('finish_ticket', agent) === undefined) tools.register(this.finishTool(ticket))
+    } catch (error) {
+      this.ctx.logger?.warn('dsh-manager: failed to ensure owner tools on %s: %s', ticket.id, String(error))
     }
-    if (this.isTicketHalted(ticket.id)) {
-      await handle.dispose().catch(() => {})
-      return undefined
-    }
-    this.live.set(sessionId, handle)
-    this.ctx.effect(() => async () => {
-      this.live.delete(sessionId)
-      await handle.dispose().catch(() => {})
-    }, `dsh-manager: dispose owner session ${sessionId}`)
+  }
+
+  private async configureLiveAgent(
+    agent: Agent,
+    ticket: TicketRecord,
+    sessionId: SessionId,
+    scratchDir: string,
+    cwd: string,
+    sessionMetaCwd: string,
+    workspace: OwnerWorkspace | undefined,
+    workingDirectory: { set?(agent: Agent, path: string): Promise<string> } | undefined,
+  ): Promise<void> {
     const session = this.ctx.sessions.get(sessionId)
     if (session !== undefined) {
       setApprovalPolicy(session, 'never')
@@ -475,10 +493,81 @@ export class DshManagerOwner extends Service {
       })
     }
     if (workingDirectory?.set !== undefined && cwd !== sessionMetaCwd) {
-      await workingDirectory.set(handle.agent, cwd).catch(error => {
+      await workingDirectory.set(agent, cwd).catch(error => {
         this.ctx.logger?.warn('dsh-manager: failed to switch owner working directory to %s: %s', cwd, String(error))
       })
     }
+  }
+
+  private async adoptHostLiveAgent(
+    hostLive: Agent,
+    ticket: TicketRecord,
+    sessionId: SessionId,
+    scratchDir: string,
+    cwd: string,
+    workspace: OwnerWorkspace | undefined,
+    workingDirectory: { set?(agent: Agent, path: string): Promise<string> } | undefined,
+  ): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly scratchDir: string; readonly cwd: string } | undefined> {
+    this.ensureOwnerTools(hostLive, ticket)
+    const sessionCwd = (this.ctx.sessions.get(sessionId) as { header?: { cwd?: string } } | undefined)?.header?.cwd
+    const sessionMetaCwd = sessionCwd ?? workspace?.path ?? cwd
+    if (!this.configuredHostAgents.has(hostLive)) {
+      this.configuredHostAgents.add(hostLive)
+      await this.configureLiveAgent(hostLive, ticket, sessionId, scratchDir, cwd, sessionMetaCwd, workspace, workingDirectory)
+    } else if (workingDirectory?.set !== undefined && sessionCwd !== cwd) {
+      await workingDirectory.set(hostLive, cwd).catch(error => {
+        this.ctx.logger?.warn('dsh-manager: failed to switch owner working directory to %s: %s', cwd, String(error))
+      })
+    }
+    if (this.isTicketHalted(ticket.id)) return undefined
+    await this.board.patchTicket(ticket.id, { ownerSessionId: sessionId as string, state: 'running' })
+    return { agent: hostLive, sessionId, scratchDir, cwd }
+  }
+
+  private async ensureAgent(ticket: TicketRecord): Promise<{ readonly agent: Agent; readonly sessionId: SessionId; readonly scratchDir: string; readonly cwd: string } | undefined> {
+    const scratchDir = this.scratchDirOf(ticket)
+    const cwd = this.workingDirOf(ticket)
+    const sessionId = (ticket.ownerSessionId ?? ownerSessionIdOf(ticket.id)) as SessionId
+    const existing = this.live.get(sessionId)
+    if (existing !== undefined) return { agent: existing.agent, sessionId, scratchDir, cwd }
+    const agentOptions = resolveAgentModelOptions(this.ctx)
+    const setup = this.makeSetup(ticket, sessionId)
+    const workspace = this.workspaceOf(ticket)
+    const workingDirectory = this.workingDirectoryService()
+    const hostLive = this.hostLiveAgent(sessionId)
+    if (hostLive !== undefined) {
+      return await this.adoptHostLiveAgent(hostLive, ticket, sessionId, scratchDir, cwd, workspace, workingDirectory)
+    }
+    // Harness `workspace.attachSession` requires `header.cwd === workspace.path`.
+    // Anchor a fresh owner session to the mapped workspace root and move the
+    // agent into the ticket directory afterwards, so the session groups under
+    // its project instead of "Ungrouped".
+    const sessionMetaCwd = ownerSessionAnchor({
+      cwd,
+      ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
+      canSwitchWorkingDirectory: workingDirectory?.set !== undefined,
+    })
+    let handle: AgentHandle | undefined
+    try {
+      handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+    } catch (error) {
+      const racedLive = this.hostLiveAgent(sessionId)
+      if (racedLive !== undefined) {
+        return await this.adoptHostLiveAgent(racedLive, ticket, sessionId, scratchDir, cwd, workspace, workingDirectory)
+      }
+      if (!isSessionNotFoundError(error)) throw error
+      handle = await this.ctx.agents.create({ sessionId, agentOptions, meta: { cwd: sessionMetaCwd }, setup })
+    }
+    if (this.isTicketHalted(ticket.id)) {
+      await handle.dispose().catch(() => {})
+      return undefined
+    }
+    this.live.set(sessionId, handle)
+    this.ctx.effect(() => async () => {
+      this.live.delete(sessionId)
+      await handle.dispose().catch(() => {})
+    }, `dsh-manager: dispose owner session ${sessionId}`)
+    await this.configureLiveAgent(handle.agent, ticket, sessionId, scratchDir, cwd, sessionMetaCwd, workspace, workingDirectory)
     if (this.isTicketHalted(ticket.id)) {
       this.live.delete(sessionId)
       await handle.dispose().catch(() => {})
@@ -585,9 +674,9 @@ export class DshManagerOwner extends Service {
         if (nextPath !== undefined && existsSync(nextPath)) {
           const sessionId = (latest.ownerSessionId ?? ownerSessionIdOf(latest.id)) as SessionId
           self.grantRoot(sessionId, nextPath)
-          const live = self.live.get(sessionId)
-          if (live !== undefined) {
-            await self.workingDirectoryService()?.set?.(live.agent, nextPath).catch(error => {
+          const liveAgent = self.live.get(sessionId)?.agent ?? self.hostLiveAgent(sessionId)
+          if (liveAgent !== undefined) {
+            await self.workingDirectoryService()?.set?.(liveAgent, nextPath).catch(error => {
               if (!self.disposed) self.ctx.logger?.warn('dsh-manager: failed to switch owner working directory to %s: %s', nextPath, String(error))
             })
           }

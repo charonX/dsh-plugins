@@ -1684,4 +1684,50 @@ describe('ticket detail activity, cancellation, and worktree diff/cleanup', () =
     expect(view.container.textContent).toContain('Owner session work')
     await runtime.dispose()
   })
+
+  test('renders acceptance pass/return buttons for owner-close attentions even with question kind', async () => {
+    const answerAttention = vi.fn().mockResolvedValue({ ok: true, value: {} })
+    const attentionList = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        attentions: [
+          {
+            id: 'att-legacy-close',
+            ticketId: 'ticket-legacy-close',
+            dispatchId: '',
+            kind: 'question',
+            question: 'owner 已完成，验收并关闭工单？',
+            status: 'pending',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      },
+    })
+    const { runtime, view } = await mountBoard(
+      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ attention: 1 }) }),
+      vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          tickets: [
+            ticketOf({
+              id: 'ticket-legacy-close',
+              title: 'Legacy owner close card',
+              state: 'attention',
+            }),
+          ],
+        },
+      }),
+      { attentionList, answerAttention },
+    )
+
+    await vi.waitFor(() => {
+      expect(view.view.getByRole('button', { name: 'Pass' })).toBeDefined()
+    })
+    fireEvent.click(view.view.getByRole('button', { name: 'Pass' }))
+    await vi.waitFor(() => {
+      expect(answerAttention).toHaveBeenCalledWith({ attentionId: 'att-legacy-close', answer: 'approved' })
+    })
+    await runtime.dispose()
+  })
 })

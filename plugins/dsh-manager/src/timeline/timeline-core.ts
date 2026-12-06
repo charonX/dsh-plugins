@@ -439,6 +439,16 @@ export async function recordDispatchTimeline(
  * @param previous - the attention record before the write, when it existed.
  * @param next - the attention record being written.
  */
+async function removeTimelineEvent(store: TimelineStorePort, ticketId: string, eventId: string): Promise<void> {
+  const current = store.getTimeline(ticketId)
+  if (current === undefined || !current.events.some(event => event.id === eventId)) return
+  await store.updateTimeline(ticketId, ledger => ({
+    ...ledger,
+    events: ledger.events.filter(event => event.id !== eventId),
+    updatedAt: Date.now(),
+  }))
+}
+
 export async function recordAttentionTimeline(
   store: TimelineStorePort,
   previous: AttentionRecord | undefined,
@@ -456,6 +466,10 @@ export async function recordAttentionTimeline(
       body: next.question,
       attentionId: next.id,
     })
+    return
+  }
+  if (previous.status === 'answered' && next.status === 'pending') {
+    await removeTimelineEvent(store, next.ticketId, `attention:${next.id}:answered`)
     return
   }
   if (previous.status === 'pending' && next.status === 'answered' && next.answer !== undefined) {

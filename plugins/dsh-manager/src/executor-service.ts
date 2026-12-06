@@ -179,6 +179,7 @@ export class DshManagerExecutor extends TypertRemoteService {
   private disposingSessions = new Map<string, Promise<void>>()
   private activeControllers = new Map<string, AbortController>()
   private parkedApprovals = new Map<string, (answer: string) => void>()
+  private readonly attentionLocks = new Map<string, Promise<void>>()
 
   constructor(ctx: Context, config: ExecutorConfig) {
     super(ctx, 'dshManagerExecutor', { namespace: 'dshManager' })
@@ -437,65 +438,93 @@ export class DshManagerExecutor extends TypertRemoteService {
     return await this.answerAttentionWithOrigin(rawInput, 'web')
   }
 
+  private enqueueAttentionLock<T>(attentionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.attentionLocks.get(attentionId) ?? Promise.resolve()
+    const run = previous.then(task, task)
+    const settled = run.then(() => undefined, () => undefined)
+    this.attentionLocks.set(attentionId, settled)
+    return run.finally(() => {
+      if (this.attentionLocks.get(attentionId) === settled) this.attentionLocks.delete(attentionId)
+    })
+  }
+
   /**
    * Answer one attention while preserving caller origin so IM-tool answers do
    * not echo a duplicate confirmation back into IM.
    */
   async answerAttentionWithOrigin(rawInput: AttentionAnswerInput, origin: NotificationOrigin = 'web'): Promise<AttentionView> {
     const input = attentionAnswerInputSchema.parse(rawInput)
-    const now = Date.now()
-    const answered = await answerAttention(this.attentionStore(), input.attentionId, input.answer, now)
-    if (answered === undefined) {
-      throw new RemoteError('dshManager/attention-not-found', `attention ${input.attentionId} is not pending`, { id: input.attentionId })
-    }
-    await this.ctx.dshManagerNotifications.notify({
-      id: `progress-att-${answered.id}-${now}`,
-      kind: 'progress',
-      attentionId: answered.id,
-      ticketId: answered.ticketId,
-      title: `已处理待办 (${answered.kind}): ${input.answer}`,
-      at: now,
-      origin,
+    return await this.enqueueAttentionLock(input.attentionId, async () => {
+      const now = Date.now()
+      const previous = this.attentionStore().getAttention(input.attentionId)
+      const answered = await answerAttention(this.attentionStore(), input.attentionId, input.answer, now)
+      if (answered === undefined) {
+        throw new RemoteError('dshManager/attention-not-found', `attention ${input.attentionId} is not pending`, { id: input.attentionId })
+      }
+      try {
+        await this.deliverAnsweredAttention(answered, input.answer, now)
+      } catch (error) {
+        if (previous !== undefined && previous.status === 'pending') {
+          const current = this.attentionStore().getAttention(answered.id)
+          if (current?.status === 'answered' && current.updatedAt === answered.updatedAt) {
+            await this.attentionStore().putAttention(previous).catch(() => {})
+          }
+        }
+        throw error
+      }
+      await this.ctx.dshManagerNotifications.notify({
+        id: `progress-att-${answered.id}-${now}`,
+        kind: 'progress',
+        attentionId: answered.id,
+        ticketId: answered.ticketId,
+        title: `已处理待办 (${answered.kind}): ${input.answer}`,
+        at: now,
+        origin,
+      })
+      return this.attentionViewOf(answered)
     })
+  }
+
+  private async deliverAnsweredAttention(answered: AttentionRecord, answer: string, now: number): Promise<void> {
     const steward = this.ctx.get('dshManagerSteward') as
       {
         handleJobAttention?: (attention: AttentionRecord) => Promise<boolean>
         handleStewardQuestionAnswer?: (attention: AttentionRecord) => Promise<boolean>
         routeDirectTicket?: (ticketId: string) => Promise<boolean>
       } | undefined
-    if (await steward?.handleJobAttention?.(answered) === true) return this.attentionViewOf(answered)
+    if (await steward?.handleJobAttention?.(answered) === true) return
     if ((answered.kind === 'question' || answered.kind === 'review') && answered.dispatchId === 'steward' && !answered.question.startsWith('[skip]')) {
-      const verdict = classifyConfirmationAnswer(input.answer)
+      const verdict = classifyConfirmationAnswer(answer)
       if (answered.kind === 'question' && verdict === 'reroute') {
         await steward?.routeDirectTicket?.(answered.ticketId)
-        return this.attentionViewOf(answered)
+        return
       }
       if (await steward?.handleStewardQuestionAnswer?.(answered) === true) {
-        return this.attentionViewOf(answered)
+        return
       }
       if (answered.kind === 'question') {
         if (verdict === 'confirm' || verdict === 'custom') {
           await this.dispatchIfIdleAndUnblocked(answered.ticketId)
         }
-        return this.attentionViewOf(answered)
+        return
       }
     }
     const parked = this.parkedApprovals.get(answered.id)
     if (answered.kind === 'approval' && parked !== undefined) {
-      parked(input.answer)
-      return this.attentionViewOf(answered)
+      parked(answer)
+      return
     }
     const ownerTicket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
     const owner = this.ctx.get('dshManagerOwner')
     if (ownerTicket?.ownerSessionId !== undefined && answered.dispatchId === '' && owner !== undefined) {
-      await owner.deliverAttentionAnswer(answered, input.answer)
-      return this.attentionViewOf(answered)
+      await owner.deliverAttentionAnswer(answered, answer)
+      return
     }
     if (answered.kind === 'review') {
-      if (input.answer.startsWith('approved')) {
+      if (answer.startsWith('approved')) {
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
       } else {
-        const opinion = input.answer.replace(/^rejected:\s*/, '')
+        const opinion = answer.replace(/^rejected:\s*/, '')
         const ticket = this.ctx.dshManagerBoard.ticketRecord(answered.ticketId)
         const targetTicketId = this.reworkTargetTicketIdOf(ticket)
         const targetDispatchId = targetTicketId === answered.ticketId
@@ -511,16 +540,16 @@ export class DshManagerExecutor extends TypertRemoteService {
         await this.ctx.dshManagerBoard.reopenStageTicket(targetTicketId, { reason: opinion, author: 'user' })
         await this.dispatchIfIdleAndUnblocked(targetTicketId)
       }
-      return this.attentionViewOf(answered)
+      return
     }
     if (answered.kind === 'suggest-end') {
-      if (classifyConfirmationAnswer(input.answer) === 'confirm') {
+      if (classifyConfirmationAnswer(answer) === 'confirm') {
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
       }
-      return this.attentionViewOf(answered)
+      return
     }
     if (answered.kind === 'question' && answered.dispatchId === 'watchdog') {
-      const verdict = classifyConfirmationAnswer(input.answer)
+      const verdict = classifyConfirmationAnswer(answer)
       if (answered.details?.startsWith('watchdog:stall:') === true) {
         const targetDispatchId = answered.details.slice('watchdog:stall:'.length)
         const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
@@ -537,15 +566,15 @@ export class DshManagerExecutor extends TypertRemoteService {
         } else if (target !== undefined && target.state !== 'ended') {
           await touchDispatch(dispatchStore, targetDispatchId, now)
         }
-        return this.attentionViewOf(answered)
+        return
       }
       if (verdict === 'confirm') {
         await this.dispatchIfIdleAndUnblocked(answered.ticketId)
       }
-      return this.attentionViewOf(answered)
+      return
     }
     if (answered.kind === 'approval' && answered.action?.category === 'mandate-expansion') {
-      if (input.answer.startsWith('approved')) {
+      if (answer.startsWith('approved')) {
         const payload = answered.action.payload as { readonly parentTicketId: string; readonly title: string; readonly scope: string }
         const minted = await this.ctx.dshManagerBoard.mintFollowUp({
           parentId: payload.parentTicketId,
@@ -561,23 +590,23 @@ export class DshManagerExecutor extends TypertRemoteService {
           }
         }
       }
-      return this.attentionViewOf(answered)
+      return
     }
     if (answered.kind === 'approval') {
-      if (input.answer.startsWith('approved')) {
+      if (answer.startsWith('approved')) {
         await this.dispatchIfIdleAndUnblocked(answered.ticketId)
       }
-      return this.attentionViewOf(answered)
+      return
     }
     if (isEscalationAttention(answered)) {
-      if (classifyConfirmationAnswer(input.answer) === 'confirm') {
-        await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, input.answer, now)
+      if (classifyConfirmationAnswer(answer) === 'confirm') {
+        await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, answer, now)
         await this.ctx.dshManagerBoard.finishTicket(answered.ticketId, Date.now())
-        return this.attentionViewOf(answered)
+        return
       }
-      const opinion = input.answer.replace(/^rejected:\s*/, '').trim()
+      const opinion = answer.replace(/^rejected:\s*/, '').trim()
       if (opinion !== '') {
-        await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, input.answer, now)
+        await settlePendingEscalationAttentions(this.attentionStore(), answered.ticketId, answer, now)
         const targetTicketId = this.reworkTargetTicketIdOf(this.ctx.dshManagerBoard.ticketRecord(answered.ticketId))
         await recordReview(this.reviewStore(), {
           ticketId: targetTicketId,
@@ -589,10 +618,9 @@ export class DshManagerExecutor extends TypertRemoteService {
         await this.ctx.dshManagerBoard.reopenStageTicket(targetTicketId, { reason: opinion, author: 'user' })
         await this.dispatchIfIdleAndUnblocked(targetTicketId)
       }
-      return this.attentionViewOf(answered)
+      return
     }
     await this.ctx.dshManagerEffects.enqueue(ANSWER_EFFECT_KIND, { attentionId: answered.id })
-    return this.attentionViewOf(answered)
   }
 
   /**

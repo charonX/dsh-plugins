@@ -30,6 +30,9 @@ export interface OwnerStateFile {
 
 export const OWNER_STATE_FILE = 'owner-state.json'
 
+export const OWNER_CLOSE_REF = 'owner-close'
+export const OWNER_CLOSE_QUESTION = 'owner 已完成，验收并关闭工单？'
+
 export function ownerSessionIdOf(ticketId: string): string {
   return `dsh-manager-owner-${ticketId}`
 }
