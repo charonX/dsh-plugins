@@ -254,7 +254,7 @@ function ExternalModelPicker({
   }
 
   return (
-    <div ref={rootRef} className={css.root} data-ext-agent-control="" onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={css.root} data-ext-model-control="" onKeyDown={onKeyDown}>
       <button
         ref={triggerRef}
         type="button"
@@ -427,8 +427,6 @@ function ExternalModelPicker({
   )
 }
 
-const MAX_CONTROL_ROW_DEPTH = 4
-
 export function ExternalModelControl(props: ExternalModelControlProps) {
   const {
     useProjection,
@@ -447,7 +445,6 @@ export function ExternalModelControl(props: ExternalModelControlProps) {
 
   const preset = useProjection('agentPreset')
   const [agentId, setAgentId] = useState<SessionAgentId>(() => getAgentId())
-  const markerRef = useRef<HTMLSpanElement | null>(null)
 
   useEffect(() => {
     let active = true
@@ -464,85 +461,22 @@ export function ExternalModelControl(props: ExternalModelControlProps) {
     }
   }, [fetchSessionState, getAgentId, subscribeAgent, preset])
 
-  // Host contract (dsh 0.2.x): no public API suppresses the composer's native
-  // ModelSelect seat, so a hidden marker toggles it through `.standardControls`.
-  // Native sessions keep the untouched `ModelSelect` + child slot rendering.
-  useLayoutEffect(() => {
-    const marker = markerRef.current
-    if (marker === null) return
-
-    const findStandardControls = (): HTMLElement | null => {
-      let cur: HTMLElement | null = marker.parentElement
-      for (let depth = 0; cur !== null && depth < MAX_CONTROL_ROW_DEPTH; depth += 1) {
-        if (cur.querySelector('[data-ext-agent-control]') !== null && cur.parentElement !== null) {
-          // `.standardControls` is the first ancestor holding other slot controls;
-          // `.row` above it also holds `.modes` and `PermissionControl`.
-          const hasNonExtMenu = Array.from(cur.querySelectorAll('button[aria-haspopup="menu"]'))
-            .some(btn => btn.closest('[data-ext-agent-control]') === null)
-          if (hasNonExtMenu) return cur
-        }
-        cur = cur.parentElement
-      }
-      return null
-    }
-
-    const syncNativeSeatVisibility = (): void => {
-      const container = findStandardControls()
-      if (container === null) return
-      const hideNative = agentId !== 'native'
-      for (const btn of Array.from(container.querySelectorAll('button[aria-haspopup="menu"]'))) {
-        if (btn.closest('[data-ext-agent-control]') !== null) continue
-        const seat = btn.parentElement
-        if (seat instanceof HTMLElement) {
-          seat.hidden = hideNative
-          seat.style.display = hideNative ? 'none' : ''
-        }
-      }
-    }
-
-    syncNativeSeatVisibility()
-    const container = findStandardControls() ?? marker.parentElement?.parentElement ?? null
-    const observer = container != null && typeof MutationObserver !== 'undefined'
-      ? new MutationObserver(() => { syncNativeSeatVisibility() })
-      : null
-    observer?.observe(container!, { childList: true, subtree: true })
-
-    return () => {
-      observer?.disconnect()
-      const restoreContainer = findStandardControls()
-      if (restoreContainer === null) return
-      for (const btn of Array.from(restoreContainer.querySelectorAll('button[aria-haspopup="menu"]'))) {
-        if (btn.closest('[data-ext-agent-control]') !== null) continue
-        const seat = btn.parentElement
-        if (seat instanceof HTMLElement) {
-          seat.hidden = false
-          seat.style.display = ''
-        }
-      }
-    }
-  }, [agentId])
-
-  if (agentId === 'native') {
-    return <span ref={markerRef} style={{ display: 'none' }} aria-hidden />
-  }
+  if (agentId === 'native') return null
 
   return (
-    <>
-      <span ref={markerRef} style={{ display: 'none' }} aria-hidden />
-      <ExternalModelPicker
-        agentId={agentId}
-        locked={false}
-        getCachedCatalog={getCachedCatalog}
-        subscribeCatalog={subscribeCatalog}
-        getCachedState={getCachedState}
-        subscribeAgent={subscribeAgent}
-        getCachedConfig={getCachedConfig}
-        fetchCatalog={fetchCatalog}
-        fetchConfig={fetchConfig}
-        fetchSessionState={fetchSessionState}
-        selectModel={selectModel}
-        t={t}
-      />
-    </>
+    <ExternalModelPicker
+      agentId={agentId}
+      locked={false}
+      getCachedCatalog={getCachedCatalog}
+      subscribeCatalog={subscribeCatalog}
+      getCachedState={getCachedState}
+      subscribeAgent={subscribeAgent}
+      getCachedConfig={getCachedConfig}
+      fetchCatalog={fetchCatalog}
+      fetchConfig={fetchConfig}
+      fetchSessionState={fetchSessionState}
+      selectModel={selectModel}
+      t={t}
+    />
   )
 }

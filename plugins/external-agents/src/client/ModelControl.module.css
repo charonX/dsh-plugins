@@ -298,3 +298,10 @@
   font-size: 11px;
   line-height: 16px;
 }
+
+/* The slot outlet is a `display: contents` anchor with an inline style, so hide its child. */
+:global([data-composer-card]:has([data-ext-model-control]))
+  :global([data-slot='conversation.input.model'])
+  > * {
+  display: none;
+}
