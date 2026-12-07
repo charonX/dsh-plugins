@@ -93,6 +93,16 @@ export async function answerAttention(store: AttentionStorePort, id: string, ans
   return updated
 }
 
+const CONFIRM_TAIL = '(?:[吧呀啊啦了呢]*[。！!.,，~]*)$'
+const REJECT_PREFIX = /^(?:rejected?|ignored?|no|cancel|abort|decline|don'?t|do not)\b|^(?:拒绝|取消|放弃|退回|忽略|不跳过|暂不派工|暂不执行|中止|停止|不通过|不同意|不可以|不批准|不接受|不关闭|没通过|未通过|不行|不要|别|算了)/
+const REROUTE_PREFIX = /^(?:reroute|re-route)\b|^(?:重新路由|重算路由)/
+const OWNER_CLOSE_CONFIRM_EXACT = new RegExp(
+  `^(?:(?:confirmed?|approved?|confirm|approve|accepted?|accept|close|yes|ok)(?:[!.,?。！，~]*)$|(?:确认|确认关闭|同意|同意关闭|通过|通过验收|验收通过|批准|批准关闭|接受|关闭|关单|结单|结束|好的|好|可以|没问题|准了|行)${CONFIRM_TAIL})`,
+)
+const STEWARD_CONFIRM_EXACT = new RegExp(
+  `^(?:(?:go|proceed|continue|skip|wait)(?:[!.,?。！，~]*)$|(?:继续|允许|跳过|同意跳过|单次派工|直接派工|等待)${CONFIRM_TAIL})`,
+)
+
 /**
  * Classify a human's free-form or button reply to a Steward confirmation question:
  * supports UI button values (`confirmed`, `reroute`, `rejected`) as well as natural
@@ -101,14 +111,22 @@ export async function answerAttention(store: AttentionStorePort, id: string, ans
 export function classifyConfirmationAnswer(raw: string): 'reroute' | 'reject' | 'confirm' | 'custom' {
   const normalized = raw.trim().toLowerCase()
   if (normalized === '') return 'custom'
-  if (/^(?:reroute|re-route)\b|重新路由|重算路由/.test(normalized)) return 'reroute'
-  if (/^(?:rejected?|ignored?|no|cancel|abort|decline)\b|^(?:拒绝|取消|放弃|退回|忽略|不跳过|暂不派工|暂不执行|中止|停止)/.test(normalized)) {
-    return 'reject'
-  }
-  if (/^(?:confirmed?|approved?|confirm|approve|yes|ok|go|proceed|continue|skip|wait)\b|^(?:确认|同意|通过|好的|好|可以|继续|允许|跳过|单次派工|直接派工|等待)/.test(normalized)) {
+  if (REJECT_PREFIX.test(normalized)) return 'reject'
+  if (REROUTE_PREFIX.test(normalized)) return 'reroute'
+  if (OWNER_CLOSE_CONFIRM_EXACT.test(normalized) || STEWARD_CONFIRM_EXACT.test(normalized)) {
     return 'confirm'
   }
   return 'custom'
+}
+
+/**
+ * Check whether a reply to an owner-close review explicitly approves closing
+ * the ticket (excludes pause/skip/continue verbs like `wait`, `继续`, or `跳过`).
+ */
+export function isOwnerCloseConfirmation(raw: string): boolean {
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === '' || REJECT_PREFIX.test(normalized) || REROUTE_PREFIX.test(normalized)) return false
+  return OWNER_CLOSE_CONFIRM_EXACT.test(normalized)
 }
 
 export function isEscalationAttention(record: Pick<AttentionRecord, 'kind' | 'question'>): boolean {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AttentionView } from '../attention/wire-types.ts'
+import { OWNER_CLOSE_QUESTION, OWNER_CLOSE_REF } from '../owner/owner-types.ts'
 import css from './BoardPage.module.css'
 
 export function AttentionAnswerForm({ attention, t, onAnswerAttention, compact = false }: {
@@ -24,7 +25,8 @@ export function AttentionAnswerForm({ attention, t, onAnswerAttention, compact =
       .finally(() => { setBusy(false) })
   }
   const isApproval = attention.kind === 'approval'
-  const isDecision = isApproval || attention.kind === 'review'
+  const isOwnerClose = attention.ref === OWNER_CLOSE_REF || attention.question === OWNER_CLOSE_QUESTION
+  const isDecision = isApproval || attention.kind === 'review' || isOwnerClose
   const isSuggestEnd = attention.kind === 'suggest-end'
   const isStewardSkip = attention.kind === 'question' && attention.dispatchId === 'steward' && attention.question.startsWith('[skip]')
   const isEscalation = attention.kind === 'question' && attention.question.includes('it still falls short')
@@ -32,7 +34,7 @@ export function AttentionAnswerForm({ attention, t, onAnswerAttention, compact =
   const isStewardConfirm = attention.kind === 'question' && attention.dispatchId === 'steward' && !isStewardSkip && !isEscalation
   const badgeKey = isApproval
     ? 'board.card.approvalBadge'
-    : attention.kind === 'review'
+    : attention.kind === 'review' || isOwnerClose
       ? 'board.card.reviewBadge'
       : isSuggestEnd ? 'board.card.suggestEndBadge' : 'board.card.attentionBadge'
   const hasPayload = isApproval && attention.action !== undefined && typeof attention.action.payload === 'object' && attention.action.payload !== null

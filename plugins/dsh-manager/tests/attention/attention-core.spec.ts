@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import {
-  answerAttention, askAttention, ATTENTION_KINDS, ATTENTION_STATUSES, classifyConfirmationAnswer,
+  answerAttention, askAttention, ATTENTION_KINDS, ATTENTION_STATUSES, classifyConfirmationAnswer, isOwnerCloseConfirmation,
   type AttentionRecord, type AttentionStorePort,
 } from '../../src/attention/attention-core.ts'
 
@@ -93,6 +93,40 @@ describe('attention core', () => {
     expect(classifyConfirmationAnswer('重新路由')).toBe('reroute')
     expect(classifyConfirmationAnswer('rejected: wait')).toBe('reject')
     expect(classifyConfirmationAnswer('取消')).toBe('reject')
+    expect(classifyConfirmationAnswer('不行')).toBe('reject')
+    expect(classifyConfirmationAnswer('不要关闭')).toBe('reject')
+    expect(classifyConfirmationAnswer('不同意')).toBe('reject')
+    expect(classifyConfirmationAnswer('不通过')).toBe('reject')
+    expect(classifyConfirmationAnswer('关闭吧')).toBe('confirm')
+    expect(classifyConfirmationAnswer('关闭')).toBe('confirm')
+    expect(classifyConfirmationAnswer('关单')).toBe('confirm')
+    expect(classifyConfirmationAnswer('结单')).toBe('confirm')
+    expect(classifyConfirmationAnswer('结束')).toBe('confirm')
+    expect(classifyConfirmationAnswer('批准')).toBe('confirm')
+    expect(classifyConfirmationAnswer('没问题')).toBe('confirm')
+    expect(classifyConfirmationAnswer('行')).toBe('confirm')
+    expect(classifyConfirmationAnswer('通过验收')).toBe('confirm')
     expect(classifyConfirmationAnswer('请使用方案B')).toBe('custom')
+    expect(classifyConfirmationAnswer('好像不行')).toBe('custom')
+    expect(classifyConfirmationAnswer('行不通')).toBe('custom')
+    expect(classifyConfirmationAnswer('关闭前先补单测')).toBe('custom')
+    expect(classifyConfirmationAnswer('可以，但先改这里')).toBe('custom')
+    expect(classifyConfirmationAnswer('确认一下为什么没跑测试')).toBe('custom')
+    expect(classifyConfirmationAnswer('不要重新路由')).toBe('reject')
+    expect(classifyConfirmationAnswer('不可以')).toBe('reject')
+    expect(classifyConfirmationAnswer('不关闭')).toBe('reject')
+    expect(classifyConfirmationAnswer('没通过')).toBe('reject')
+    expect(isOwnerCloseConfirmation('关闭吧')).toBe(true)
+    expect(isOwnerCloseConfirmation('approved')).toBe(true)
+    expect(isOwnerCloseConfirmation('wait')).toBe(false)
+    expect(isOwnerCloseConfirmation('继续')).toBe(false)
+    expect(isOwnerCloseConfirmation('关闭前先补单测')).toBe(false)
+    expect(isOwnerCloseConfirmation('好像不行')).toBe(false)
+    expect(isOwnerCloseConfirmation('ok, fix tests first')).toBe(false)
+    expect(isOwnerCloseConfirmation('yes, but check X')).toBe(false)
+    expect(isOwnerCloseConfirmation('close after fixing X')).toBe(false)
+    expect(classifyConfirmationAnswer('continue fixing X')).toBe('custom')
+    expect(classifyConfirmationAnswer('wait for me')).toBe('custom')
+    expect(classifyConfirmationAnswer('go fix the bug')).toBe('custom')
   })
 })
