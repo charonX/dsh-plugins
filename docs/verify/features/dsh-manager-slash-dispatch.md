@@ -2,8 +2,7 @@
 
 ## Sub-features
 
-- Board 页（`BoardPage`）手工建单弹窗接入 `SlashInput`，且 `agentKindOptions` 动态读取对应外部 Agent 的 `slashCommands`
-- `buildExternalCliPrompt` 将流程步骤目标、Mandate 或工单标题中的领先 `/command ...` 提纯到 CLI prompt 首行第 0 字节，同时在下方上下文中保留工单详情与挂载技能信息
+- Board 页（`BoardPage`）手工建单弹窗与 `TicketDetail` 续做输入框接入 `SlashInput`，且 `agentKindOptions` 动态读取对应 Agent 的 `slashCommands`
 
 ## How to get to it (user POV)
 
