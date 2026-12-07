@@ -1,4 +1,3 @@
-/** Eval domain-core spec: serial evals, batching, idempotent acceptance. */
 import { describe, expect, test } from 'vitest'
 import {
   abandonEval, defaultAcceptPolicy, finishEval, pendingBacklog, startEval,
@@ -6,7 +5,6 @@ import {
 } from '../../src/evals/eval-core.ts'
 import type { EvalRecord, TicketRecord } from '../../src/board-domain.ts'
 
-/** An in-memory store the core drives. */
 function memoryStore(): EvalStorePort & { evals: Map<string, EvalRecord>; tickets: Map<string, TicketRecord> } {
   const evals = new Map<string, EvalRecord>()
   const tickets = new Map<string, TicketRecord>()
@@ -92,7 +90,6 @@ describe('pendingBacklog', () => {
       { threadId: 'thr-1', state: 'attention' },
     ])
     expect(attention).toEqual([])
-    // After the ticket ends, fresh work on the thread evaluates again.
     const ended = pendingBacklog([{ id: 'trg-1', threadId: 'thr-1' }], [], [
       { threadId: 'thr-1', state: 'ended' },
     ])
@@ -163,7 +160,6 @@ describe('finishEval', () => {
     const store = memoryStore()
     await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000)
     const first = await finishEval(store, 'eval-1', ACCEPT, undefined, 'auto', 1500)
-    // Triggers arrive again (duplicates) and a second eval accepts them.
     await startEval(store, 'thr-1', ['trg-1', 'trg-2'], 'eval-2', 2000)
     const second = await finishEval(store, 'eval-2', ACCEPT, undefined, 'auto', 2500)
     expect(second.ticket?.id).toBe(first.ticket?.id)
@@ -201,7 +197,6 @@ describe('finishEval', () => {
     expect(defaultAcceptPolicy('explicit', 'confirm')).toBe('ask')
     expect(defaultAcceptPolicy('inferred', 'auto')).toBe('ask')
     expect(defaultAcceptPolicy('inferred', 'confirm')).toBe('ask')
-    // Observe offers everything to a human; off offers nothing.
     expect(defaultAcceptPolicy('explicit', 'observe')).toBe('ask')
     expect(defaultAcceptPolicy('inferred', 'observe')).toBe('ask')
     expect(defaultAcceptPolicy('explicit', 'off')).toBe('reject')
@@ -219,7 +214,6 @@ describe('finishEval', () => {
     expect(finished.status).toBe('candidate')
     expect(ticket).toBeUndefined()
     expect(store.tickets.size).toBe(0)
-    // A candidate covers its triggers: no re-eval while it waits.
     const backlog = pendingBacklog([{ id: 'trg-1', threadId: 'thr-1' }], store.listEvals())
     expect(backlog).toEqual([])
   })
@@ -245,7 +239,6 @@ describe('finishEval', () => {
     const store = memoryStore()
     await startEval(store, 'thr-1', ['trg-1'], 'eval-1', 1000)
     await finishEval(store, 'eval-1', { ...ACCEPT, strength: 'inferred' }, undefined, 'auto', 1500)
-    // The user accepts the candidate: the always-accept policy mints now.
     const { eval: finished, ticket } = await finishEval(
       store, 'eval-1',
       { ...ACCEPT, strength: 'inferred', title: 'Fix the login flow' },

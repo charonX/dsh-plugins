@@ -1,12 +1,7 @@
-/**
- * The flow core's aggregation: chain resolution over the follow-up links,
- * the accumulated skip reasons, and the markdown mirror's render.
- */
 import { describe, expect, test } from 'vitest'
 import type { TicketRecord } from '../../src/board-domain.ts'
 import { flowChain, flowTimelineOf, renderFlowMarkdown } from '../../src/flow/flow-core.ts'
 
-/** One minimal ticket record with only the fields the chain reads. */
 function ticket(id: string, extra: Partial<TicketRecord> & { flow?: TicketRecord['flow'] }): TicketRecord {
   return {
     id,
@@ -47,9 +42,7 @@ describe('flowChain', () => {
       ticket('root', { flow: { ...FLOW, stageIndex: 0 }, createdAt: 1 }),
     ]
     const chain = flowChain(records, 'side')
-    // `side` walks up to the root and still reads the walk…
     expect(chain?.stages.map(stage => stage.id)).toEqual(['root', 'stage-1'])
-    // …but the walk's own chain never picks the un-annotated follow-up up.
     const fromRoot = flowChain(records, 'root')
     expect(fromRoot?.stages.map(stage => stage.id)).toEqual(['root', 'stage-1'])
   })
@@ -111,7 +104,6 @@ describe('flowTimelineOf', () => {
     expect(expanded.pipelineName).toBe('新流水线')
     expect(expanded.stageCount).toBe(5)
 
-    // Even if shortened below max seen stage index, stageCount never drops below observed stages.
     const shortened = flowTimelineOf(chain, undefined, () => ({ name: '短线', stageCount: 1 }))
     expect(shortened.stageCount).toBe(2)
   })

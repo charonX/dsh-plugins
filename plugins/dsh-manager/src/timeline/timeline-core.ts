@@ -13,7 +13,8 @@
  */
 import { z } from 'zod'
 import type { AttentionRecord } from '../attention/attention-core.ts'
-import type { DispatchRecord, ReportRecord } from '../dispatch/dispatch-core.ts'
+import type { DispatchRecord } from '../dispatch/dispatch-core.ts'
+import { eventOfReport } from './report-event.ts'
 
 export const TIMELINE_EVENT_KINDS = ['instruction', 'assistant', 'tool', 'report', 'attention', 'artifact', 'system'] as const
 export type TimelineEventKind = (typeof TIMELINE_EVENT_KINDS)[number]
@@ -202,14 +203,7 @@ async function appendNow(
   return appended ?? current
 }
 
-export function eventOfReport(report: ReportRecord): Pick<TimelineEvent, 'kind' | 'author' | 'code'> {
-  const category = report.activity?.category
-  if (category === 'message') return { kind: 'assistant', author: 'executor', code: `report-${report.kind}` }
-  if (category === 'tool' || category === 'command' || category === 'file') {
-    return { kind: 'tool', author: 'executor', code: `report-${report.kind}` }
-  }
-  return { kind: 'report', author: 'executor', code: `report-${report.kind}` }
-}
+export { eventOfReport }
 
 /**
  * Derive the ledger of a ticket from its historical dispatches and attentions.

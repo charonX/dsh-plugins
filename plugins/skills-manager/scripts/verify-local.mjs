@@ -204,7 +204,6 @@ async function main() {
       }
     }
 
-    // 1. Install a local source.
     const install = await api(origin, '/sources/install', {
       method: 'POST',
       body: JSON.stringify({ sourceType: 'local', identifier: localSource }),
@@ -217,7 +216,6 @@ async function main() {
     assert(local.skills.length === 2, `expected 2 skills, saw ${local.skills.length}`)
     pass('local source installed', 'alpha + beta')
 
-    // 2. Link it into a project as symlinks.
     const link = await api(origin, '/links', {
       method: 'POST',
       body: JSON.stringify({ project, source: 'local-source', agents: ['dsh'] }),
@@ -229,7 +227,6 @@ async function main() {
     assert(readlinkSync(alphaLink) === join(library, 'local-source', 'skills', 'alpha'), 'alpha points elsewhere')
     pass('project link created', `${join(project, '.dsh', 'skills')} -> library`)
 
-    // 3. Per-project switch: off for one skill, record kept.
     const off = await api(origin, '/links', {
       method: 'PUT',
       body: JSON.stringify({ project, source: 'local-source', skillName: 'alpha', enabled: false }),
@@ -240,7 +237,6 @@ async function main() {
     assert(off.body.project.entries.some((entry) => entry.skillName === 'alpha' && entry.enabled === false), 'record dropped')
     pass('per-project switch removes the link but keeps the record')
 
-    // 4. Global switch: detach every link, keep records, restore on enable.
     const globalOff = await api(origin, '/sources/local-source', {
       method: 'PUT',
       body: JSON.stringify({ enabled: false }),
@@ -258,7 +254,6 @@ async function main() {
     assert(!existsSync(alphaLink), 'alpha came back although its project switch is off')
     pass('global switch detaches and restores, honoring project switches')
 
-    // 5. Version and update check on a real git source.
     const gitInstall = await api(origin, '/sources/install', {
       method: 'POST',
       body: JSON.stringify({ sourceType: 'git', identifier: `file://${gitRemote}` }),
@@ -283,7 +278,6 @@ async function main() {
     assert(afterUpdate.body.check.behind === 0, 'clone is still behind after the update')
     pass('git version, update check, and fast-forward update work')
 
-    // 6. The browser bundle is part of the boot graph and is served.
     await verifyClientBundle(origin, token)
   } finally {
     child.kill('SIGTERM')

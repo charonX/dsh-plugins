@@ -1,13 +1,11 @@
 import { SKIP_SELECTOR, blockText, isInlineDisplay } from '../shared/page.ts'
 
-/** Attribute carrying the translated text; rendered by `::after`. */
 export const TRANSLATION_ATTRIBUTE = 'data-dsh-tr'
 
 export const SOURCE_ATTRIBUTE = 'data-dsh-tr-src'
 
 export const PLACEHOLDER_ATTRIBUTE = 'data-dsh-tr-placeholder'
 
-/** Attribute indicating the translation state ('active' | 'pending'). */
 export const STATUS_ATTRIBUTE = 'data-dsh-tr-status'
 
 export const OWNED_ATTRIBUTE = 'data-dsh-tr-owned'
@@ -75,17 +73,6 @@ export function pageRoot(): HTMLElement | null {
   return typeof document === 'undefined' ? null : document.body
 }
 
-/**
- * Collect the blocks that need a translation right now.
- *
- * One reverse pass computes each element's text (skipped subtrees excluded) and
- * marks the containers that hold a deeper block; a second pass turns the
- * remaining leaves into pending work. Reverse document order means a child is
- * known before its parent, so the scan stays linear instead of re-walking each
- * subtree.
- * @param root - subtree to scan.
- * @returns pending blocks in document order.
- */
 export function pendingBlocks(root: ParentNode): PendingBlock[] {
   const doc = root instanceof Document ? root : root.ownerDocument
   const view = doc?.defaultView

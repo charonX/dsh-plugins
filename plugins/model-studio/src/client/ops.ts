@@ -74,7 +74,6 @@ export interface CompatDraft {
   readonly chatTemplateKwargs: string
 }
 
-/** An empty draft: every field left to auto-detection. */
 export const EMPTY_DRAFT: CompatDraft = {
   thinkingFormat: '',
   maxTokensField: '',

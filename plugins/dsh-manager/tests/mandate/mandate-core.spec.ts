@@ -38,7 +38,5 @@ test('an equal-or-narrower scope mints directly with the parent mandate inherite
 test('a widened scope needs an Approval before the follow-up mints', () => {
   const decision = inheritMandate(parentMandate, 'login flow, payment store')
   expect(decision.path).toBe('needs-approval')
-  // The proposed mandate rides the decision, so approving it mints exactly
-  // what was proposed.
   expect(decision.mandate.scope).toBe('login flow, payment store')
 })

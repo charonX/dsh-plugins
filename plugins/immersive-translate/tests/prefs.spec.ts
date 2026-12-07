@@ -9,7 +9,6 @@ const defaults: TranslatePrefs = { targetLanguage: 'zh-CN', followDefaultModel: 
 const logger = { warn: (): void => {} }
 const temporary: string[] = []
 
-/** A store over a fresh state file that does not exist yet. */
 function store(path = join(mkdtempSync(join(tmpdir(), 'dsh-tr-prefs-')), 'prefs.json')): PrefsStore {
   temporary.push(join(path, '..'))
   return new PrefsStore(path, logger, defaults)
@@ -29,7 +28,6 @@ describe('PrefsStore', () => {
   })
 
   it('falls back to the default for an unrecognised submit key', () => {
-    // A patch reaches a running store from the HTTP body, so it can carry any string.
     expect(store().update({ submitKey: 'shift-enter' as never }).submitKey).toBe('enter')
   })
 

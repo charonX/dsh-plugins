@@ -19,8 +19,8 @@ describe('system collector parsers', () => {
       { user: 200, nice: 0, sys: 100, idle: 700, irq: 0 },
     ]
     const curr = [
-      { user: 200, nice: 0, sys: 100, idle: 1200, irq: 0 }, // +100 user, +50 sys, +350 idle -> 500 total -> 30% usage
-      { user: 400, nice: 0, sys: 200, idle: 1400, irq: 0 }, // +200 user, +100 sys, +700 idle -> 1000 total -> 30% usage
+      { user: 200, nice: 0, sys: 100, idle: 1200, irq: 0 },
+      { user: 400, nice: 0, sys: 200, idle: 1400, irq: 0 },
     ]
     const delta = computeCpuDelta(prev, curr)
     expect(delta.usagePct).toBe(30)

@@ -34,7 +34,6 @@ test('the human\'s confirmation of a suggested close ends a ticket on its own au
     id: 'review-1', ticketId: 'ticket-a', dispatchId: 'dispatch-1', round: 1,
     verdict: 'pass', feedback: '', origin: 'steward', decidedAt: 1,
   }]
-  // No Steward review is needed: the user decided themselves.
   expect(canEndTicket([], 'ticket-a', 'suggest-end-confirmed')).toBe(true)
   expect(canEndTicket(passed, 'ticket-a', 'suggest-end-confirmed')).toBe(true)
 })

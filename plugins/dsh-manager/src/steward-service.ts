@@ -137,7 +137,6 @@ function describePayload(payload: unknown): string | undefined {
   return undefined
 }
 
-/** Split a playbook trigger into ASCII words and CJK bigrams so Chinese phrases still match. */
 function whenTokensOf(when: string): string[] {
   const tokens: string[] = []
   for (const segment of when.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/u)) {
@@ -163,10 +162,12 @@ export function pickPlaybookFor(ticket: TicketRecord, flows: readonly FlowDef[])
   return best?.flow
 }
 
-/** Up to 900 characters of the whitespace-collapsed head of a policy doc; undefined when it cannot be read. */
+const DOC_SNIPPET_CHARS = 900
+const PROMPT_HISTORY_LIMIT = 20
+
 export function readDocSnippet(path: string): string | undefined {
   try {
-    return readFileSync(path, 'utf8').slice(0, 900).replace(/\s+/g, ' ')
+    return readFileSync(path, 'utf8').slice(0, DOC_SNIPPET_CHARS).replace(/\s+/g, ' ')
   } catch {
     return undefined
   }
@@ -303,7 +304,7 @@ export class DshManagerSteward extends TypertRemoteService {
       renderedAt: Date.now(),
     }
     this.recentPrompts.set(promptId, view)
-    while (this.recentPrompts.size > 20) {
+    while (this.recentPrompts.size > PROMPT_HISTORY_LIMIT) {
       const oldest = this.recentPrompts.keys().next().value
       if (oldest === undefined) break
       this.recentPrompts.delete(oldest)
@@ -772,7 +773,6 @@ export class DshManagerSteward extends TypertRemoteService {
     return resolveTicketScratchDir(ticket, { basePath })
   }
 
-  /** Resolve fallback directory root for storing `.dsh-manager/jobs/<ticketId>.md`. */
   private fallbackJobRootOf(ticket: TicketRecord | undefined): string {
     if (ticket?.projectId !== undefined) {
       const registry = (this.ctx as unknown as {

@@ -1,4 +1,3 @@
-/** Domain-core spec for the dispatch state machine over an in-memory port. */
 import { describe, expect, test } from 'vitest'
 import {
   cancelDispatch,
@@ -13,7 +12,6 @@ import {
   type DispatchStorePort,
 } from '../../src/dispatch/dispatch-core.ts'
 
-/** One in-memory dispatch store. */
 function memoryStore(): DispatchStorePort & { records(): readonly DispatchRecord[] } {
   const byId = new Map<string, DispatchRecord>()
   return {

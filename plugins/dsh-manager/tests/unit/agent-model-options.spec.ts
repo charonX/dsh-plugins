@@ -1,4 +1,3 @@
-/** Unit tests for host `agentDefaultModel` fallback and override precedence. */
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, test } from 'vitest'
 import { resolveAgentModelOptions } from '../../src/agent-model-options.ts'

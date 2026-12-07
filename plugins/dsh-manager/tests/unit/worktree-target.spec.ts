@@ -1,4 +1,3 @@
-/** Unit tests for deterministic ticket → target-repo detection (worktree root). */
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

@@ -1,4 +1,3 @@
-/** Unit tests for unified workspace + host `ctx.skills` discovery and prompt formatting. */
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -69,7 +68,6 @@ describe('workspace-skills', () => {
       const lines = formatSkillPromptLines(skills, ['tdd'])
       expect(lines[0]).toContain('Required step skills')
       expect(lines[1]).toContain('- tdd (.agents/skills/tdd/SKILL.md)')
-      // Unmounted skills stay out of the prompt; the agent's own catalog lists them.
       expect(lines.some(l => l.includes('writing-style'))).toBe(false)
       expect(lines.some(l => l.includes('Other available skills'))).toBe(false)
       expect(formatSkillPromptLines(skills, [])).toEqual([])

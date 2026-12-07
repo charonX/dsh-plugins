@@ -1,8 +1,10 @@
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { MarkdownText, Tag, type MarkdownLabels, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AttentionView } from '../attention/wire-types.ts'
+import { assertTicketDetailTimeline } from '../dispatch/ticket-detail-contract.ts'
 import type { DispatchView, TicketDetailView } from '../dispatch/wire-types.ts'
 import type { TimelineEvent } from '../timeline/timeline-core.ts'
+import { eventOfReport } from '../timeline/report-event.ts'
 import { AttentionAnswerForm } from './AttentionAnswerForm.tsx'
 import css from './BoardPage.module.css'
 
@@ -22,16 +24,15 @@ const REPORT_TONE: Record<NonNullable<TimelineEvent['activity']>['category'], Ta
 
 /** Report → event mapping shared with the host's ledger writer. */
 function reportEvent(dispatchId: string, seq: number, report: DispatchView['reports'][number]): TimelineEvent {
-  const category = report.activity?.category
-  const kind = category === 'message' ? 'assistant' : category === 'tool' || category === 'command' || category === 'file' ? 'tool' : 'report'
+  const mapped = eventOfReport(report)
   return {
     id: `report:${dispatchId}:${report.id}`,
     seq,
-    kind,
-    author: 'executor',
+    kind: mapped.kind,
+    author: mapped.author,
     at: report.at,
     turnId: dispatchId,
-    code: `report-${kind}`,
+    ...(mapped.code === undefined ? {} : { code: mapped.code }),
     body: report.message,
     reportId: report.id,
     ...(report.activity === undefined ? {} : { activity: report.activity }),
@@ -39,15 +40,17 @@ function reportEvent(dispatchId: string, seq: number, report: DispatchView['repo
 }
 
 /**
- * The ticket's timeline. Hosts that predate the ledger send no `events`; the
- * same shape is derived from dispatches and attentions so an upgraded client
- * still renders an older board read.
+ * The ticket's timeline, routed by the host's declared capability: a `ledger`
+ * source makes `events` authoritative (an empty array included, never
+ * derived); an undeclared source is a legacy payload that carries no ledger
+ * events, so the derived fallback keeps its dispatches and attentions.
  */
 export function timelineOf(detail: TicketDetailView, attentions?: readonly AttentionView[]): readonly TimelineEvent[] {
-  if ((detail.events?.length ?? 0) > 0) return detail.events
+  const view = assertTicketDetailTimeline(detail)
+  if (view.timeline === 'ledger') return view.events
   const events: TimelineEvent[] = []
   let seq = 0
-  for (const dispatch of [...detail.dispatches].reverse()) {
+  for (const dispatch of [...view.dispatches].reverse()) {
     events.push({
       id: `dispatch:${dispatch.id}:started`, seq: seq++, kind: 'system', author: 'system',
       at: dispatch.createdAt, turnId: dispatch.id, code: 'turn-started', body: '',

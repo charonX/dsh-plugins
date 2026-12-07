@@ -36,9 +36,7 @@ export interface ConnectionsConfig {}
 
 export const ConnectionsConfig: z<ConnectionsConfig> = z.object({})
 
-/** One connection as the wire sees it — never carries the credential. */
 export type { ConnectionView }
-/** Input of adding a connection; the secret goes to the credentials store. */
 export type { ConnectionAddInput }
 export type { ConnectionUpdateInput }
 export type { ConnectionCredentialInput }

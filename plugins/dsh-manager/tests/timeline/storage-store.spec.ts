@@ -1,4 +1,3 @@
-/** The durable timeline: dispatch and attention transitions land in the ledger and survive a restart. */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,7 +24,6 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-/** Open the board domain over a fresh json backend rooted at `root`. */
 async function openAt(root: string) {
   const ctx = new Context(); contexts.push(ctx)
   await ctx.plugin(Storage)

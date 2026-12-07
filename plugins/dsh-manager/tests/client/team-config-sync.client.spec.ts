@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Slot-tier specs for team-config hot-reload sync in TeamPage:
- * 1) Polling revision bumps automatically refresh flows and skills views.
- * 2) Validation error (`lastError`) renders an explicit alert banner and Reload clears it.
- */
 import { fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'

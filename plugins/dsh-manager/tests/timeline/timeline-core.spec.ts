@@ -1,4 +1,3 @@
-/** Domain-core spec for the ticket timeline ledger over an in-memory port. */
 import { describe, expect, test } from 'vitest'
 import type { AttentionRecord } from '../../src/attention/attention-core.ts'
 import type { DispatchRecord, ReportRecord } from '../../src/dispatch/dispatch-core.ts'
@@ -17,7 +16,6 @@ import {
   type TimelineStorePort,
 } from '../../src/timeline/timeline-core.ts'
 
-/** One in-memory timeline store whose update runs synchronously, like the domain write chain. */
 function memoryStore(): TimelineStorePort & { ledgers(): readonly TicketTimelineRecord[] } {
   const byTicket = new Map<string, TicketTimelineRecord>()
   return {
@@ -35,12 +33,10 @@ function memoryStore(): TimelineStorePort & { ledgers(): readonly TicketTimeline
   }
 }
 
-/** One report fixture. */
 function report(id: string, kind: ReportRecord['kind'], message: string, at: number, activity?: ReportRecord['activity']): ReportRecord {
   return { id, kind, message, at, ...(activity === undefined ? {} : { activity }) }
 }
 
-/** One dispatch fixture. */
 function dispatchOf(overrides: Partial<DispatchRecord> = {}): DispatchRecord {
   return {
     id: 'dispatch-1',
@@ -282,7 +278,7 @@ describe('compactTimeline', () => {
   test('folds an assistant message against its message report copy', () => {
     const record: TicketTimelineRecord = {
       ticketId: 'ticket-1', updatedAt: 2,
-      events: [spoken('a', 0, 'same'), { ...spoken('b', 1, 'same'), kind: 'report', code: 'report-assistant' }],
+      events: [spoken('a', 0, 'same'), { ...spoken('b', 1, 'same'), kind: 'report', code: 'report-progress' }],
     }
     expect(compactTimeline(record).record.events.map(event => event.id)).toEqual(['a'])
   })

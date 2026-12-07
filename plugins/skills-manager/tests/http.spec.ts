@@ -151,7 +151,6 @@ describe('skills manager routes', () => {
     expect(removed.status).toBe(200)
     expect((await jsonBody<LibrarySnapshot>(removed)).sources).toEqual([])
     expect(existsSync(harness.tree.path('skills-manager', 'library', 'outside'))).toBe(false)
-    // The dropped source also loses its state entries.
     expect(harness.state.read().sources).toEqual({})
     expect(harness.state.read().skills).toEqual({})
   })

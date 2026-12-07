@@ -236,7 +236,6 @@ describe('per-project distribution switch', () => {
       ])
       expect(existsSync(linkPath(project, '.dsh/skills', 'alpha'))).toBe(false)
       expect(existsSync(linkPath(project, '.dsh/skills', 'beta'))).toBe(true)
-      // A disabled entry is not reported as a missing link.
       expect(disabled.project.targets.some((target) => target.skillName === 'alpha')).toBe(false)
       expect(disabled.counts.missing).toBe(0)
 
@@ -337,19 +336,16 @@ describe('cross-platform symlink removal and Windows path prefixes', () => {
       expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined()
       expect(readFileSync(join(targetDir, 'SKILL.md'), 'utf8')).toContain('Keep me.')
 
-      // Dangling symlink
       const dangling = tree.path('dangling-link')
       symlinkSync(tree.path('gone'), dangling, process.platform === 'win32' ? 'junction' : 'dir')
       removeSymlink(dangling)
       expect(lstatSync(dangling, { throwIfNoEntry: false })).toBeUndefined()
 
-      // Real directory must stay untouched
       const realDir = tree.path('real-dir')
       mkdirSync(realDir, { recursive: true })
       removeSymlink(realDir)
       expect(existsSync(realDir)).toBe(true)
 
-      // Missing path is a no-op
       removeSymlink(tree.path('never-existed'))
     } finally {
       tree.cleanup()

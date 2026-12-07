@@ -1,4 +1,3 @@
-/** Unit tests for ancestor-aware scratch tasks & prototype directory resolution. */
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,8 +43,6 @@ describe('scratch-artifacts', () => {
       const workspace = join(home, 'home-repos')
       await mkdir(join(workspace, 'scratch', 'tasks', '2026-11-27-demo'), { recursive: true })
 
-      // Tickets carry the workspace-prefixed form even though basePath is the workspace itself,
-      // which used to resolve to <workspace>/home-repos/scratch/tasks/2026-11-27-demo.
       expect(resolveTaskScratchDir({
         scratchDir: 'home-repos/scratch/tasks/2026-11-27-demo',
         rootTicketId: 'ticket-root',
@@ -58,7 +55,6 @@ describe('scratch-artifacts', () => {
         basePath: workspace,
       })).toBe(join(workspace, 'scratch', 'prototypes', 'card-demo'))
 
-      // Absolute paths are used verbatim.
       expect(resolveTaskScratchDir({
         scratchDir: join(workspace, 'scratch', 'tasks', '2026-11-27-demo'),
         rootTicketId: 'ticket-root',

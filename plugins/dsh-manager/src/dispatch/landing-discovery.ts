@@ -194,12 +194,6 @@ export async function discoverProjectLandingFacts(
   }
 }
 
-/**
- * Format the probed landing facts for landing/review steps. Repository docs are
- * deliberately NOT inlined: the agent reads `AGENTS.md` itself, and duplicating
- * its body (plus the `CLAUDE.md` symlink and ancestor copies) dominated the
- * dispatch prompt. Only the machine-readable landing facts stay here.
- */
 export function formatLandingDiscoveryPromptLines(facts: ProjectLandingFacts): string[] {
   const lines: string[] = [
     'Project landing discovery (probed live — follow repo rules first; if ambiguous, keep the change verified on the current branch and ask a human):',

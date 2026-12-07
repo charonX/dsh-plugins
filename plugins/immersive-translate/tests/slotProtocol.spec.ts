@@ -25,7 +25,6 @@ describe('slotProtocol', () => {
     const collidingSource = 'Text with ___DSH_TRANSLATE_mytest_0_BEGIN___ inside'
     const packet = serializeTranslationSlots([collidingSource], 'mytest')
 
-    // The nonce should have received a collision suffix (e.g. mytest_1)
     expect(packet.nonce).not.toBe('mytest')
     expect(packet.starts[0]).not.toBe('___DSH_TRANSLATE_mytest_0_BEGIN___')
   })
@@ -48,7 +47,6 @@ describe('slotProtocol', () => {
     const sources = ['One', 'Two']
     const packet = serializeTranslationSlots(sources, 'testorder')
 
-    // Swapped slots
     const swapped = [
       `${packet.starts[1]}\n第二\n${packet.ends[1]}`,
       `${packet.starts[0]}\n第一\n${packet.ends[0]}`,

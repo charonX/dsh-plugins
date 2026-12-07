@@ -1,4 +1,3 @@
-/** Board column projection unit tests (domain core, in-memory). */
 import { describe, expect, test } from 'vitest'
 import { boardSummaryOf, ticketRecord, type TicketRecord } from '../../src/board-domain.ts'
 

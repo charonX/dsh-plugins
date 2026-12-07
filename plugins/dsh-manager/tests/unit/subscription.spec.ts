@@ -1,4 +1,3 @@
-/** Subscription core spec: ticket fan-in derivation over its Thread. */
 import { describe, expect, test } from 'vitest'
 import { fanInViewOf } from '../../src/evals/subscription.ts'
 

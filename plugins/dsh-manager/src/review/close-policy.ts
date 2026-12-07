@@ -51,13 +51,6 @@ export function mergeApproval<T extends {
   }
 }
 
-/**
- * Whether the ticket's per-ticket worktree may be removed when the ticket ends.
- *
- * `removeTicketWorktree` runs `git worktree remove --force`, so an unconditional
- * call would delete uncommitted work. Remove only when the tree is clean and
- * every commit on the branch already landed somewhere the user can see.
- */
 export function shouldRemoveWorktree(input: {
   readonly exists: boolean
   readonly dirty: boolean

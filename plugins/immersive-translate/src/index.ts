@@ -36,11 +36,6 @@ export type {
 export const name = 'immersive-translate'
 export const inject = ['webServer']
 
-/**
- * Register the translation engine and its HTTP route.
- * @param ctx - plugin context; `ctx.webServer` must be available.
- * @param config - validated plugin configuration.
- */
 export function apply(ctx: Context, config: ConfigShape = {}): void {
   const dshHome = resolveDshHome()
   const dataHome = join(dshHome, 'immersive-translate')

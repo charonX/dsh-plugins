@@ -1,9 +1,3 @@
-/**
- * Main-seam spec for the Watchdog (spec story 81): a live dispatch gone
- * silent past the progress timeout raises an attention on the ticket, and a
- * connection failing its connectivity test raises a connection anomaly —
- * each once, never repeatedly for the same open problem.
- */
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,7 +9,6 @@ import type {} from '../../src/index.ts'
 import { touchDispatch } from '../../src/dispatch/dispatch-core.ts'
 import { bootTestProfile, installFakeGlab } from './boot-test-profile.ts'
 
-/** Temp roots this file created; cleaned up after the suite. */
 const tempRoots: string[] = []
 const fakeGlabRoot = await mkdtemp(join(tmpdir(), 'dsh-watchdog-bin-'))
 tempRoots.push(fakeGlabRoot)
@@ -98,11 +91,6 @@ function evalIdOf(options: GenerateOptions): string {
   return evalId
 }
 
-/**
- * One adaptive turn: the Steward accepts the trigger, the executor reports
- * progress once and then goes silent — the dispatch never reaches a terminal
- * report.
- */
 function silentTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
   return async options => {
     const last = options.messages.at(-1)
@@ -132,7 +120,6 @@ function silentTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
   }
 }
 
-/** Scripted adapter: one adaptive function serves every model call. */
 class AdaptiveAdapter extends LlmAdapter {
   constructor(private entry: (options: GenerateOptions) => Promise<StreamChunk[]>) { super() }
 

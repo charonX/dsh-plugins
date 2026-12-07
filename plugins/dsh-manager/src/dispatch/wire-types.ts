@@ -87,7 +87,21 @@ export interface TicketDetailView {
   readonly dispatches: readonly DispatchView[]
   readonly deliverables: readonly DeliverableRef[]
   readonly changes: readonly ChangesRef[]
-  readonly events: readonly TimelineEvent[]
+  /**
+   * `'ledger'` when this response comes from a host that writes the ticket
+   * timeline ledger: `events` is then the authoritative timeline (an empty
+   * array included) and the client must not derive one. Absent when the
+   * response is not produced by a ledger-writing host (a legacy payload or
+   * test double, not a version window); such a response sends no `events`,
+   * and an empty array is tolerated as absent, so the client derives the
+   * timeline from dispatches and attentions.
+   */
+  readonly timeline?: 'ledger'
+  /**
+   * The ledger events: authoritative and possibly empty when `timeline` is
+   * `'ledger'`; absent (or an empty array, tolerated as absent) otherwise.
+   */
+  readonly events?: readonly TimelineEvent[]
   readonly followUpOf?: TicketLinkView
   readonly followUps: readonly TicketLinkView[]
 }

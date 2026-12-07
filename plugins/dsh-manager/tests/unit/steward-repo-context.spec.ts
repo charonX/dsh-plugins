@@ -1,4 +1,3 @@
-/** Unit tests for the sub-repo context scan behind the Steward prompt. */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

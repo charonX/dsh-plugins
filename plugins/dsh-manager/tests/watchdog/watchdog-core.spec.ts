@@ -1,4 +1,3 @@
-/** Watchdog core: stall detection, consecutive-failure counting, finding keys, dedupe. */
 import { describe, expect, test } from 'vitest'
 import { dispatchRecord, type DispatchRecord } from '../../src/dispatch/dispatch-core.ts'
 import {
@@ -9,7 +8,6 @@ import {
   type WatchdogFinding,
 } from '../../src/watchdog/watchdog-core.ts'
 
-/** One dispatch record built from its meaningful fields. */
 function dispatchOf(overrides: Partial<DispatchRecord> & Pick<DispatchRecord, 'id' | 'ticketId' | 'state'>): DispatchRecord {
   return dispatchRecord.parse({
     createdAt: 1000,
@@ -22,13 +20,9 @@ describe('stalledDispatches', () => {
   test('a live dispatch silent past the timeout stalls; fresh and ended ones do not', () => {
     const now = 100_000
     const dispatches = [
-      // Running and silent well past the 60s timeout.
       dispatchOf({ id: 'd-silent', ticketId: 't-1', state: 'running', createdAt: 10_000, updatedAt: 20_000 }),
-      // Running but recently progressed.
       dispatchOf({ id: 'd-fresh', ticketId: 't-2', state: 'running', createdAt: 90_000, updatedAt: 95_000 }),
-      // Ended dispatches never stall.
       dispatchOf({ id: 'd-ended', ticketId: 't-3', state: 'ended', createdAt: 10_000, updatedAt: 20_000 }),
-      // Queued dispatch waiting past the timeout stalls too.
       dispatchOf({ id: 'd-queued', ticketId: 't-4', state: 'queued', createdAt: 10_000, updatedAt: 20_000 }),
     ]
     const stalled = stalledDispatches(dispatches, now, 60_000)
@@ -44,12 +38,10 @@ describe('stalledDispatches', () => {
 })
 
 describe('consecutiveFailures', () => {
-  /** One ended dispatch for t-1 with an explicit createdAt (larger = newer). */
   const mk = (id: string, outcome: DispatchRecord['outcome'], createdAt: number) =>
     dispatchOf({ id, ticketId: 't-1', state: 'ended', outcome, createdAt, updatedAt: createdAt + 500 })
 
   test('counts trailing failed dispatches newest first and stops at any other outcome', () => {
-    // Storage order is irrelevant: the read walks createdAt, newest first.
     const storage = [mk('d-3', 'failed', 3000), mk('d-2', 'failed', 2000), mk('d-1', 'ready', 1000)]
     expect(consecutiveFailures(storage, 't-1')).toBe(2)
     expect(consecutiveFailures([...storage].reverse(), 't-1')).toBe(2)

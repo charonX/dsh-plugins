@@ -25,13 +25,6 @@ export interface GitSourceTarget {
   readonly ref?: string
 }
 
-/**
- * Strips command runners like `npx skill add`, `npx skills add`, `bunx skills add`,
- * as well as common CLI flags so that pasting a terminal command works cleanly.
- *
- * @param input - raw user input string.
- * @returns sanitized input string.
- */
 export function cleanSkillCommandInput(input: string): string {
   let cleaned = input.trim()
   cleaned = cleaned.replace(/^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx)\s+(?:skills?)\s+add\s+/u, '')

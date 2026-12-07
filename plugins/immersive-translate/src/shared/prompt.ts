@@ -1,9 +1,5 @@
 import { languageLabel } from './api.js'
 
-/**
- * Default prompt template sent to the model.
- * Uses {target}, {startMarker}, and {endMarker} as template variables.
- */
 export const DEFAULT_PROMPT_TEMPLATE = `You are a professional translation engine embedded in a developer tool.
 Your task is to accurately translate all text inside each slot into {target}.
 

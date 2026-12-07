@@ -13,7 +13,6 @@ export interface ManagerNotification {
   readonly ticketId: string
   readonly title: string
   readonly at: number
-  /** Optional kind of attention, when `kind === 'attention'`. */
   readonly attentionKind?: StoredAttentionKind
   readonly details?: string
   /** Optional origin so an IM outlet skips echoing actions just performed inside IM. */

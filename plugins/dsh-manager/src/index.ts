@@ -126,7 +126,6 @@ export class DshManagerBoard extends TypertRemoteService {
     }
   }
 
-  /** The eval store the Steward drives; the board owns the domain. */
   evalStore(): DomainEvalStore {
     return createDomainEvalStore(this.domain!)
   }
@@ -257,12 +256,6 @@ export class DshManagerBoard extends TypertRemoteService {
     return result
   }
 
-  /**
-   * Rewrite the flow mirror of the walk one ticket belongs to, if any. The
-   * board is the single writer: every flow mutation and ending passes here,
-   * and the mirror renders the chain's current state into the project
-   * directory so members and the steward read progress from the filesystem.
-   */
   private async touchFlowMirror(id: string): Promise<void> {
     try {
       const records: TicketRecord[] = [...this.domain!.table('tickets').entries()].map(([, record]) => record)

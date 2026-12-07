@@ -1,4 +1,3 @@
-/** The GitLab Connector's connectivity mapping and glab invocation contract. */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { afterAll, describe, expect, test } from 'vitest'
 import { createGitLabConnector, glabEnvironment, testGitLabConnection } from '../../src/connections/gitlab-connector.ts'
@@ -10,7 +9,6 @@ afterAll(async () => {
   await Promise.all(cleanup.splice(0).map(dispose => dispose()))
 })
 
-/** One fake GitLab answering `/api/v4/user` with the scripted status. */
 async function fakeGitLab(status: number): Promise<string> {
   const server = createServer((request: IncomingMessage, response) => {
     requests.push({ url: request.url, headers: request.headers })

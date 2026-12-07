@@ -1,4 +1,3 @@
-/** GitLab pipeline poller spec: failures only, per-project threads, reruns. */
 import { describe, expect, test } from 'vitest'
 import { pollGitLabPipelines } from '../../src/sources/gitlab-pipeline-poller.ts'
 import type { IncomingTrigger } from '../../src/triggers/trigger-core.ts'
@@ -11,7 +10,6 @@ const PIPELINES: Record<string, unknown[]> = {
   'group/beta': [],
 }
 
-/** A fake GitLab: per-project failed pipelines; other statuses never appear. */
 function fakeGitLab(options: { pipelines?: Record<string, unknown[]>; status?: number } = {}): typeof fetch {
   const pipelines = options.pipelines ?? PIPELINES
   return async (input: Parameters<typeof fetch>[0]) => {
@@ -60,7 +58,6 @@ describe('pollGitLabPipelines', () => {
     const after = await poll(fakeGitLab({
       pipelines: { 'group/alpha': [{ id: 105, ref: 'main', status: 'failed', updated_at: '2026-01-06T00:00:00.000Z' }] },
     }))
-    // Same external key → the ingest joins the rerun into the same Thread.
     expect(after[0]!.externalKey).toBe(before[0]!.externalKey)
     expect(after[0]!.fingerprint).toBe('pipeline-105')
     expect(after[0]!.fingerprint).not.toBe(before[0]!.fingerprint)

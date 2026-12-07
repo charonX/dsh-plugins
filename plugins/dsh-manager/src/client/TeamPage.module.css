@@ -37,8 +37,6 @@
   gap: 8px;
 }
 
-/* --- Overview strip ------------------------------------------------------- */
-
 .overviewStrip {
   display: flex;
   flex-wrap: wrap;
@@ -82,8 +80,6 @@
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
-
-/* --- Archify-inspired Flow Workbench -------------------------------------- */
 
 .mindmap {
   display: flex;
@@ -167,7 +163,6 @@
   height: auto;
 }
 
-/* Archify-style node cards (pastel semantic fill + crisp colored border + corner pill) */
 .mapNode {
   cursor: pointer;
   transition: opacity 150ms ease;
@@ -509,8 +504,6 @@
   vertical-align: middle;
 }
 
-/* --- 2-Column Orchestration Grid (Rules + Pipelines) ---------------------- */
-
 .orchestrationGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
@@ -565,7 +558,6 @@
   gap: 8px;
 }
 
-/* Crew cards use a clean responsive multi-column grid */
 .crewGrid {
   list-style: none;
   margin: 0;
@@ -632,8 +624,6 @@
   padding-top: 4px;
 }
 
-/* --- Pipeline stages inside cards ----------------------------------------- */
-
 .stageList {
   list-style: none;
   margin: 0;
@@ -691,8 +681,6 @@
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
 }
-
-/* --- Forms / Modals / Empty states ---------------------------------------- */
 
 .empty {
   min-height: 120px;
@@ -874,8 +862,6 @@
   color: var(--dsw-alias-label-tertiary);
   word-break: break-all;
 }
-
-/* --- Flow IR Workbench & Skill Catalog ------------------------------------ */
 
 .archWorkspace {
   display: grid;
@@ -1173,7 +1159,6 @@
   gap: 4px;
 }
 
-/* One tab per step: the editor shows a single step instead of a long stack. */
 .stepTabs {
   position: sticky;
   top: 0;

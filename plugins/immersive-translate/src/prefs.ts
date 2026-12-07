@@ -57,12 +57,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * Accept only well-shaped fields, falling back to the deployment defaults.
- * @param value - parsed file content or a merged patch.
- * @param defaults - values used for every absent or invalid field.
- * @returns a complete preference set.
- */
 export function normalize(value: unknown, defaults: TranslatePrefs): TranslatePrefs {
   if (typeof value !== 'object' || value === null) return defaults
   const source = value as Record<string, unknown>

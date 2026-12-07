@@ -206,12 +206,6 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
   return efforts
 }
 
-/**
- * Route-level thinking format to declare for a profile.
- * @param profile - aggregate control shapes of the selected models.
- * @param detected - whether pi-ai's own detection owns this endpoint.
- * @returns the declared format, or undefined when none is written.
- */
 export function declaredThinkingFormat(
   profile: ReasoningProfile,
   detected: boolean,

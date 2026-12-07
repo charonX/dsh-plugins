@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-/** Slot-tier specs for the board page against a scripted Remote namespace. */
 import { fireEvent, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -781,6 +780,7 @@ describe('board page', () => {
         ],
         deliverables: [],
         changes: [],
+        timeline: 'ledger',
         events: [
           { id: 'deliverable-1', seq: 0, kind: 'artifact', author: 'executor', at: 1, code: 'deliverable', body: 'Notes', sessionId: 'sess-9', turn: 1, turnId: 'dispatch-1', activity: { category: 'file', target: 'finding-9.md' } },
           { id: 'change-1', seq: 1, kind: 'artifact', author: 'executor', at: 2, code: 'change', body: '3', sessionId: 'sess-9', turn: 1, turnId: 'dispatch-1', sourceSeq: 4 },
@@ -820,6 +820,7 @@ describe('board page', () => {
           },
         ],
         deliverables: [], changes: [], followUps: [],
+        timeline: 'ledger',
         events: [
           { id: 'started', seq: 0, kind: 'system', author: 'system', at: 1, turnId: 'dispatch-1', code: 'turn-started', body: '' },
           { id: 'spoken-1', seq: 1, kind: 'assistant', author: 'executor', at: 2, turnId: 'dispatch-1', body: sentence },

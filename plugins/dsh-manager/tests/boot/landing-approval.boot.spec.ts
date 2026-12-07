@@ -1,10 +1,3 @@
-/**
- * Boot-tier integration spec for Slice 3 & Slice 4:
- * - Executor prompt carries a `Repo rules` pointer plus git branch/remote context, never the doc bodies (zero static config).
- * - `check_branch_rebase` executes immediately without approval.
- * - `local_merge_branch` is intercepted at `tools/pre-execute` as `'merge-mr'` Approval,
- *   does not mutate `main` until approved, and lands cleanly onto `main` after approval.
- */
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -190,6 +183,7 @@ test('discovers AGENTS.md landing policy, allows non-destructive check_branch_re
     await ctx.dshManagerExecutor.answerAttention({ attentionId: approvalId, answer: 'approved' })
     await vi.waitFor(async () => {
       const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
+      expect(detail.timeline).toBe('ledger')
       expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
     }, { timeout: 20_000 })
   } finally {

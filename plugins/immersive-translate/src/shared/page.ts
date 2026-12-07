@@ -10,21 +10,10 @@ const INLINE_DISPLAYS: ReadonlySet<string> = new Set([
   'ruby-text',
 ])
 
-/**
- * Whether a computed `display` participates in an inline run.
- * @param display - `getComputedStyle(element).display`.
- * @returns true for inline-level and zero-box displays.
- */
 export function isInlineDisplay(display: string): boolean {
   return INLINE_DISPLAYS.has(display)
 }
 
-/**
- * Tags whose subtree is never translated.
- *
- * `pre`/`code` hold literal source; form controls own their value; `script` and
- * `style` have no visible text at all.
- */
 export const SKIP_TAGS = [
   'pre',
   'code',
@@ -37,14 +26,6 @@ export const SKIP_TAGS = [
   'noscript',
 ] as const
 
-/**
- * Selector matching a subtree no translation may touch.
- *
- * `[data-dsh-translate-ui]` is this plugin's own surface: the panel must never
- * translate itself. A block that already carries a translation is handled
- * separately, because it may have gone stale and then needs the opposite
- * treatment.
- */
 export const SKIP_SELECTOR = [
   ...SKIP_TAGS,
   '[contenteditable]',
@@ -120,7 +101,6 @@ export function isAlreadyInTargetLanguage(text: string, targetLanguage?: string)
 }
 
 export interface BlockRequest {
-  /** Request-local id; also the id the answer carries. */
   readonly id: string
   /** Collapsed source text. */
   readonly text: string

@@ -1,9 +1,3 @@
-/**
- * Main-seam spec for the GitLab MR Source: an assigned MR becomes a Thread,
- * the Steward's acceptance mints a ticket, and a follow-up comment on the
- * same MR fans into that ticket as context — no new ticket, no new eval
- * (spec stories 17 and 34).
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -70,10 +64,6 @@ function textResponse(text: string): StreamChunk[] {
   ]
 }
 
-/**
- * One reusable Steward turn: an accept tool call on the eval prompt, a plain
- * closing text on the tool result, and a title for the harness's title probe.
- */
 function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
@@ -103,7 +93,6 @@ function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   }
 }
 
-/** Scripted adapter: every model call consumes the next entry and is recorded. */
 class ScriptedAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
 

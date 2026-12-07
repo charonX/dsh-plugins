@@ -1,9 +1,3 @@
-/**
- * Main-seam spec for the GitLab pipeline Source: a failing pipeline becomes a
- * Thread, the Steward's acceptance mints a ticket linking to the pipeline
- * page, a repeated poll never duplicates, and a re-run joins the same Thread
- * as fan-in without a second eval (spec stories 18, 24, 75).
- */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,7 +11,6 @@ import { bootTestProfile } from './boot-test-profile.ts'
 const overlayPath = join(import.meta.dirname, 'steward.patch.yml')
 const home = await mkdtemp(join(tmpdir(), 'dsh-gitlab-pipeline-boot-'))
 
-/** The failed pipelines the fake GitLab currently reports; tests mutate it. */
 let failedPipelines: { id: number; ref: string; status: string; updated_at: string; web_url: string }[] = []
 
 const server: Server = createServer((request: IncomingMessage, response) => {
@@ -51,7 +44,6 @@ function textResponse(text: string): StreamChunk[] {
   ]
 }
 
-/** One reusable accept turn: a decision tool call on the eval prompt. */
 function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   return options => {
     const last = options.messages.at(-1)
@@ -81,7 +73,6 @@ function stewardTurn(): (options: GenerateOptions) => StreamChunk[] {
   }
 }
 
-/** Scripted adapter: every model call consumes the next entry and is recorded. */
 class ScriptedAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
 

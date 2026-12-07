@@ -60,7 +60,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* Danger pill, mirroring the Tag primitive's tone recipe. */
 .badge {
   font-size: 11px;
   padding: 1px 8px;
@@ -70,7 +69,6 @@
   white-space: nowrap;
 }
 
-/* Ghost text action. */
 .action {
   border: none;
   background: none;

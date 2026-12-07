@@ -1,4 +1,3 @@
-/** The landing fallback recommendation: safety default and per-forge choices. */
 import { describe, expect, test } from 'vitest'
 import { recommendLandingFallback } from '../../src/dispatch/landing-discovery.ts'
 

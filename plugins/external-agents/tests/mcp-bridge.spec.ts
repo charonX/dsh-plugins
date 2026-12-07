@@ -47,7 +47,6 @@ describe('HostToolsMcpBridge', () => {
     const bridge = new HostToolsMcpBridge(ctx)
     cleanups.push(() => bridge.dispose())
 
-    // Before dsh_manager_* tools exist, resolver returns undefined.
     expect(await bridge.resolveServerForSession('sess-mcp-1')).toBeUndefined()
 
     const callsSeen: Array<{ title: string; agentId?: string; cwd?: string }> = []
@@ -80,7 +79,6 @@ describe('HostToolsMcpBridge', () => {
       },
     })))
 
-    // Non-manager global tools must NOT leak across the bridge.
     ctx.effect(() => ctx.tools.register(defineTool({
       name: 'internal_secret_tool',
       description: 'Not bridged',
@@ -130,7 +128,6 @@ describe('HostToolsMcpBridge', () => {
     )
     expect(serverCfg?.tools?.map(t => t.name)).not.toContain('internal_secret_tool')
 
-    // Unauthenticated call is rejected with 401.
     const unauthRes = await fetch(serverCfg!.url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

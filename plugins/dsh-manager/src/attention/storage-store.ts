@@ -4,7 +4,6 @@ import { createDomainTimelineStore } from '../timeline/storage-store.ts'
 import { recordAttentionTimeline } from '../timeline/timeline-core.ts'
 import type { AttentionRecord, AttentionStorePort } from './attention-core.ts'
 
-/** Options for the durable attention store. */
 export interface AttentionStoreOptions {
   /**
    * Reported when mirroring an ask/answer into the ticket ledger fails. Without

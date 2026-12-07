@@ -69,7 +69,6 @@ describe('ItemArchive', () => {
       expect(archive.get('zh-CN', 'world')).toBe('世界')
       expect(archive.get('zh-CN', 'unknown')).toBeUndefined()
 
-      // Reloading from disk preserves entries
       const reloaded = new ItemArchive(file, logger)
       expect(reloaded.size()).toBe(2)
       expect(reloaded.get('zh-CN', 'hello')).toBe('你好')
@@ -86,7 +85,6 @@ describe('ItemArchive', () => {
       const logger = { warn: () => {} }
       const archive = new ItemArchive(file, logger)
 
-      // Write a fake batch file
       const { mkdirSync } = require('node:fs')
       mkdirSync(batchesDir, { recursive: true })
       writeFileSync(join(batchesDir, 'batch1.json'), JSON.stringify({
@@ -145,7 +143,6 @@ describe('ItemArchive', () => {
       expect(stats.byLanguage['zh-CN']).toBe(3)
       expect(stats.byLanguage['ja']).toBe(1)
 
-      // Search by keyword
       const searchResult = archive.list({ search: 'comp' })
       expect(searchResult.total).toBe(1)
       expect(searchResult.items[0]!.translation).toBe('计算机')

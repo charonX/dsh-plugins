@@ -1,4 +1,3 @@
-/** The Jira poller's search mapping and rate-limit handling. */
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { afterAll, describe, expect, test } from 'vitest'
 import { pollJiraIssues } from '../../src/sources/jira-poller.ts'
@@ -17,7 +16,6 @@ const ISSUES = {
   ],
 }
 
-/** One fake Jira answering the search endpoint with the scripted response. */
 async function fakeJiraSearch(status: number, body: unknown, headers: Record<string, string> = {}): Promise<string> {
   const server = createServer((request: IncomingMessage, response) => {
     lastRequest = request

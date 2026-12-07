@@ -240,7 +240,7 @@ describe('dsh-manager owner seams', () => {
 
       const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
       expect(detail.ticket.ownerSessionId).toBe(`dsh-manager-owner-${ticket.id}`)
-      expect(detail.events.some(event => event.code === 'owner-started')).toBe(true)
+      expect(detail.events?.some(event => event.code === 'owner-started')).toBe(true)
       const wt = await ctx.dshManagerExecutor.ticketWorktree({ ticketId: ticket.id })
       expect(wt.worktree?.exists).toBe(true)
 

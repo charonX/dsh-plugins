@@ -22,11 +22,6 @@ export const TOOL_CATEGORIES: Readonly<Record<string, ActionCategory>> = {
   'create_mr_or_pr': 'open-mr',
 }
 
-/**
- * Classify one tool call into its action category.
- * @param toolName - the tool the executor called.
- * @returns the category, or `undefined` when the tool is not an external write.
- */
 export function categorizeTool(toolName: string): ActionCategory | undefined {
   return TOOL_CATEGORIES[toolName]
 }

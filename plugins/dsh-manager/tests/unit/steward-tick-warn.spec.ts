@@ -1,4 +1,3 @@
-/** Unit tests: a failed Steward tick is reported instead of swallowed silently. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { DshManagerSteward } from '../../src/steward-service.ts'

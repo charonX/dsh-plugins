@@ -6,13 +6,6 @@ export const DEFAULT_TARGET_LANGUAGE = 'zh-CN'
 
 export const TARGET_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru'] as const
 
-/**
- * Native name of each offered language.
- *
- * Language names are not translated: a reader looking for their own language
- * should recognize it in the selector, and the model prompt needs a name next
- * to the bare tag so a weak route cannot mistake the tag for the source text.
- */
 export const LANGUAGE_LABELS: Readonly<Record<string, string>> = {
   'zh-CN': '简体中文',
   'zh-TW': '繁體中文',
@@ -142,7 +135,6 @@ export interface RequestAuditItem {
 export type RequestCacheStatus = 'full_cache' | 'partial_cache' | 'model_only' | 'error'
 
 export interface RequestAuditRecord {
-  /** Unique request trace id. */
   readonly id: string
   /** Epoch milliseconds when the request arrived. */
   readonly timestamp: number
@@ -175,7 +167,6 @@ export interface RequestAuditRecord {
 }
 
 export interface AuditSummary {
-  /** Total recorded translation requests. */
   readonly totalRequests: number
   /** Total individual text units processed across all requests. */
   readonly totalItems: number

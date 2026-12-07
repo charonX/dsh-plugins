@@ -1,13 +1,10 @@
-/** The effect queue domain core: state transitions over the store port, in memory. */
 import { describe, expect, test, vi } from 'vitest'
-import { createEffectQueue, type EffectRecord, type EffectStorePort } from '../../src/effects/effect-queue.ts'
+import { createEffectQueue, MissingDelivererError, type EffectRecord, type EffectStorePort } from '../../src/effects/effect-queue.ts'
 
-/** One effect in flight, as the deliverer sees it. */
 type Delivery = { id: string; kind: string; payload: unknown }
 
 const WAIT_OPTS = { timeout: 5_000, interval: 20 } as const
 
-/** Fresh pending record with a stable id for one test scenario. */
 function pendingOf(id: string, overrides: Partial<EffectRecord> = {}): EffectRecord {
   return {
     id,
@@ -22,7 +19,6 @@ function pendingOf(id: string, overrides: Partial<EffectRecord> = {}): EffectRec
   }
 }
 
-/** In-memory store port recording every write for assertions. */
 function memoryStore(records: EffectRecord[] = []): EffectStorePort & { writes: EffectRecord[] } {
   const byId = new Map(records.map(record => [record.id, record]))
   const listeners = new Set<() => void>()
@@ -92,7 +88,6 @@ describe('effect queue', () => {
   })
 
   test('recover re-delivers a record the process crashed before settling', async () => {
-    // The durable record is stuck in-flight; the deliverer never answered.
     const store = memoryStore([pendingOf('crashed', { status: 'in-flight', attempts: 1 })])
     const deliver = vi.fn(async () => {})
     const queue = createEffectQueue({ store, deliver, now: () => 1000 })
@@ -135,7 +130,6 @@ describe('effect queue', () => {
       await handler(delivery)
     })
     const queue = createEffectQueue({ store, deliver: dispatch, backoffMs: () => 5 })
-    // No deliverer registered for 'late' yet: enqueue, let it miss once, then register.
     const id = await queue.enqueue({ kind: 'late', payload: {} })
     await vi.waitFor(() => {
       expect(store.writes.some(record => record.id === id && record.lastError === 'no deliverer for kind: late')).toBe(true)
@@ -168,8 +162,6 @@ describe('effect queue', () => {
       expect(store.writes.some(record => record.id === id && record.lastError === 'no deliverer for kind: late')).toBe(true)
     }, WAIT_OPTS)
 
-    // Wait past the 15ms timer while `clock` is still 1000 (< nextAttemptAt 1015)
-    // so the timer callback runs early; queue must re-arm rather than stall.
     await new Promise(resolve => setTimeout(resolve, 40))
     expect(store.list().find(record => record.id === id)?.status).toBe('pending')
 
@@ -194,10 +186,7 @@ describe('effect queue', () => {
     const writesAfterStop = store.writes.length
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(store.writes.length).toBe(writesAfterStop)
-    // The record stays queryable in its last durable state.
     expect(store.list().find(record => record.id === id)!.attempts).toBe(attemptsAtStop)
   })
 })
 
-/** Import placed last so the table above reads first. */
-import { MissingDelivererError } from '../../src/effects/effect-queue.ts'

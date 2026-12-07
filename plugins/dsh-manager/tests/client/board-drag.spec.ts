@@ -1,4 +1,3 @@
-/** Unit tests for decoding the pool drag payload. */
 import { describe, expect, test } from 'vitest'
 import { POOL_DRAG_TYPE, readPoolDragIds } from '../../src/client/board-drag.ts'
 

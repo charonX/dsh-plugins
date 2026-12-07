@@ -10,7 +10,6 @@ export { isValidTranslation } from './resultValidation.js'
 export type { CachedItemEntry } from './shared/api.js'
 
 export interface TranslateBatchRecord {
-  /** Destination language tag. */
   readonly targetLanguage: string
   /** Provider route that produced the translation. */
   readonly provider: string
@@ -44,7 +43,6 @@ export interface BatchPayload {
   readonly model: string
   readonly items: readonly TranslateItem[]
   readonly results: readonly TranslateItem[]
-  /** Whether the route reasoned while translating. */
   readonly reasoned: boolean
   /** Requests the batch cost: 2 means a copied source text forced a retry. */
   readonly attempts: number
@@ -63,7 +61,6 @@ export interface BatchPayload {
 export interface BatchIdentity {
   /** Semantic recipe identity: a prompt or control change must miss the cache. */
   readonly recipe: string
-  /** Destination language tag. */
   readonly targetLanguage: string
   /** Provider route. */
   readonly provider: string
@@ -85,7 +82,6 @@ export function batchKey(identity: BatchIdentity): string {
   return createHash('sha256').update(canonical).digest('hex')
 }
 
-/** Content-addressed archive of batch payloads. */
 export class BatchArchive {
   constructor(private readonly dir: string, private readonly logger: Logger) {}
 
@@ -121,10 +117,6 @@ export function itemKey(targetLanguage: string, text: string): string {
   return createHash('sha256').update(JSON.stringify([targetLanguage, normalized])).digest('hex')
 }
 
-/**
- * Persistent sentence-level archive loaded into memory for 0ms lookup.
- * Stored at `~/.dsh/immersive-translate/items.json`.
- */
 export class ItemArchive {
   private readonly memory = new Map<string, CachedItemEntry>()
 

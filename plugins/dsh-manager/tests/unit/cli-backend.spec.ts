@@ -1,4 +1,3 @@
-/** Unit tests for converged external CLI delegation bridge & slash-command prompt hoisting. */
 import { describe, expect, test, vi } from 'vitest'
 import {
   buildExternalCliPrompt,
