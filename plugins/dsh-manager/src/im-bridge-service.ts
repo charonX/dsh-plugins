@@ -224,6 +224,8 @@ export class DshManagerIm extends TypertRemoteService {
 
   private latestTakeoverSessionId(ticketId: string, fallbackSessionId?: string): string | undefined {
     if (ticketId === '') return fallbackSessionId
+    const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
+    if (ticket?.ownerSessionId !== undefined) return ticket.ownerSessionId
     const dispatches = this.ctx.dshManagerBoard.dispatchStore().listDispatches()
       .filter(record => record.ticketId === ticketId && record.sessionId !== undefined)
       .sort((left, right) => right.createdAt - left.createdAt)
@@ -397,9 +399,9 @@ export class DshManagerIm extends TypertRemoteService {
         render: (_args, value) => [{ type: 'text', text: value.ok ? `answered ${value.attentionId} (${value.answer})` : `failed: ${String(value.error)}` }],
       },
       async execute(args) {
-        const executor = self.ctx.get('dshManagerExecutor')
-        if (executor === undefined) {
-          return { ok: false, error: 'dshManagerExecutor is not ready' }
+        const owner = self.ctx.get('dshManagerOwner')
+        if (owner === undefined) {
+          return { ok: false, error: 'dshManagerOwner is not ready' }
         }
         const attentionIdArg = typeof args.attentionId === 'string' ? args.attentionId : undefined
         const textArg = typeof args.text === 'string' ? args.text : undefined
@@ -410,7 +412,7 @@ export class DshManagerIm extends TypertRemoteService {
         if (!matched.ok) return { ok: false, error: matched.reason }
         const resolved = resolveAttentionAnswer(matched.attention, args.action as 'approve' | 'reject' | 'answer', textArg)
         if (!resolved.ok) return { ok: false, error: resolved.reason }
-        await executor.answerAttentionWithOrigin({
+        await owner.answerAttentionWithOrigin({
           attentionId: matched.attention.id,
           answer: resolved.answer,
         }, 'im-tool')
@@ -554,7 +556,10 @@ export class DshManagerIm extends TypertRemoteService {
         const workspaceBase = resolvedProjectId === undefined
           ? sessionCwd
           : (self.ctx.get('workspaceRegistry') as { get?: (id: string) => { path?: string } | undefined } | undefined)?.get?.(resolvedProjectId)?.path ?? sessionCwd
-        const resolvedScratchDir = explicitScratch ?? extractScratchTaskDirFromText([scope, acceptanceCriteria].filter(Boolean).join('\n'), workspaceBase)
+        const effectiveBasePath = workspaceBase ?? self.ctx.dshManagerBoard.flowsRoot?.() ?? process.cwd()
+        const resolvedScratchDir = explicitScratch === undefined
+          ? extractScratchTaskDirFromText([scope, acceptanceCriteria].filter(Boolean).join('\n'), effectiveBasePath)
+          : undefined
 
         if (mode === 'inbox') {
           const sources = self.ctx.get('dshManagerSources')
@@ -574,30 +579,44 @@ export class DshManagerIm extends TypertRemoteService {
           }
         }
 
+        const ticketId = `ticket-direct-${crypto.randomUUID()}`
+        const finalScratchDir = explicitScratch !== undefined
+          ? resolveTaskScratchDir({
+              scratchDir: explicitScratch,
+              rootTicketId: ticketId,
+              scope,
+              ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
+              basePath: effectiveBasePath,
+            })
+          : resolvedScratchDir ?? (
+              handoffSessionId !== undefined || workspaceBase !== undefined || self.ctx.dshManagerBoard.flowsRoot?.() !== undefined
+                ? resolveTaskScratchDir({
+                    rootTicketId: ticketId,
+                    scope,
+                    ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
+                    basePath: effectiveBasePath,
+                  })
+                : undefined
+            )
         const ticket = await self.ctx.dshManagerBoard.mintDirectTicket({
+          id: ticketId,
           title,
           scope,
           ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
           ...(resolvedProjectId === undefined ? {} : { projectId: resolvedProjectId }),
           ...(handoffSessionId === undefined ? {} : { handoffSessionId }),
-          ...(resolvedScratchDir === undefined ? {} : { scratchDir: resolvedScratchDir }),
+          ...(finalScratchDir === undefined ? {} : { scratchDir: finalScratchDir }),
           ...(dependsOn !== undefined && dependsOn.length > 0 ? { dependsOn } : {}),
           ...(args.closePolicy === 'auto' ? { closePolicy: 'auto' as const } : {}),
         }, Date.now())
 
-        if (handoffSessionId !== undefined) {
-          const snapshotScratchDir = resolvedScratchDir ?? resolveTaskScratchDir({
-            rootTicketId: ticket.id,
-            scope,
-            ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
-            basePath: workspaceBase ?? process.cwd(),
-          })
+        if (handoffSessionId !== undefined && finalScratchDir !== undefined) {
           try {
             const execSession = (exec as { agent?: { session?: Parameters<typeof extractSourceTurns>[0] } } | undefined)?.agent?.session
             const sourceSession = execSession ?? self.ctx.sessions.get(handoffSessionId as never)
             if (sourceSession !== undefined) {
               writeSourceContext(
-                snapshotScratchDir,
+                finalScratchDir,
                 renderSourceContext({ turns: extractSourceTurns(sourceSession as unknown as Parameters<typeof extractSourceTurns>[0]), sessionId: handoffSessionId }),
               )
             }

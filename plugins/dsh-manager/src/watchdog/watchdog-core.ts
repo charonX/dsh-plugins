@@ -71,6 +71,30 @@ export function watchdogFindings(input: {
   return findings
 }
 
+export interface OwnerWatchTarget {
+  readonly ticketId: string
+  readonly sessionId: string
+  readonly lastActivityAt: number
+}
+
+export function ownerWatchdogFindings(input: {
+  readonly owners: readonly OwnerWatchTarget[]
+  readonly now: number
+  readonly progressTimeoutMs: number
+}): readonly WatchdogFinding[] {
+  const findings: WatchdogFinding[] = []
+  for (const owner of input.owners) {
+    if (input.now - owner.lastActivityAt <= input.progressTimeoutMs) continue
+    findings.push({
+      key: `watchdog:stall:${owner.sessionId}`,
+      ticketId: owner.ticketId,
+      question: `Owner session ${owner.sessionId} on ticket ${owner.ticketId} has made no progress for ${input.now - owner.lastActivityAt} ms.`,
+      details: `watchdog:stall:${owner.sessionId}`,
+    })
+  }
+  return findings
+}
+
 /**
  * Whether one finding is already on the board: a pending attention carrying
  * the finding key in its details. Answered attentions do not dedupe — the

@@ -33,13 +33,11 @@ import { attentionAnswerInputSchema, attentionListInputSchema, type AttentionAns
 import type { NotificationView } from './notifications/notification-core.ts'
 import {
   continueTicketInputSchema,
-  dispatchCancelInputSchema,
-  dispatchListInputSchema,
   dispatchTicketInputSchema,
   ticketChangeDiffInputSchema,
   ticketDetailInputSchema,
   type ContinueTicketInput, type ContinueTicketResult,
-  type DispatchCancelInput, type DispatchListInput, type DispatchTicketInput, type DispatchView,
+  type DispatchTicketInput, type DispatchView,
   type FileDiffView, type TicketChangeDiffInput, type TicketDetailInput, type TicketDetailView,
   type WorktreeInspectionView,
 } from './dispatch/wire-types.ts'
@@ -60,7 +58,6 @@ import {
   flowPresetApplyInputSchema,
   flowSyncPlaybookInputSchema,
   flowUpdateInputSchema,
-  type AgentKindOption,
   type DiscoveredPlaybook,
   type DiscoveredSkill,
   type FlowDef,
@@ -70,7 +67,6 @@ import {
   type FlowPresetApplyInput,
   type FlowSyncPlaybookInput,
   type FlowUpdateInput,
-  type ModelProviderOptions,
 } from './flow/flow-ir.ts'
 import type { TeamConfigStatusView } from './team-config/team-config-core.ts'
 import {
@@ -125,8 +121,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     manualInput: (input: ManualInput) => Promise<RemoteResult<{ readonly threadId: string }>>
     dispatchTicket: (input: DispatchTicketInput) => Promise<RemoteResult<DispatchView>>
     continueTicket: (input: ContinueTicketInput) => Promise<RemoteResult<ContinueTicketResult>>
-    dispatchList: (input: DispatchListInput) => Promise<RemoteResult<{ readonly dispatches: readonly DispatchView[] }>>
-    dispatchCancel: (input: DispatchCancelInput) => Promise<RemoteResult<{ readonly cancelled: boolean; readonly dispatch: DispatchView }>>
     ticketDetail: (input: TicketDetailInput) => Promise<RemoteResult<TicketDetailView>>
     ticketChangeDiff: (input: TicketChangeDiffInput) => Promise<RemoteResult<{ readonly diff?: FileDiffView }>>
     ticketWorktree: (input: TicketDetailInput) => Promise<RemoteResult<{ readonly worktree?: WorktreeInspectionView }>>
@@ -168,8 +162,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly updated: number
       readonly status: TeamConfigStatusView
     }>>
-    modelOptions: () => Promise<RemoteResult<{ readonly providers: readonly ModelProviderOptions[] }>>
-    agentKindOptions: (input?: { readonly refresh?: boolean }) => Promise<RemoteResult<{ readonly kinds: readonly AgentKindOption[] }>>
     teamConfigStatus: () => Promise<RemoteResult<TeamConfigStatusView>>
     teamConfigReload: () => Promise<RemoteResult<TeamConfigStatusView>>
     teamConfigExportYaml: () => Promise<RemoteResult<{ readonly yaml: string; readonly status: TeamConfigStatusView }>>
@@ -770,7 +762,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/dispatchTicket': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -794,7 +786,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/continueTicket': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -817,56 +809,8 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           decode: value => value as ContinueTicketResult,
         },
       },
-      'dshManager/dispatchList': {
-        service: 'dshManagerExecutor',
-        invocation: { kind: 'direct' },
-        parameters: [{
-          name: 'rawInput',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: 'DispatchListInput',
-            create: () => dispatchListInputSchema,
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: 'DispatchListInput',
-            create: () => dispatchListInputSchema,
-          },
-        }],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'DispatchList',
-          create: () => z.any(),
-          decode: value => value as { readonly dispatches: readonly DispatchView[] },
-        },
-      },
-      'dshManager/dispatchCancel': {
-        service: 'dshManagerExecutor',
-        invocation: { kind: 'direct' },
-        parameters: [{
-          name: 'rawInput',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: 'DispatchCancelInput',
-            create: () => dispatchCancelInputSchema,
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: 'DispatchCancelInput',
-            create: () => dispatchCancelInputSchema,
-          },
-        }],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'DispatchCancelResult',
-          create: () => z.any(),
-          decode: value => value as { readonly cancelled: boolean; readonly dispatch: DispatchView },
-        },
-      },
       'dshManager/ticketDetail': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -890,7 +834,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/ticketChangeDiff': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -914,7 +858,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/ticketWorktree': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -938,7 +882,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/ticketWorktreeRemove': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -962,7 +906,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/flowTimeline': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -986,7 +930,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/attentionList': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -1010,7 +954,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
         },
       },
       'dshManager/answerAttention': {
-        service: 'dshManagerExecutor',
+        service: 'dshManagerOwner',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'rawInput',
@@ -1355,34 +1299,6 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
             readonly updated: number
             readonly status: TeamConfigStatusView
           },
-        },
-      },
-      'dshManager/modelOptions': {
-        service: 'dshManagerFlow',
-        invocation: { kind: 'direct' },
-        parameters: [],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'ModelOptions',
-          create: () => z.any(),
-          decode: value => value as { readonly providers: readonly ModelProviderOptions[] },
-        },
-      },
-      'dshManager/agentKindOptions': {
-        service: 'dshManagerFlow',
-        invocation: { kind: 'direct' },
-        parameters: [{
-          name: 'rawInput',
-          source: 'json',
-          acceptsUndefined: true,
-          codec: { mode: 'strict', typeSymbol: 'AgentKindOptionsInput', create: () => z.object({ refresh: z.boolean().optional() }).optional() },
-          strictCodec: { mode: 'strict', typeSymbol: 'AgentKindOptionsInput', create: () => z.object({ refresh: z.boolean().optional() }).optional() },
-        }],
-        result: {
-          mode: 'strict',
-          typeSymbol: 'AgentKindOptions',
-          create: () => z.any(),
-          decode: value => value as { readonly kinds: readonly AgentKindOption[] },
         },
       },
       'dshManager/teamConfigStatus': {

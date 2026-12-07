@@ -139,7 +139,7 @@ export function childFinishedNotice(childName: string, status: string, note: str
     : `\n子代理结论：${note.trim()}`
   return [
     `子代理 \`${childName}\` 已结束（${status}）。`,
-    '读它的结论，决定下一步：继续派节点、用 ask_human 请人确认，或调用 finish_ticket 收尾。',
+    '读它的结论，决定下一步：继续派节点、用 `ask_user` 请人确认，或调用 `finish_ticket` 收尾。',
   ].join('\n') + detail
 }
 

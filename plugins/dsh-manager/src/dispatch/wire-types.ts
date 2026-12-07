@@ -69,19 +69,6 @@ export interface TicketLinkView {
   readonly state: TicketView['state']
 }
 
-export interface JobNodeView {
-  readonly id: string
-  readonly title: string
-  readonly stepId: string
-  readonly optional: boolean
-  readonly humanVerify: boolean
-  readonly status: 'planned' | 'running' | 'done' | 'skipped' | 'failed'
-  readonly attempts: number
-  readonly dispatchCount: number
-  readonly skipReason?: string | undefined
-  readonly summary?: string | undefined
-}
-
 export interface TicketDetailView {
   readonly ticket: TicketView
   readonly dispatches: readonly DispatchView[]
@@ -128,12 +115,6 @@ export const continueTicketInputSchema = zod.object({
 
 export type ContinueTicketInput = zod.infer<typeof continueTicketInputSchema>
 
-export const dispatchListInputSchema = zod.object({
-  ticketId: zod.string().min(1).optional(),
-})
-
-export type DispatchListInput = zod.infer<typeof dispatchListInputSchema>
-
 export const ticketDetailInputSchema = zod.object({
   ticketId: zod.string().min(1),
 })
@@ -169,12 +150,6 @@ export const ticketChangeDiffInputSchema = zod.object({
 })
 
 export type TicketChangeDiffInput = zod.infer<typeof ticketChangeDiffInputSchema>
-
-export const dispatchCancelInputSchema = zod.object({
-  dispatchId: zod.string().min(1),
-})
-
-export type DispatchCancelInput = zod.infer<typeof dispatchCancelInputSchema>
 
 export interface WorktreeInspectionView {
   readonly exists: boolean
