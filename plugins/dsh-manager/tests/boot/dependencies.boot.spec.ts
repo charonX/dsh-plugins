@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
 
@@ -28,12 +28,10 @@ async function writeOverlay(home: string, port: number): Promise<string> {
     '          provider: mock',
     '          model: steward-test',
     '          tickMs: 3600000',
-    '        executor:',
+    '        owner:',
     '          provider: mock',
-    '          model: executor-test',
-    '          maxConcurrent: 2',
-    '          tickMs: 250',
-    '          turnTimeoutMs: 30000',
+    '          model: owner-test',
+    '        executor:',
     `          cwd: ${JSON.stringify(depCwd)}`,
     '',
   ].join('\n'))
@@ -50,24 +48,7 @@ function textResponse(text: string): StreamChunk[] {
   ]
 }
 
-function toolCallsResponse(calls: { name: string; args: unknown }[]): StreamChunk[] {
-  return [
-    ...calls.flatMap((call, index) => {
-      const callId = ToolCallId(`call-${index + 1}`)
-      const argumentsJson = JSON.stringify(call.args)
-      return [
-        { type: 'block-start', index, blockType: 'tool-call' } as StreamChunk,
-        { type: 'tool-call-delta', index, id: callId, name: call.name, argumentsDelta: argumentsJson } as StreamChunk,
-        { type: 'block-end', index, block: { type: 'tool-call', id: callId, name: call.name, arguments: argumentsJson } } as StreamChunk,
-      ]
-    }),
-    { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } },
-    { type: 'finish', reason: { kind: 'tool-calls' } },
-  ]
-}
-
 class ReadyAdapter extends LlmAdapter {
-  readonly dispatchedPrompts: string[] = []
   override resolveModel(provider: string, model: string) {
     return Promise.resolve({ provider, id: model, name: model })
   }
@@ -77,17 +58,11 @@ class ReadyAdapter extends LlmAdapter {
       for (const c of textResponse('done')) yield c
       return
     }
-    const tail = JSON.stringify(options.messages.slice(-2))
     if (JSON.stringify(last).includes('Generate the session title')) {
       for (const c of textResponse('Title')) yield c
       return
     }
-    if (last.role === 'user' && tail.includes('工单 ticket-')) {
-      this.dispatchedPrompts.push(tail)
-      for (const c of toolCallsResponse([{ name: 'submit_report', args: { kind: 'ready', message: 'finished stage cleanly' } }])) yield c
-      return
-    }
-    for (const c of textResponse('done')) yield c
+    for (const c of textResponse('finished stage cleanly')) yield c
   }
 }
 
@@ -114,17 +89,10 @@ test('blocks dependent tickets until prerequisite ends or dependency is manually
   })
   try {
     await waitUntilService(ctx, 'dshManagerBoard')
-    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerOwner')
     ctx.llm.registerAdapter(['mock'], adapter)
 
     const now = Date.now()
-    const { flow } = await ctx.dshManagerFlow.flowAdd({
-      name: 'Dev Flow',
-      when: 'Implement approved work',
-      body: '',
-      workspaceMode: 'in-place',
-      steps: [{ id: 'impl', name: 'Implementer', skills: [], goal: 'Implement and report ready.' }],
-    })
     const ticketA = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Cleanup legacy settings',
       scope: 'board settings cleanup',
@@ -139,74 +107,34 @@ test('blocks dependent tickets until prerequisite ends or dependency is manually
       scope: 'sound picker',
       dependsOn: [ticketB.id],
     }, now + 2)
-    await ctx.dshManagerBoard.annotateFlow(ticketB.id, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 0,
-      stageCount: 1,
-    })
-    await ctx.dshManagerBoard.annotateFlow(ticketC.id, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 0,
-      stageCount: 1,
-    })
 
-    // Direct dispatch of blocked ticketB is rejected cleanly.
-    await expect(ctx.dshManagerExecutor.dispatchTicket({ ticketId: ticketB.id })).rejects.toThrow(/waiting on unresolved dependencies/i)
+    await expect(ctx.dshManagerOwner.dispatchTicket({ ticketId: ticketB.id })).rejects.toThrow(/waiting on unresolved dependencies/i)
 
-    // Board projection reflects waitingOn for B and C.
     const viewB = ctx.dshManagerBoard.ticketView(ticketB.id)
     expect(viewB?.waitingOn?.map(dep => dep.id)).toEqual([ticketA.id])
 
-    // Dispatch ticketA; B must stay queued/todo until A finishes.
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: ticketA.id })
+    await ctx.dshManagerOwner.dispatchTicket({ ticketId: ticketA.id })
     await vi.waitFor(async () => {
-      const detailA = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticketA.id })
-      expect(detailA.dispatches[0]?.outcome).toBe('ready')
+      const detailA = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticketA.id })
+      expect(detailA.ticket.ownerSessionId).toBe(`dsh-manager-owner-${ticketA.id}`)
     }, { timeout: 20_000 })
     expect(ctx.dshManagerBoard.ticketView(ticketB.id)?.state).toBe('todo')
 
-    // Ending ticketA wakes Executor.pump() and automatically dispatches ticketB!
     await ctx.dshManagerBoard.finishTicket(ticketA.id, Date.now())
     await vi.waitFor(async () => {
-      const detailB = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticketB.id })
-      expect(detailB.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      const detailB = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticketB.id })
+      expect(detailB.ticket.ownerSessionId).toBe(`dsh-manager-owner-${ticketB.id}`)
     }, { timeout: 20_000 })
 
-    // ticketC is still waiting on B (which is running, not ended).
     expect(ctx.dshManagerBoard.ticketView(ticketC.id)?.state).toBe('todo')
     expect(ctx.dshManagerBoard.ticketView(ticketC.id)?.waitingOn?.map(dep => dep.id)).toEqual([ticketB.id])
 
-    // Manually clearing C's prerequisites immediately unblocks & dispatches C.
     const unblocked = await ctx.dshManagerBoard.setTicketDependencies({ ticketId: ticketC.id, dependsOn: [] })
     expect(unblocked.ticket.dependsOn).toBeUndefined()
     expect(unblocked.ticket.waitingOn).toBeUndefined()
     await vi.waitFor(async () => {
-      const detailC = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticketC.id })
-      expect(detailC.dispatches.some(d => d.outcome === 'ready')).toBe(true)
-    }, { timeout: 20_000 })
-
-    // Flow-less (single-step fallback) tickets with dependsOn must also wake
-    // when their prerequisite ends or dependencies are cleared.
-    const directRoot = await ctx.dshManagerBoard.mintDirectTicket({
-      title: 'Flowless root task',
-      scope: 'root step',
-    }, now + 10)
-    const directChild = await ctx.dshManagerBoard.mintDirectTicket({
-      title: 'Flowless child task',
-      scope: 'dependent single-step fallback',
-      dependsOn: [directRoot.id],
-    }, now + 11)
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: directRoot.id })
-    await vi.waitFor(async () => {
-      const detailRoot = await ctx.dshManagerExecutor.ticketDetail({ ticketId: directRoot.id })
-      expect(detailRoot.dispatches[0]?.outcome).toBe('ready')
-    }, { timeout: 20_000 })
-    await ctx.dshManagerBoard.finishTicket(directRoot.id, Date.now())
-    await vi.waitFor(async () => {
-      const detailChild = await ctx.dshManagerExecutor.ticketDetail({ ticketId: directChild.id })
-      expect(detailChild.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      const detailC = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticketC.id })
+      expect(detailC.ticket.ownerSessionId).toBe(`dsh-manager-owner-${ticketC.id}`)
     }, { timeout: 20_000 })
   } finally {
     await ctx.fiber.dispose()

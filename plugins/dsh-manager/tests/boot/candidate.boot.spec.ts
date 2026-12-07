@@ -158,17 +158,13 @@ test(
     const fallback = await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)
     expect(fallback).toBeTypeOf('string')
     expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(fallback)
-    // The playbook is annotated as a one-stage pipeline so stage-aware surfaces stay live.
-    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow).toMatchObject({
-      pipelineId: fallback, stageIndex: 0, stageCount: 1,
-    })
+    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow).toBeUndefined()
     // Already bound: the fallback never overwrites an explicit choice.
     expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(fallback)
     const other = ctx.dshManagerFlow.list().find(flow => flow.enabled && flow.id !== fallback)
     expect(other).toBeDefined()
     await ctx.dshManagerSteward.bindPlaybook(tickets[0]!.id, other!.id)
     expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.playbookId).toBe(other!.id)
-    expect(ctx.dshManagerBoard.ticketRecord(tickets[0]!.id)?.flow?.pipelineId).toBe(other!.id)
     expect(await ctx.dshManagerSteward.ensurePlaybook(tickets[0]!.id)).toBe(other!.id)
     expect((await ctx.dshManagerBoard.summary()).columns.find(column => column.id === 'inbox')?.count).toBe(1)
     const decisions = await ctx.dshManagerSteward.listDecisions()

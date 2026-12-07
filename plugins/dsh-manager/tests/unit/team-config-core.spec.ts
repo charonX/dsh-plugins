@@ -160,6 +160,7 @@ describe('team-config-core (Flow IR v3)', () => {
     const parsed = parseTeamConfigYaml(yaml, 100)
     expect(parsed.flows).toHaveLength(1)
     expect(parsed.flows[0]?.steps).toEqual([])
+    expect(parsed.flows[0]?.workspaceMode).toBe('auto')
     expect(parsed.flows[0]?.requiresVerdict).toBe(false)
     expect(parsed.flows[0]?.body).toContain('# 只读排查 Playbook')
 

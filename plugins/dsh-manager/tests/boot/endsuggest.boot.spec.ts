@@ -164,7 +164,7 @@ test(
     const ctx = await bootTestProfile({
       binName: 'dsh-manager-test', profile: 'web', overlayPaths: [join(home, 'endsuggest.patch.yml')], home,
     })
-    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerOwner')
     await waitUntilService(ctx, 'dshManagerSteward')
     ctx.llm.registerAdapter(['mock'], adapter)
 
@@ -197,7 +197,7 @@ test(
     // The Steward marks 建议结束: a suggest-end attention appears, the ticket
     // lifts into 待人工, and it is not ended.
     await ctx.dshManagerSteward.runEndSuggestions()
-    const attentions = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket.id })).attentions
+    const attentions = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket.id })).attentions
     expect(attentions).toHaveLength(1)
     expect(attentions[0]?.kind).toBe('suggest-end')
     expect(attentions[0]?.status).toBe('pending')
@@ -210,10 +210,10 @@ test(
 
     // The suggestion is not repeated for the same ticket.
     await ctx.dshManagerSteward.runEndSuggestions()
-    expect((await ctx.dshManagerExecutor.attentionList({ ticketId: ticket.id })).attentions).toHaveLength(1)
+    expect((await ctx.dshManagerOwner.attentionList({ ticketId: ticket.id })).attentions).toHaveLength(1)
 
     // The user confirms: only then does the ticket end.
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: attentions[0]!.id, answer: 'confirmed' })
+    await ctx.dshManagerOwner.answerAttention({ attentionId: attentions[0]!.id, answer: 'confirmed' })
     await vi.waitFor(async () => {
       expect(ctx.dshManagerBoard.ticketRecord(ticket.id)?.state).toBe('ended')
     }, { timeout: 15_000 })

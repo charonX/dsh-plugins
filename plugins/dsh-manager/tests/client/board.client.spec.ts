@@ -53,7 +53,6 @@ async function mountBoard(
     ticketDetail?: ReturnType<typeof vi.fn>
     ticketChangeDiff?: ReturnType<typeof vi.fn>
     dispatchTicket?: ReturnType<typeof vi.fn>
-    dispatchCancel?: ReturnType<typeof vi.fn>
     setTicketDependencies?: ReturnType<typeof vi.fn>
     closeTicket?: ReturnType<typeof vi.fn>
     ticketWorktree?: ReturnType<typeof vi.fn>
@@ -85,7 +84,6 @@ async function mountBoard(
       ticketDetail: extras.ticketDetail ?? vi.fn().mockResolvedValue({ ok: false, error: { code: 'gateway/internal', message: 'unused' } }),
       ticketChangeDiff: extras.ticketChangeDiff ?? vi.fn().mockResolvedValue({ ok: false, error: { code: 'gateway/internal', message: 'unused' } }),
       ...(extras.dispatchTicket === undefined ? {} : { dispatchTicket: extras.dispatchTicket }),
-      ...(extras.dispatchCancel === undefined ? {} : { dispatchCancel: extras.dispatchCancel }),
       ...(extras.setTicketDependencies === undefined ? {} : { setTicketDependencies: extras.setTicketDependencies }),
       ...(extras.closeTicket === undefined ? {} : { closeTicket: extras.closeTicket }),
       ...(extras.ticketWorktree === undefined ? {} : { ticketWorktree: extras.ticketWorktree }),
@@ -1310,19 +1308,18 @@ describe('board navigation entry', () => {
   })
 })
 
-describe('ticket detail activity, cancellation, and worktree diff/cleanup', () => {
-  test('renders structured activity, cancels a running dispatch, previews worktree diff, and removes worktree', async () => {
-    let running = true
+describe('ticket detail activity and worktree diff/cleanup', () => {
+  test('renders structured activity, previews worktree diff, and removes worktree once ended', async () => {
     let worktreeExists = true
     const ticketDetail = vi.fn().mockImplementation(async () => ({
       ok: true,
       value: {
-        ticket: ticketOf({ id: 'ticket-ext', title: 'Run external CLI', state: running ? 'running' : 'ended' }),
+        ticket: ticketOf({ id: 'ticket-ext', title: 'Run external CLI', state: 'ended', ownerSessionId: 'dsh-manager-owner-ticket-ext' }),
         dispatches: [{
           id: 'disp-1',
           ticketId: 'ticket-ext',
-          state: running ? 'running' : 'ended',
-          ...(running ? {} : { outcome: 'interrupted' }),
+          state: 'ended',
+          outcome: 'ready',
           agentKind: 'claude-code',
           reports: [
             {
@@ -1341,10 +1338,6 @@ describe('ticket detail activity, cancellation, and worktree diff/cleanup', () =
         followUps: [],
       },
     }))
-    const dispatchCancel = vi.fn().mockImplementation(async () => {
-      running = false
-      return { ok: true, value: { cancelled: true, dispatch: { id: 'disp-1', ticketId: 'ticket-ext', state: 'ended', outcome: 'interrupted', reports: [], createdAt: 1, updatedAt: 20 } } }
-    })
     const ticketWorktree = vi.fn().mockImplementation(async () => ({
       ok: true,
       value: {
@@ -1365,12 +1358,12 @@ describe('ticket detail activity, cancellation, and worktree diff/cleanup', () =
     })
 
     const { runtime, view } = await mountBoard(
-      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ running: 1 }) }),
+      vi.fn().mockResolvedValue({ ok: true, value: summaryOf({ ended: 1 }) }),
       vi.fn().mockResolvedValue({
         ok: true,
-        value: { tickets: [ticketOf({ id: 'ticket-ext', title: 'Run external CLI', state: 'running' })] },
+        value: { tickets: [ticketOf({ id: 'ticket-ext', title: 'Run external CLI', state: 'ended', ownerSessionId: 'dsh-manager-owner-ticket-ext' })] },
       }),
-      { ticketDetail, dispatchCancel, ticketWorktree, ticketWorktreeRemove },
+      { ticketDetail, ticketWorktree, ticketWorktreeRemove },
     )
     await vi.waitFor(() => {
       expect(view.container.textContent).toContain('Run external CLI')
@@ -1388,18 +1381,9 @@ describe('ticket detail activity, cancellation, and worktree diff/cleanup', () =
     fireEvent.click(view.view.getByRole('button', { name: 'Show diff' }))
     expect(view.container.textContent).toContain('+console.log("ok")')
 
-    // Worktree remove is disabled while dispatch is still running; cancel it first.
     const removeBtn = view.view.getByRole('button', { name: 'Remove worktree' }) as HTMLButtonElement
-    expect(removeBtn.disabled).toBe(true)
-    fireEvent.click(view.view.getByRole('button', { name: 'Cancel turn' }))
-    await vi.waitFor(() => {
-      expect(dispatchCancel).toHaveBeenCalledWith({ dispatchId: 'disp-1' })
-      expect(view.container.textContent).toContain('Interrupted')
-    })
-    await vi.waitFor(() => {
-      expect((view.view.getByRole('button', { name: 'Remove worktree' }) as HTMLButtonElement).disabled).toBe(false)
-    })
-    fireEvent.click(view.view.getByRole('button', { name: 'Remove worktree' }))
+    expect(removeBtn.disabled).toBe(false)
+    fireEvent.click(removeBtn)
     await vi.waitFor(() => {
       expect(ticketWorktreeRemove).toHaveBeenCalledWith({ ticketId: 'ticket-ext' })
       expect(view.container.textContent).toContain('No worktree present for this ticket.')

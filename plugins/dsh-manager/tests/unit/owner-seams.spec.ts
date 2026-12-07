@@ -10,7 +10,6 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { DshManagerBoard } from '../../src/index.ts'
 import { DshManagerEffects } from '../../src/effects-service.ts'
-import { DshManagerExecutor } from '../../src/executor-service.ts'
 import { DshManagerFlow } from '../../src/flow-service.ts'
 import { DshManagerIm } from '../../src/im-bridge-service.ts'
 import { DshManagerNotifications } from '../../src/notifications-service.ts'
@@ -203,9 +202,8 @@ async function bootHarnessBoard(baseDir: string, followed: { sessionId: string; 
   await ctx.plugin(DshManagerBoard, { flowsCwd: workspacePath })
   await ctx.plugin(DshManagerOwner)
   await ctx.plugin(DshManagerSteward, { tickMs: 60_000 })
-  await ctx.plugin(DshManagerExecutor, { tickMs: 60_000, cwd: workspacePath })
   await ctx.plugin(DshManagerIm)
-  const required = ['storageDomain', 'dshManagerConnections', 'dshManagerSources', 'dshManagerBoard', 'dshManagerOwner', 'dshManagerExecutor', 'dshManagerSteward', 'dshManagerIm']
+  const required = ['storageDomain', 'dshManagerConnections', 'dshManagerSources', 'dshManagerBoard', 'dshManagerOwner', 'dshManagerSteward', 'dshManagerIm']
   const deadline = Date.now() + 2_000
   while (required.some(k => ctx.get(k as never) === undefined)) {
     if (Date.now() > deadline) {
@@ -238,10 +236,10 @@ describe('dsh-manager owner seams', () => {
         expect(view?.ownerPhase).toBe('awaiting_children')
       }, { timeout: 5_000 })
 
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticket.id })
       expect(detail.ticket.ownerSessionId).toBe(`dsh-manager-owner-${ticket.id}`)
       expect(detail.events?.some(event => event.code === 'owner-started')).toBe(true)
-      const wt = await ctx.dshManagerExecutor.ticketWorktree({ ticketId: ticket.id })
+      const wt = await ctx.dshManagerOwner.ticketWorktree({ ticketId: ticket.id })
       expect(wt.worktree?.exists).toBe(true)
 
       const ask = await askAttention(ctx.dshManagerBoard.attentionStore(), {
@@ -250,16 +248,15 @@ describe('dsh-manager owner seams', () => {
         question: '请选择方案 A 或 B？',
       }, Date.now())
 
-      await ctx.dshManagerExecutor.answerAttention({ attentionId: ask.id, answer: '选 A' })
+      await ctx.dshManagerOwner.answerAttention({ attentionId: ask.id, answer: '选 A' })
       await new Promise(r => setTimeout(r, 50))
 
-      const dispatches = (await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket.id })).dispatches
-      expect(dispatches).toHaveLength(0)
+      expect(detail.dispatches).toHaveLength(0)
       expect(followed.some(f => f.sessionId === `dsh-manager-owner-${ticket.id}` && f.text.includes('选 A'))).toBe(true)
 
-      const cont = await ctx.dshManagerExecutor.continueTicket({ ticketId: ticket.id, text: '补充跑一下 smoke' })
+      const cont = await ctx.dshManagerOwner.continueTicket({ ticketId: ticket.id, text: '补充跑一下 smoke' })
       expect(cont.ok).toBe(true)
-      expect((await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket.id })).dispatches).toHaveLength(0)
+      expect((await ctx.dshManagerOwner.ticketDetail({ ticketId: ticket.id })).dispatches).toHaveLength(0)
       expect(followed.some(f => f.sessionId === `dsh-manager-owner-${ticket.id}` && f.text.includes('补充跑一下 smoke'))).toBe(true)
 
       const taskScratch = join(workspacePath, 'scratch', 'tasks', ticket.id)
@@ -269,26 +266,26 @@ describe('dsh-manager owner seams', () => {
       await new Promise(r => setTimeout(r, 20))
       expect(ctx.dshManagerBoard.ticketView(ticket.id)?.ownerPhase).toBe('closed')
 
-      const pendingClose = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket.id })).attentions
+      const pendingClose = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket.id })).attentions
         .find(a => a.status === 'pending')
       expect(pendingClose?.kind).toBe('review')
 
-      await ctx.dshManagerExecutor.answerAttention({ attentionId: pendingClose!.id, answer: 'rejected: 补充一条边界用例' })
+      await ctx.dshManagerOwner.answerAttention({ attentionId: pendingClose!.id, answer: 'rejected: 补充一条边界用例' })
       expect(ctx.dshManagerBoard.ticketView(ticket.id)?.state).not.toBe('ended')
       expect(followed.some(f => f.sessionId === `dsh-manager-owner-${ticket.id}` && f.text.includes('补充一条边界用例'))).toBe(true)
 
       const finishedAgain = await ctx.dshManagerOwner.finishTicketFromOwner(ticket.id, 'done v2')
       expect(finishedAgain.closed).toBe(false)
-      const pendingClose2 = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket.id })).attentions
+      const pendingClose2 = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket.id })).attentions
         .find(a => a.status === 'pending')
       expect(pendingClose2?.kind).toBe('review')
 
-      await ctx.dshManagerExecutor.answerAttention({ attentionId: pendingClose2!.id, answer: 'approved' })
+      await ctx.dshManagerOwner.answerAttention({ attentionId: pendingClose2!.id, answer: 'approved' })
       expect(ctx.dshManagerBoard.ticketView(ticket.id)?.state).toBe('ended')
-      expect((await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket.id })).dispatches).toHaveLength(0)
-      const endedDetail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
+      const endedDetail = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticket.id })
+      expect(endedDetail.dispatches).toHaveLength(0)
       expect(endedDetail.ticket.state).toBe('ended')
-      const removedWt = await ctx.dshManagerExecutor.ticketWorktreeRemove({ ticketId: ticket.id })
+      const removedWt = await ctx.dshManagerOwner.ticketWorktreeRemove({ ticketId: ticket.id })
       expect(typeof removedWt.removed).toBe('boolean')
 
       const ticketToAbort = await ctx.dshManagerBoard.mintDirectTicket({
@@ -353,7 +350,7 @@ describe('dsh-manager owner seams', () => {
       await vi.waitFor(() => {
         expect(ctx.dshManagerBoard.ticketRecord(clearedDep.id)?.ownerSessionId).toBe(`dsh-manager-owner-${clearedDep.id}`)
       }, { timeout: 10_000 })
-      expect((await ctx.dshManagerExecutor.dispatchList({ ticketId: clearedDep.id })).dispatches).toHaveLength(0)
+      expect((await ctx.dshManagerOwner.ticketDetail({ ticketId: clearedDep.id })).dispatches).toHaveLength(0)
 
       await writeFile(join(workspacePath, 'scratch', 'tasks', upstream.id, 'verdict.md'), 'VERDICT: PASS\nok\n', 'utf8')
       await ctx.dshManagerBoard.finishTicket(upstream.id, Date.now())
@@ -363,7 +360,7 @@ describe('dsh-manager owner seams', () => {
         expect(down?.ownerSessionId).toBe(`dsh-manager-owner-${downstream.id}`)
         expect(down?.worktree?.path).toBeDefined()
       }, { timeout: 10_000 })
-      expect((await ctx.dshManagerExecutor.dispatchList({ ticketId: downstream.id })).dispatches).toHaveLength(0)
+      expect((await ctx.dshManagerOwner.ticketDetail({ ticketId: downstream.id })).dispatches).toHaveLength(0)
       await vi.waitFor(() => {
         expect(ctx.dshManagerBoard.ticketView(downstream.id)?.ownerPhase).toBe('awaiting_children')
         expect(ctx.dshManagerBoard.ticketView(clearedDep.id)?.ownerPhase).toBe('awaiting_children')
@@ -502,7 +499,7 @@ describe('dsh-manager owner seams', () => {
         question: 'owner 已完成，验收并关闭工单？',
       }, Date.now())
 
-      const view = await ctx.dshManagerExecutor.answerAttention({
+      const view = await ctx.dshManagerOwner.answerAttention({
         attentionId: closeAtt.id,
         answer: '关闭吧',
       })
@@ -526,7 +523,7 @@ describe('dsh-manager owner seams', () => {
         question: 'owner 已完成，验收并关闭工单？',
       }, Date.now())
 
-      await expect(ctx.dshManagerExecutor.answerAttention({
+      await expect(ctx.dshManagerOwner.answerAttention({
         attentionId: failAtt.id,
         answer: '请补充回归测试',
       })).rejects.toThrow(/SessionAlreadyOwnedError|already owned/i)
@@ -539,7 +536,7 @@ describe('dsh-manager owner seams', () => {
       const timelineAfterFail = ctx.dshManagerBoard.timelineStore().getTimeline(ticketRework.id)
       expect(timelineAfterFail?.events.some(e => e.id === `attention:${failAtt.id}:answered`)).toBe(false)
 
-      await ctx.dshManagerExecutor.answerAttention({
+      await ctx.dshManagerOwner.answerAttention({
         attentionId: failAtt.id,
         answer: '关闭吧',
       })
@@ -623,16 +620,152 @@ describe('dsh-manager owner seams', () => {
         throw new Error('must not recreate already-owned session')
       }
 
-      const result = await ctx.dshManagerOwner.continueTicket(ticket.id, '请继续完成检查')
-      expect(result.phase).toBe('running')
+      const result = await ctx.dshManagerOwner.continueTicket({ ticketId: ticket.id, text: '请继续完成检查' })
+      expect(result.ok).toBe(true)
       expect(followed.some(entry => entry.sessionId === sessionId && entry.text.includes('请继续完成检查'))).toBe(true)
-      expect(registeredToolNames).toEqual(expect.arrayContaining(['ask_user', 'select_playbook', 'finish_ticket']))
+      expect(registeredToolNames).toEqual(expect.arrayContaining(['ask_user', 'select_playbook', 'finish_ticket', 'check_branch_rebase']))
       expect(setCwdCalls).toContain(realpathSync(worktreeDir))
       const grantsAfterFirst = grantSpy.mock.calls.length
       expect(grantsAfterFirst).toBeGreaterThanOrEqual(1)
 
-      await ctx.dshManagerOwner.continueTicket(ticket.id, '第二次追问')
+      await ctx.dshManagerOwner.continueTicket({ ticketId: ticket.id, text: '第二次追问' })
       expect(grantSpy.mock.calls.length).toBe(grantsAfterFirst)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 30_000)
+
+  test('CLEANUP: session/event updates Turn 2+ owner-state & timeline, abort drains Agent[] subagents with AgentCancelCause, interrupted ticket continues, ticketDetail uses sessionQuery, and auto-close finish does not deadlock', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'owner-cleanup-seams-'))
+    tempDirs.push(dir)
+    const followed: { sessionId: string; text: string }[] = []
+    const { ctx, workspacePath } = await bootHarnessBoard(dir, followed)
+    try {
+      const drainedIds: string[][] = []
+      ;(ctx as unknown as { provide(name: string, val: unknown): void }).provide('subagents', {
+        drainDescendants: async (parents: readonly { id?: unknown }[]) => {
+          for (const parent of parents) {
+            if (typeof parent !== 'object' || parent === null || typeof parent.id !== 'string') {
+              throw new TypeError(`drainDescendants expects Agent[], received ${String(parent)}`)
+            }
+          }
+          drainedIds.push(parents.map(parent => String(parent.id)))
+        },
+      })
+      const ticket = await ctx.dshManagerBoard.mintDirectTicket({
+        title: '只读跟踪 Turn 2+ 事件与子代理清理',
+        scope: '只读分析，不修改代码',
+        projectId: 'proj-1',
+      }, Date.now())
+      await ctx.dshManagerOwner.startTicket(ticket.id)
+      const sessionId = `dsh-manager-owner-${ticket.id}`
+      const scratchDir = join(workspacePath, 'scratch', 'tasks', ticket.id)
+      await vi.waitFor(() => {
+        expect(ctx.dshManagerBoard.ticketView(ticket.id)?.ownerPhase).toBe('awaiting_children')
+      }, { timeout: 5_000 })
+
+      const sess = ctx.sessions.get(sessionId as never) as unknown as { id: string; snapshotEvents: () => unknown[] }
+      const turn2Events = [
+        { type: 'turn/start', seq: 10, time: Date.now(), data: { turn: 2 } },
+        { type: 'assistant/message', seq: 11, time: Date.now() + 1, data: { message: { content: [{ type: 'text', text: '收到子代理结论，开始复查。' }] } } },
+        { type: 'tool/call', seq: 12, time: Date.now() + 2, data: { name: 'tool_fs_read', arguments: '{"path":"README.md"}' } },
+        { type: 'deliverables/presented', seq: 13, time: Date.now() + 3, data: { turn: 2, files: [{ path: 'scratch/report.md', description: 'audit note' }] } },
+        { type: 'turn/end', seq: 14, time: Date.now() + 4, data: { reason: { kind: 'error', error: { message: 'upstream rate limit' } } } },
+      ]
+      sess.snapshotEvents = () => turn2Events
+      ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', sess, turn2Events[0])
+      await vi.waitFor(async () => {
+        const raw = await readFile(join(scratchDir, 'owner-state.json'), 'utf8')
+        expect(raw).toContain('"phase": "running"')
+        expect(raw).toContain('"turnCount": 2')
+      }, { timeout: 5_000 })
+
+      for (const evt of turn2Events.slice(1)) {
+        ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', sess, evt)
+      }
+      await vi.waitFor(async () => {
+        const raw = await readFile(join(scratchDir, 'owner-state.json'), 'utf8')
+        expect(raw).toContain('"phase": "interrupted"')
+        expect(raw).toContain('upstream rate limit')
+      }, { timeout: 5_000 })
+
+      // F-03: interrupted tickets enter `attention` with 0 pending attentions and must remain resumable via continueTicket.
+      expect(ctx.dshManagerBoard.ticketRecord(ticket.id)?.state).toBe('attention')
+      const resumedInterrupted = await ctx.dshManagerOwner.continueTicket({ ticketId: ticket.id, text: '限流已恢复，请继续' })
+      expect(resumedInterrupted.ok).toBe(true)
+      expect(followed.some(f => f.sessionId === sessionId && f.text.includes('限流已恢复'))).toBe(true)
+
+      // F-13: ticketDetail reads deliverables from sessionQuery without calling live snapshotEvents().
+      const snapshotSpy = vi.spyOn(sess, 'snapshotEvents')
+      let observeCalls = 0
+      ;(ctx as unknown as { provide(name: string, val: unknown): void }).provide('sessionQuery', {
+        observeSession: async (targetId: string) => {
+          observeCalls += 1
+          return {
+            events: targetId === sessionId ? turn2Events : [],
+            [Symbol.dispose]: () => {},
+          }
+        },
+      })
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticket.id })
+      expect(observeCalls).toBeGreaterThanOrEqual(1)
+      expect(snapshotSpy).not.toHaveBeenCalled()
+      expect(detail.deliverables.some(d => d.sessionId === sessionId && d.path === 'scratch/report.md')).toBe(true)
+      expect(detail.events?.some(e => e.kind === 'assistant' && e.body.includes('收到子代理结论'))).toBe(true)
+
+      await expect(ctx.dshManagerOwner.continueOwnerSession(ticket.id, '   ')).rejects.toThrow(/empty/i)
+
+      // F-01: closeTicket invokes cancel with valid AgentCancelCause and drains Agent[] roots.
+      const cancelCauses: unknown[] = []
+      const liveHandle = (ctx.dshManagerOwner as unknown as { live: Map<string, { agent: { cancel?: (cause: unknown) => void } }> }).live.get(sessionId)
+      if (liveHandle !== undefined) {
+        liveHandle.agent.cancel = (cause: unknown) => { cancelCauses.push(cause) }
+      }
+      await ctx.dshManagerBoard.closeTicket({ ticketId: ticket.id, reason: 'done' })
+      expect(drainedIds.some(ids => ids.includes(sessionId))).toBe(true)
+      expect(cancelCauses.length).toBeGreaterThanOrEqual(1)
+      expect(cancelCauses[0]).toEqual({ kind: 'hook', reason: 'done' })
+      const closedRaw = await readFile(join(scratchDir, 'owner-state.json'), 'utf8')
+      expect(closedRaw).toContain('"phase": "closed"')
+
+      // F-02: auto-close finish_ticket inside an active turn must not deadlock on handle.dispose().
+      const autoTicket = await ctx.dshManagerBoard.mintDirectTicket({
+        title: 'Auto-close non-deadlock',
+        scope: '只读验证 auto-close 收尾不自锁',
+        projectId: 'proj-1',
+        closePolicy: 'auto',
+      }, Date.now() + 10)
+      const autoSessionId = `dsh-manager-owner-${autoTicket.id}`
+      let releaseIdle!: () => void
+      let disposedWhileRunning = false
+      const originalCreate = (ctx.agents as unknown as { create: (opts: unknown) => Promise<{ agent: unknown; dispose: () => Promise<void> }> }).create
+      ;(ctx.agents as unknown as { create: (opts: unknown) => Promise<unknown> }).create = async (opts: unknown) => {
+        const handle = await originalCreate(opts)
+        if ((opts as { sessionId?: string }).sessionId === autoSessionId) {
+          const idleBarrier = new Promise<void>(resolve => { releaseIdle = resolve })
+          ;(handle.agent as { whenIdle: () => Promise<void> }).whenIdle = () => idleBarrier
+          const origDispose = handle.dispose
+          handle.dispose = async () => {
+            disposedWhileRunning = true
+            await idleBarrier
+            await origDispose()
+          }
+        }
+        return handle
+      }
+      await ctx.dshManagerOwner.startTicket(autoTicket.id)
+      const autoScratch = join(workspacePath, 'scratch', 'tasks', autoTicket.id)
+      await writeFile(join(autoScratch, 'verdict.md'), 'VERDICT: PASS\nverified cleanly\n', 'utf8')
+      const finishPromise = ctx.dshManagerOwner.finishTicketFromOwner(autoTicket.id, 'auto closed cleanly')
+      const raceResult = await Promise.race([
+        finishPromise.then(res => ({ kind: 'finished' as const, res })),
+        new Promise<{ kind: 'timeout' }>(resolve => { setTimeout(() => resolve({ kind: 'timeout' }), 1500) }),
+      ])
+      expect(raceResult.kind).toBe('finished')
+      if (raceResult.kind === 'finished') expect(raceResult.res.closed).toBe(true)
+      expect(disposedWhileRunning).toBe(false)
+      releaseIdle()
+      await vi.waitFor(() => { expect(disposedWhileRunning).toBe(true) }, { timeout: 5_000 })
     } finally {
       await ctx.fiber.dispose()
     }

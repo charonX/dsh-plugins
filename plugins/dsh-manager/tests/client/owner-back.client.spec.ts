@@ -31,7 +31,7 @@ function dshManagerStubs(): Record<string, unknown> {
     ...Object.fromEntries([
       'ticketDetail', 'ticketChangeDiff', 'answerAttention', 'acceptCandidate', 'evalRequeue',
       'manualInput', 'connectionTest', 'mappingList', 'triggerList', 'stewardStatus', 'flowList',
-      'imSettings', 'teamConfigStatus', 'teamConfigReload', 'dispatchTicket', 'dispatchCancel',
+      'imSettings', 'teamConfigStatus', 'teamConfigReload', 'dispatchTicket',
       'closeTicket', 'ticketWorktree', 'ticketWorktreeRemove', 'setTicketDependencies',
     ].map(name => [name, emptyOk()])),
   }
