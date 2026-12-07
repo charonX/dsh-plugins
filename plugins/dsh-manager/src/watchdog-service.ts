@@ -35,7 +35,9 @@ export class DshManagerWatchdog extends Service {
   static Config: z<WatchdogConfig> = WatchdogConfig
 
   private config: WatchdogConfig
-  private sweeping = false
+  private currentSweep: Promise<readonly AttentionRecord[]> | undefined
+  private nextSweep: Promise<readonly AttentionRecord[]> | undefined
+  private disposed = false
 
   constructor(ctx: Context, config: WatchdogConfig) {
     super(ctx, 'dshManagerWatchdog')
@@ -43,21 +45,40 @@ export class DshManagerWatchdog extends Service {
   }
 
   protected [Service.init](): void {
+    this.disposed = false
     const intervalMs = this.config.intervalMs ?? DEFAULT_INTERVAL_MS
     this.ctx.effect(() => {
       const timer = setInterval(() => { void this.runOnce().catch(() => {}) }, intervalMs)
-      return () => { clearInterval(timer) }
+      return () => {
+        this.disposed = true
+        clearInterval(timer)
+      }
     }, 'dsh-manager: watchdog sweep interval')
   }
 
-  async runOnce(): Promise<readonly AttentionRecord[]> {
-    if (this.sweeping) return []
-    this.sweeping = true
-    try {
-      return await this.runOnceInner()
-    } finally {
-      this.sweeping = false
+  /**
+   * Run one sweep; callers entering mid-sweep coalesce onto a single follow-up
+   * pass so mutations preceding `runOnce()` are never silently skipped.
+   */
+  runOnce(): Promise<readonly AttentionRecord[]> {
+    const startSweep = (): Promise<readonly AttentionRecord[]> => {
+      const run = (this.disposed ? Promise.resolve([]) : this.runOnceInner())
+        .finally(() => {
+          if (this.currentSweep === run) this.currentSweep = undefined
+        })
+      this.currentSweep = run
+      return run
     }
+    if (this.currentSweep === undefined) return startSweep()
+    if (this.nextSweep !== undefined) return this.nextSweep
+    const queued = this.currentSweep
+      .catch((): readonly AttentionRecord[] => [])
+      .then(() => {
+        this.nextSweep = undefined
+        return startSweep()
+      })
+    this.nextSweep = queued
+    return queued
   }
 
   private async runOnceInner(): Promise<readonly AttentionRecord[]> {
