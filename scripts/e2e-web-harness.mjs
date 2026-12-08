@@ -8,10 +8,10 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const TOKEN_QUERY_RE = /([?&]token=)[^&\s"']+/g
 const WEB_READY_URL_RE = /http:\/\/127\.0\.0\.1:(\d+)\/\?token=[A-Za-z0-9._-]+/
@@ -47,9 +47,56 @@ function defaultSourceProfileDir() {
  * Create a temporary `DSH_HOME` whose `profiles/web` links against the current
  * workspace bundles from `sourceProfileDir`, with blank storage/config.
  */
+function discoverWorkspacePlugins(dshRoot) {
+  const overrides = new Map()
+  if (!dshRoot) return overrides
+  const pluginsDir = join(dshRoot, 'plugins')
+  if (!existsSync(pluginsDir)) return overrides
+  for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const pluginDir = join(pluginsDir, entry.name)
+    const pkgPath = join(pluginDir, 'package.json')
+    if (!existsSync(pkgPath)) continue
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+      if (typeof pkg?.name === 'string' && pkg.name !== '') {
+        overrides.set(pkg.name, pluginDir)
+      }
+    } catch {
+    }
+  }
+  return overrides
+}
+
+function linkNodeModulesWithWorkspaceOverrides(sourceNodeModules, targetNodeModules, overrides) {
+  if (overrides.size === 0) {
+    symlinkSync(sourceNodeModules, targetNodeModules, 'dir')
+    return
+  }
+  mkdirSync(targetNodeModules, { recursive: true })
+  const scopesWithOverrides = new Set()
+  for (const pkgName of overrides.keys()) {
+    if (pkgName.startsWith('@')) scopesWithOverrides.add(pkgName.split('/')[0])
+  }
+  for (const entry of readdirSync(sourceNodeModules, { withFileTypes: true })) {
+    const src = join(sourceNodeModules, entry.name)
+    const dst = join(targetNodeModules, entry.name)
+    if (scopesWithOverrides.has(entry.name) && entry.isDirectory()) {
+      mkdirSync(dst, { recursive: true })
+      for (const sub of readdirSync(src, { withFileTypes: true })) {
+        const pkgName = `${entry.name}/${sub.name}`
+        symlinkSync(overrides.get(pkgName) ?? join(src, sub.name), join(dst, sub.name), 'dir')
+      }
+      continue
+    }
+    symlinkSync(overrides.get(entry.name) ?? src, dst, 'dir')
+  }
+}
+
 export function prepareIsolatedDshHome({
   sourceProfileDir = defaultSourceProfileDir(),
   requiredBundles = [],
+  dshRoot,
 } = {}) {
   const manifestPath = join(sourceProfileDir, 'package.json')
   const nodeModulesPath = join(sourceProfileDir, 'node_modules')
@@ -97,7 +144,8 @@ export function prepareIsolatedDshHome({
   writeFileSync(join(targetProfileDir, 'package.json'), JSON.stringify(cleanManifest, undefined, 2) + '\n')
   writeFileSync(join(targetProfileDir, 'cordis.yml'), '[]\n')
   writeFileSync(join(targetProfileDir, 'cordis.patch.yml'), '[]\n')
-  symlinkSync(nodeModulesPath, join(targetProfileDir, 'node_modules'), 'dir')
+  const overrides = discoverWorkspacePlugins(dshRoot)
+  linkNodeModulesWithWorkspaceOverrides(nodeModulesPath, join(targetProfileDir, 'node_modules'), overrides)
 
   for (const optionalFile of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     const src = join(sourceProfileDir, optionalFile)
@@ -132,9 +180,17 @@ export async function startIsolatedDshWeb({
   timeoutMs = 60_000,
 } = {}) {
   if (!dshRoot) throw new Error('startIsolatedDshWeb requires dshRoot')
-  const harnessDir = join(dshRoot, 'deepseek-harness')
+  const candidateDirs = [
+    process.env.HARNESS_DIR,
+    join(dshRoot, 'deepseek-harness'),
+    resolve(dshRoot, '..', '..', 'deepseek-harness'),
+  ].filter(Boolean)
+  const harnessDir = candidateDirs.find(dir => existsSync(dir))
+  if (!harnessDir) {
+    throw new Error(`E2E harness: missing deepseek-harness checkout (checked ${candidateDirs.join(', ')})`)
+  }
   const port = await findFreePort()
-  const tempHome = prepareIsolatedDshHome({ requiredBundles })
+  const tempHome = prepareIsolatedDshHome({ requiredBundles, dshRoot })
 
   let child
   const logs = []

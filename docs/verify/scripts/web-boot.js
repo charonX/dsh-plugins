@@ -7,7 +7,7 @@
 // 前置：目标 profile 已关联自建插件（`./dev.sh -a -p web --link-missing --no-start`）。
 // 侧栏入口用的是本地化显示名，改文案或换语言时同步改 PLUGIN_LABELS。
 
-const PLUGIN_LABELS = ["中控台", "系统监控"]
+const PLUGIN_LABELS = ["管家", "系统监控"]
 
 const page = await openPage(VERIFY_URL)
 
@@ -44,15 +44,15 @@ record(
 )
 
 // ④ 点进中控台，确认不是死链（点完页面仍有内容）
-if (found.includes("中控台")) {
+if (found.includes("管家")) {
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('button, a, [role="button"]')]
-      .find((n) => (n.getAttribute('aria-label') || '').trim() === '中控台')
+      .find((n) => (n.getAttribute('aria-label') || '').trim() === '管家')
     if (hit) hit.click()
     return !!hit
   })()`)
   const opened = await waitFor(page, "(document.body.innerText || '').trim().length > 200")
-  record(opened, "点击中控台后页面仍有内容", opened ? "ok" : "点击后 body 为空")
+  record(opened, "点击管家后页面仍有内容", opened ? "ok" : "点击后 body 为空")
   await shot(page, "web-boot-02-manager")
 }
 

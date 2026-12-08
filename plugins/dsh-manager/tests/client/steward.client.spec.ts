@@ -3,133 +3,86 @@ import { fireEvent } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { StewardStatusView } from '../../src/evals/wire-types.ts'
+import type { StewardStatusView } from '../../src/wire-types.ts'
 import { registerUi, PANEL_ID, UI_INJECT } from '../../src/client/register.ts'
 
 function statusOf(overrides: Partial<StewardStatusView> = {}): StewardStatusView {
   return {
-    busy: false,
-    backlog: 0,
-    mode: 'auto',
-    activity: [],
+    homeRepoRoot: '/tmp/home-repos',
+    main: {
+      sessionId: 'steward-main-1',
+      cwd: '/tmp/home-repos',
+      createdAt: 1_700_000_000_000,
+      status: 'idle',
+    },
+    dispatches: [
+      {
+        sessionId: 'steward-task-1',
+        title: 'Fix API timeout',
+        cwd: '/tmp/home-repos/repos/dsh',
+        parentSessionId: 'steward-main-1',
+        promptPreview: 'Investigate API timeout',
+        status: 'idle',
+        lastSummary: 'Patched timeout and ran tests.',
+        createdAt: 1_700_000_010_000,
+        updatedAt: 1_700_000_020_000,
+      },
+    ],
+    memory: {
+      path: '/tmp/home-repos/memory/MEMORY.md',
+      content: '# Core Memory\nUse worktree for heavy code changes.',
+      bytes: 52,
+      truncated: false,
+      topics: ['ops'],
+      logs: ['2026-12'],
+    },
     ...overrides,
   }
 }
 
-/** Mount the team page against a runtime whose remote answers are scripted. */
-async function mountSteward(stewardStatus: ReturnType<typeof vi.fn>): Promise<{ runtime: SlotTestRuntime; view: ReturnType<SlotTestRuntime['renderSlot']> }> {
-  const runtime = await SlotTestRuntime.create()
-  const locale = new LocaleRuntime(runtime.ctx)
-  runtime.ctx.provide('locale', locale)
-  runtime.ctx.provide('uiWorkspace', { openSession: () => {} })
-  runtime.ctx.slots.installLocale(locale)
-  await runtime.declare({ main: { kind: 'keyed', scope: 'root' }, 'sidebar.panellist': { kind: 'list', scope: 'root' } })
-  runtime.remote.provideNamespaces({
-    dshManager: {
-      stewardStatus,
-      // The team page reads flows and skills alongside the status; keep both quiet.
-      flowList: vi.fn().mockResolvedValue({ ok: true, value: { flows: [] } }),
-      flowAdd: vi.fn().mockResolvedValue({ ok: false }),
-      flowUpdate: vi.fn().mockResolvedValue({ ok: false }),
-      flowRemove: vi.fn().mockResolvedValue({ ok: true }),
-      flowPresetApply: vi.fn().mockResolvedValue({ ok: false }),
-      flowImportPlaybook: vi.fn().mockResolvedValue({ ok: false }),
-      flowSyncPlaybook: vi.fn().mockResolvedValue({ ok: false }),
-      skillCatalog: vi.fn().mockResolvedValue({ ok: true, value: { skills: [] } }),
-      // The run records section on the team page stays quiet.
-      evalList: vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } }),
-      intakeList: vi.fn().mockResolvedValue({ ok: true, value: { intakes: [] } }),
-      connectionList: vi.fn().mockResolvedValue({ ok: true, value: { connections: [] } }),
-    },
-  })
-  await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace'], apply: registerUi })
-  const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
-  // The single tabbed panel defaults to the board; open the Monitor tab and switch to Steward activity.
-  fireEvent.click(view.view.getByRole('tab', { name: 'Monitor' }))
-  fireEvent.click(view.view.getByRole('tab', { name: 'Steward activity' }))
-  return { runtime, view }
-}
-
-describe('steward status page', () => {
-  test('an idle steward shows the idle dot, its mode, and an empty backlog', async () => {
-    const { runtime, view } = await mountSteward(
-      vi.fn().mockResolvedValue({ ok: true, value: statusOf() }),
-    )
-    await vi.waitFor(() => {
-      expect(view.container.textContent).toContain('Idle')
-    })
-    expect(view.container.textContent).toContain('Auto-accept')
-    expect(view.container.textContent).toContain('Pending backlog: 0')
-    expect(view.container.textContent).toContain('No steward activity yet')
-    await runtime.dispose()
-  })
-
-  test('a busy steward with backlog and activity renders the feed newest first', async () => {
-    const { runtime, view } = await mountSteward(
-      vi.fn().mockResolvedValue({
-        ok: true,
-        value: statusOf({
-          busy: true,
-          backlog: 2,
-          mode: 'confirm',
-          activity: [
-            // The host serves the ring newest first.
-            { at: 2000, kind: 'eval-decision', text: 'accept · Fix the login flow' },
-            { at: 1000, kind: 'eval-start', text: 'PROJ-1 (+3)' },
-          ],
-        }),
-      }),
-    )
-    await vi.waitFor(() => {
-      expect(view.container.textContent).toContain('Working')
-    })
-    expect(view.container.textContent).toContain('Ask first')
-    expect(view.container.textContent).toContain('Pending backlog: 2')
-    // Newest first: the decision precedes the eval start in the feed.
-    const decisionAt = view.container.textContent.indexOf('accept · Fix the login flow')
-    const startAt = view.container.textContent.indexOf('PROJ-1 (+3)')
-    expect(decisionAt).toBeGreaterThan(-1)
-    expect(startAt).toBeGreaterThan(-1)
-    expect(decisionAt).toBeLessThan(startAt)
-    await runtime.dispose()
-  })
-
-  test('a failing status read offers the retry affordance', async () => {
-    const stewardStatus = vi.fn().mockRejectedValue(new Error('transport down'))
-    const { runtime, view } = await mountSteward(stewardStatus)
-    await vi.waitFor(() => {
-      expect(view.container.textContent).toContain('Reading the steward status failed')
-    })
-    fireEvent.click(view.view.getByRole('button', { name: 'Read failed; click to retry' }))
-    await vi.waitFor(() => {
-      expect(stewardStatus.mock.calls.length).toBeGreaterThanOrEqual(2)
-    })
-    await runtime.dispose()
-  })
-
-  test('Monitor tab keeps Eval records accessible even when steward status fails', async () => {
-    const stewardStatus = vi.fn().mockRejectedValue(new Error('transport down'))
+describe('minimal StewardPage client slot', () => {
+  test('renders main session card, dispatched sessions list, memory preview, and opens sessions on click', async () => {
+    const openSession = vi.fn()
     const runtime = await SlotTestRuntime.create()
-    const locale = new LocaleRuntime(runtime.ctx)
-    runtime.ctx.provide('locale', locale)
-  runtime.ctx.provide('uiWorkspace', { openSession: () => {} })
-    runtime.ctx.slots.installLocale(locale)
-    await runtime.declare({ main: { kind: 'keyed', scope: 'root' }, 'sidebar.panellist': { kind: 'list', scope: 'root' } })
-    runtime.remote.provideNamespaces({
-      dshManager: {
-        stewardStatus,
-        evalList: vi.fn().mockResolvedValue({ ok: true, value: { evals: [] } }),
-      intakeList: vi.fn().mockResolvedValue({ ok: true, value: { intakes: [] } }),
-        connectionList: vi.fn().mockResolvedValue({ ok: true, value: { connections: [] } }),
-      },
-    })
-    await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace'], apply: registerUi })
-    const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
-    fireEvent.click(view.view.getByRole('tab', { name: 'Monitor' }))
-    await vi.waitFor(() => {
-      expect(view.container.textContent).toContain('Reading the steward status failed')
-      expect(view.container.textContent).toContain('No eval records yet')
-    })
-    await runtime.dispose()
+    try {
+      const locale = new LocaleRuntime(runtime.ctx)
+      runtime.ctx.provide('locale', locale)
+      runtime.ctx.provide('uiWorkspace', { openSession })
+      runtime.ctx.slots.installLocale(locale)
+      await runtime.declare({
+        main: { kind: 'keyed', scope: 'root' },
+        'sidebar.panellist': { kind: 'list', scope: 'root' },
+      })
+      runtime.remote.provideNamespaces({
+        dshManager: {
+          status: vi.fn().mockResolvedValue({ ok: true, value: statusOf() }),
+          ensureMainSession: vi.fn().mockResolvedValue({ ok: true, value: statusOf().main }),
+          listDispatches: vi.fn().mockResolvedValue({ ok: true, value: { dispatches: statusOf().dispatches } }),
+          readCoreMemory: vi.fn().mockResolvedValue({ ok: true, value: statusOf().memory }),
+        },
+      })
+      await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace'], apply: registerUi })
+      const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
+
+      await vi.waitFor(() => {
+        expect(view.container.textContent).toContain('steward-main-1')
+      })
+      expect(view.container.textContent).toContain('Fix API timeout')
+      expect(view.container.textContent).toContain('Patched timeout and ran tests.')
+      expect(view.container.textContent).toContain('Use worktree for heavy code changes.')
+      expect(view.container.textContent).toContain('ops')
+
+      const openMainBtn = view.view.getByRole('button', { name: 'Open Main Session' })
+      fireEvent.click(openMainBtn)
+      await vi.waitFor(() => {
+        expect(openSession).toHaveBeenCalledWith('steward-main-1')
+      })
+
+      const openDispatchBtn = view.view.getByRole('button', { name: 'Open Session' })
+      fireEvent.click(openDispatchBtn)
+      expect(openSession).toHaveBeenCalledWith('steward-task-1')
+    } finally {
+      await runtime.dispose()
+    }
   })
 })

@@ -4,33 +4,15 @@ import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
 import type { ExternalAgentConfigStore } from './config-store.ts'
 import type { HostToolOption } from './types.ts'
 
-/** Tool-name prefixes that pass through by default for backward compatibility. */
-export const DEFAULT_HOST_TOOL_PREFIXES = ['dsh_manager_'] as const
+/** Tool-name prefixes that pass through by default for Steward tools. */
+export const DEFAULT_HOST_TOOL_PREFIXES = ['steward_'] as const
 
 /**
- * Explicit default passthrough set alongside the manager prefix: Dsh Manager
- * session tools plus the scheduling tools shipped with the harness `standard`
- * preset. Tools outside this set (and outside the prefixes) start disabled and
- * become available once the user checks them in settings.
+ * Explicit default passthrough set alongside the steward prefix:
+ * native ask/scheduling tools shipped with the harness `standard` preset.
  */
 export const DEFAULT_HOST_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  'submit_report',
   'ask_user',
-  'post_mr_comment',
-  'set_jira_status',
-  'check_branch_rebase',
-  'local_merge_branch',
-  'push_branch',
-  'create_mr_or_pr',
-  'register_worktree',
-  'record_triage_batch',
-  'record_decision',
-  'record_route',
-  'suggest_end',
-  'keep_open',
-  'propose_policy',
-  'record_followup',
-  'record_review',
   'schedule_create',
   'schedule_list',
   'schedule_view',
@@ -163,8 +145,7 @@ export class HostToolCatalog {
    * Agent scope, then the unscoped host definition. Another live Agent's scope
    * is deliberately never borrowed — executing there would bind the call to a
    * different session (for `schedule_create`/`schedule_edit` that silently
-   * retargets `target: 'this_session'` at the wrong session, and for manager
-   * tools it would run under another ticket/evaluation closure).
+   * retargets `target: 'this_session'` at the wrong session).
    */
   resolveForCall(name: string, sessionAgent?: Agent): HostToolResolution | undefined {
     const tools = this.toolsSvc()

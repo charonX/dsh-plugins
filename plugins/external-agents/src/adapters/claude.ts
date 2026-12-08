@@ -680,8 +680,10 @@ export function buildClaudeStreamUserMessage(prompt: string, images: readonly Ex
 
 /** Read-only bridged host tools allowed in Claude `--permission-mode plan`. */
 const CLAUDE_READONLY_BRIDGED_TOOLS = [
-  'dsh_manager_board_summary',
-  'dsh_manager_team_config_get',
+  'steward_main_status',
+  'steward_session_list',
+  'steward_memory_read',
+  'steward_memory_search',
   'schedule_list',
   'schedule_view',
 ] as const

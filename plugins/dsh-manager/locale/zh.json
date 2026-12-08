@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Dsh Manager",
-    "description": "收集外部触发事件，整理为工单并在看板上跟踪。"
+    "title": "管家",
+    "description": "固定主 Session 中枢、home-repos 长期记忆与跨独立 Session 通讯桥。"
   }
 }

@@ -23,13 +23,13 @@ describe('host tool catalog scope failures', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const catalog = catalogWith((scope?: unknown) => {
-        if (scope === undefined) return [tool('dsh_manager_board_summary')]
-        if (scope === unlistable) throw new Error('scope has no selected root')
+        if (scope === undefined) return [tool('steward_main_status')]
+        if (unlistable === scope) throw new Error('scope has no selected root')
         return [tool('schedule_list')]
       }, [unlistable, healthy])
       expect(catalog.listOptions().map(option => option.name)).toEqual([
-        'dsh_manager_board_summary',
         'schedule_list',
+        'steward_main_status',
       ])
       expect(warn).toHaveBeenCalledTimes(1)
       expect(String(warn.mock.calls[0]?.[0])).toContain('cannot enumerate tools')
