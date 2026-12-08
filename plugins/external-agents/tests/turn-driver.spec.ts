@@ -1335,4 +1335,168 @@ describe('external turn driver', () => {
     expect(errors).toHaveLength(1)
     expect(String(errors[0])).toContain('HTTP 503')
   })
+
+  it('reconciles mid-turn promoted non-background tools and clears finished tasks when a turn ends or fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-settle-tasks-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-settle-1', 'agy')
+    store.setAgent('sess-settle-err', 'agy')
+
+    let mode: 'mixed-turn' | 'error-turn' | 'turn2-error-after-bg-done' = 'mixed-turn'
+    const asyncListeners = new Set<(event: ExternalAsyncEvent) => void>()
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      subscribeBackground: (_sid, listener) => {
+        asyncListeners.add(listener)
+        return () => { asyncListeners.delete(listener) }
+      },
+      runTurn: async (_subprocess, request) => {
+        if (mode === 'mixed-turn') {
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'read-1',
+            name: 'File skills/do/SKILL.md',
+            toolName: 'read_file',
+            kind: 'read',
+            arguments: '{"Path":"skills/do/SKILL.md"}',
+          })
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'manage-1',
+            name: 'Run manage_task',
+            toolName: 'manage_task',
+            kind: 'other',
+            arguments: '{"Action":"status"}',
+          })
+          await request.onEvent({ type: 'thinking_delta', delta: 'Continuing next step...' })
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'bg-cmd-keep',
+            name: 'pnpm test',
+            toolName: 'run_command',
+            kind: 'execute',
+            arguments: '{"CommandLine":"pnpm test","WaitMsBeforeAsync":500}',
+          })
+          await request.onEvent({ type: 'text_delta', delta: 'Command continues in background.' })
+          return {
+            externalSessionId: 'agy-settle-1',
+            finalText: 'Command continues in background.',
+            pendingToolCallIds: ['bg-cmd-keep'],
+            terminalConfirmed: true,
+          }
+        }
+        if (mode === 'turn2-error-after-bg-done') {
+          throw new Error('Turn 2 failed before drain')
+        }
+        await request.onEvent({
+          type: 'tool_start',
+          callId: 'err-cmd-1',
+          name: 'pnpm build',
+          toolName: 'run_command',
+          kind: 'execute',
+          arguments: '{"CommandLine":"pnpm build","WaitMsBeforeAsync":500}',
+        })
+        await request.onEvent({ type: 'thinking_delta', delta: 'Waiting before crash...' })
+        throw new Error('ACP crashed mid-turn')
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const eventsBySession = new Map<string, SessionEvent[]>()
+    ctx.on('session/event', (session, event) => {
+      const list = eventsBySession.get(session.id) ?? []
+      list.push(event)
+      eventsBySession.set(session.id, list)
+    }, { global: true })
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-settle-1'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Run mixed tools' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toEqual([])
+    const tasksAfterTurn = store.getTasks('sess-settle-1')
+    const runningTasks = tasksAfterTurn.filter(t => t.status === 'running')
+    expect(runningTasks.map(t => t.taskId)).toEqual(['bg-cmd-keep'])
+    expect(tasksAfterTurn.some(t => t.taskId === 'read-1' && t.status === 'running')).toBe(false)
+    expect(tasksAfterTurn.some(t => t.taskId === 'manage-1' && t.status === 'running')).toBe(false)
+    assertV4ToolStepLifecycle(eventsBySession.get('sess-settle-1') ?? [])
+
+    // Background task completes between turns, then Turn 2 throws before consuming it: backgroundActive must clear.
+    for (const l of asyncListeners) {
+      l({ type: 'tool_result', callId: 'bg-cmd-keep', content: 'ok', isError: false })
+    }
+    expect(store.getTasks('sess-settle-1').find(t => t.taskId === 'bg-cmd-keep')?.status).toBe('completed')
+    mode = 'turn2-error-after-bg-done'
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Next turn fails' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+    expect(store.isBackgroundActive('sess-settle-1')).toBe(false)
+    expect(store.getTasks('sess-settle-1')).toEqual([])
+    expect(errors).toHaveLength(1)
+
+    // Non-aborted turn error must not leave tools promoted mid-turn stuck as running.
+    mode = 'error-turn'
+    store.setBackgroundActive('sess-settle-err', true)
+    const errHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-settle-err'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => errHandle.dispose())
+
+    errHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Crash mid-turn' }],
+      source: { kind: 'user' },
+    }))
+    await errHandle.agent.whenIdle()
+
+    expect(errors).toHaveLength(2)
+    expect(store.getTasks('sess-settle-err').filter(t => t.status === 'running')).toEqual([])
+    assertV4ToolStepLifecycle(eventsBySession.get('sess-settle-err') ?? [])
+  })
 })
