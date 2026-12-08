@@ -32,6 +32,7 @@ import {
 import {
   ExternalResumeRejectedError,
   explainExecFormatError,
+  isBackgroundCapableTool,
   isResumeRejectedError,
   type ExternalAgentAdapter,
   type ExternalAsyncEvent,
@@ -61,6 +62,7 @@ interface BackgroundToolMeta {
   readonly name: string
   readonly toolName?: string
   readonly title?: string
+  readonly kind?: string
   readonly arguments: string
   readonly startedAt: number
 }
@@ -619,6 +621,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     const startedToolIds = new Set<string>()
     const stepAdvertisedIds = new Set<string>()
     const syntheticTaskCalls = new Map<string, string>()
+    const turnCreatedTaskIds = new Set<string>()
     let fallbackText = ''
     let streamedNarrativeText = ''
     let latestUsage: ExternalUsageReport | undefined
@@ -638,6 +641,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     }
 
     const upsertBackgroundTaskFromMeta = (meta: BackgroundToolMeta): void => {
+      turnCreatedTaskIds.add(meta.callId)
       const subagentType = taskSubagentTypeForTool(meta.arguments)
       const label = taskLabelForTool(meta.name, meta.toolName, subagentType)
       const description = taskDescriptionForTool(meta.name, meta.arguments, meta.title)
@@ -656,6 +660,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     const promoteOpenToolsToTasks = (excludeCallId?: string): void => {
       for (const [openId, meta] of pendingToolCalls) {
         if (openId === excludeCallId) continue
+        if (!isBackgroundCapableTool(meta)) continue
         if (deps.store.getTasks(agent.id).some(t => t.taskId === openId || t.toolUseId === openId)) continue
         upsertBackgroundTaskFromMeta(meta)
       }
@@ -774,10 +779,13 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
           continue
         }
         if (mode === 'background') {
-          const trackAsBackground = persistentPendingSet === undefined || persistentPendingSet.has(rawId)
-          if (trackAsBackground) {
+          const isExplicitPersistent = persistentPendingSet !== undefined && persistentPendingSet.has(rawId)
+          const showAsBackground = isExplicitPersistent || isBackgroundCapableTool(meta)
+          if (persistentPendingSet === undefined || isExplicitPersistent) {
             coord.backgroundMeta.set(rawId, meta)
-            upsertBackgroundTaskFromMeta(meta)
+            if (showAsBackground) {
+              upsertBackgroundTaskFromMeta(meta)
+            }
           }
           appendIgnoringFailure(agent, 'tool/result', {
             turn,
@@ -786,7 +794,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
               callId: brandedCallId,
               content: [{
                 type: 'text',
-                text: trackAsBackground
+                text: showAsBackground
                   ? 'Running in background (output will follow when completed).'
                   : 'Completed without explicit tool output.',
               }],
@@ -904,6 +912,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       }
       if (event.type === 'task_started') {
         const now = Date.now()
+        turnCreatedTaskIds.add(event.taskId)
         deps.store.upsertTask(agent.id, {
           taskId: event.taskId,
           ...(event.toolUseId === undefined ? {} : { toolUseId: event.toolUseId }),
@@ -1017,6 +1026,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
           name: event.name,
           ...(event.toolName === undefined ? {} : { toolName: event.toolName }),
           ...(event.title === undefined ? {} : { title: event.title }),
+          ...(event.kind === undefined ? {} : { kind: event.kind }),
           arguments: event.arguments,
           startedAt: now,
         }
@@ -1141,6 +1151,19 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
 
       const persistentPendingSet = new Set(outcome.pendingToolCallIds ?? [])
       flushPendingToolsBeforeStepClose('background', persistentPendingSet)
+      for (const rawId of [...coord.backgroundMeta.keys()]) {
+        if (!persistentPendingSet.has(rawId)) {
+          coord.backgroundMeta.delete(rawId)
+        }
+      }
+      for (const task of deps.store.getTasks(agent.id)) {
+        if (task.status !== 'running') continue
+        const stillPending = persistentPendingSet.has(task.taskId)
+          || (task.toolUseId !== undefined && persistentPendingSet.has(task.toolUseId))
+        if (!stillPending) {
+          deps.store.updateTask(agent.id, task.taskId, { status: 'completed' })
+        }
+      }
       deps.store.setBackgroundActive(agent.id, persistentPendingSet.size > 0)
 
       const finalUsage = buildFinalUsage()
@@ -1177,6 +1200,17 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         coord.pendingWakeupAfterRun = false
         deps.store.clearBackgroundState(agent.id)
         void adapter.closeSession?.(agent.id).catch(() => {})
+      } else {
+        for (const taskId of turnCreatedTaskIds) {
+          coord.backgroundMeta.delete(taskId)
+          const existing = deps.store.getTasks(agent.id).find(t => t.taskId === taskId || t.toolUseId === taskId)
+          if (existing?.status === 'running') {
+            deps.store.updateTask(agent.id, existing.taskId, { status: 'failed' })
+          }
+        }
+        if (!deps.store.getTasks(agent.id).some(t => t.status === 'running')) {
+          deps.store.setBackgroundActive(agent.id, false)
+        }
       }
       flushPendingToolsBeforeStepClose(signal.aborted ? 'interrupted' : 'error')
 

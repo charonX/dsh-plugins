@@ -28,6 +28,7 @@ import {
   extractAcpAvailableCommands,
   extractAcpUsageEvent,
   extractReasoningFromSessionResponse,
+  isBackgroundCapableTool,
   isInternalClaudeCodeEnvKey,
   normalizeModelList,
   parseCursorAuthStatus,
@@ -727,6 +728,168 @@ describe('external agent stream parsers and probes', () => {
 
     // Once background work and reactive wakeup settle, postBgIdleTtlMs auto-closes the ACP child.
     await new Promise(r => setTimeout(r, 120))
+    expect(spawns[0]!.stdinEnded || spawns[0]!.terminated).toBe(true)
+    unsub()
+    await adapter.dispose()
+  })
+
+  it('settles non-background ACP tools at session/prompt end even if tool_call_update is omitted, and handles terminal tool_call frames', async () => {
+    const spawns: Array<{ stdinEnded: boolean; terminated: boolean }> = []
+    let notifyControl!: { emitUpdate: (sid: string, update: Record<string, unknown>) => void }
+
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/agy',
+      spawn: () => {
+        const clientToAgent = new PassThrough()
+        const agentToClient = new PassThrough()
+        let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((r) => {
+          doneResolve = r
+        })
+        const tracker = { stdinEnded: false, terminated: false }
+        spawns.push(tracker)
+
+        notifyControl = {
+          emitUpdate: (sid, update) => {
+            agentToClient.write(`${JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: sid, update },
+            })}\n`)
+          },
+        }
+
+        let buf = ''
+        clientToAgent.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          let nl = buf.indexOf('\n')
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (line !== '') {
+              const msg = JSON.parse(line) as { id?: number | string; method?: string }
+              if (msg.method === 'initialize') {
+                agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })}\n`)
+              } else if (msg.method === 'session/new') {
+                agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-nonbg-1' } })}\n`)
+              } else if (msg.method === 'session/set_mode') {
+                agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+              } else if (msg.method === 'session/prompt') {
+                // Non-background tools that omit tool_call_update(completed) before end_turn.
+                agentToClient.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId: 'acp-nonbg-1',
+                    update: {
+                      sessionUpdate: 'tool_call',
+                      toolCallId: 'read-dropped-1',
+                      name: 'read_file',
+                      status: 'in_progress',
+                      kind: 'read',
+                      title: 'File skills/do/SKILL.md',
+                      rawInput: { Path: 'skills/do/SKILL.md' },
+                    },
+                  },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId: 'acp-nonbg-1',
+                    update: {
+                      sessionUpdate: 'tool_call',
+                      toolCallId: 'task-dropped-1',
+                      name: 'manage_task',
+                      status: 'in_progress',
+                      kind: 'other',
+                      title: 'Run manage_task',
+                      rawInput: { Action: 'status', TaskId: 't-1' },
+                    },
+                  },
+                })}\n`)
+                // Single-shot tool_call already carrying completed status.
+                agentToClient.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId: 'acp-nonbg-1',
+                    update: {
+                      sessionUpdate: 'tool_call',
+                      toolCallId: 'edit-oneshot-1',
+                      name: 'edit_file',
+                      status: 'completed',
+                      kind: 'edit',
+                      title: 'Edit file',
+                      rawInput: { Path: 'a.ts' },
+                    },
+                  },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: { sessionId: 'acp-nonbg-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All done.' } } },
+                })}\n`)
+                agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })}\n`)
+              }
+            }
+            nl = buf.indexOf('\n')
+          }
+        })
+
+        clientToAgent.once('finish', () => {
+          tracker.stdinEnded = true
+          agentToClient.end()
+          doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+        })
+
+        return {
+          stdin: clientToAgent,
+          stdout: agentToClient,
+          done,
+          terminate: async () => {
+            tracker.terminated = true
+            agentToClient.end()
+            doneResolve({ exitCode: 0, signal: 'SIGTERM', stdout: '', stderr: '' })
+          },
+        } as unknown as SubprocessHandle
+      },
+    } as unknown as SubprocessRuntime
+
+    const adapter = new AgyAdapter([], { idleTtlMs: 60 })
+    const asyncEvents: string[] = []
+    const unsub = adapter.subscribeBackground('dsh-nonbg-1', evt => { asyncEvents.push(evt.type) })
+    const seenEvents: Array<{ type: string; callId?: string }> = []
+    const out = await adapter.runTurn(fakeSubprocess, {
+      prompt: 'Read and finish',
+      cwd: '/tmp',
+      dshSessionId: 'dsh-nonbg-1',
+      model: 'default',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: (e) => {
+        seenEvents.push(e as { type: string; callId?: string })
+      },
+    })
+
+    expect(out.finalText).toBe('All done.')
+    expect(out.pendingToolCallIds).toBeUndefined()
+    expect(seenEvents.some(e => e.type === 'tool_result' && e.callId === 'edit-oneshot-1')).toBe(true)
+
+    // Stale in_progress update after turn-end settlement must be ignored and must not block idle close.
+    notifyControl.emitUpdate('acp-nonbg-1', {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-dropped-1',
+      status: 'in_progress',
+      title: 'stale progress',
+    })
+    await new Promise(r => setTimeout(r, 20))
+    expect(asyncEvents).toEqual([])
+
+    expect(isBackgroundCapableTool({ name: 'run_command', toolName: '   ', arguments: 'null' })).toBe(true)
+    expect(isBackgroundCapableTool({ name: 'read_file', toolName: '   ', arguments: 'null' })).toBe(false)
+
+    await new Promise(r => setTimeout(r, 100))
     expect(spawns[0]!.stdinEnded || spawns[0]!.terminated).toBe(true)
     unsub()
     await adapter.dispose()
