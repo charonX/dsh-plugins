@@ -1335,4 +1335,121 @@ describe('external turn driver', () => {
     expect(errors).toHaveLength(1)
     expect(String(errors[0])).toContain('HTTP 503')
   })
+
+  it('normalizes file:// links across streamed deltas and fallbackText so DSH Markdown renders clickable file buttons', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-file-links-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-links-stream', 'agy')
+    store.setAgent('sess-links-fallback', 'agy')
+
+    let mode: 'stream' | 'fallback' = 'stream'
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        if (mode === 'stream') {
+          const chunks = [
+            'See [align-card.md](fi',
+            'le:///Users/zhanglei/home-repos/scratch/align-card.md) and ',
+            '[claude.ts](file://localhost/Users/zhanglei/home-repos/src/claude.ts#L683-L684).',
+          ]
+          for (const delta of chunks) {
+            await request.onEvent({ type: 'text_delta', delta })
+          }
+          return { finalText: chunks.join(''), terminalConfirmed: true }
+        }
+        return {
+          finalText: 'Fallback [notes.md](file:///Users/zhanglei/notes.md:12) and `[keep](file:///Users/zhanglei/raw.md)`',
+          terminalConfirmed: true,
+        }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const eventsBySession = new Map<string, SessionEvent[]>()
+    ctx.on('session/event', (session, event) => {
+      const list = eventsBySession.get(session.id) ?? []
+      list.push(event)
+      eventsBySession.set(session.id, list)
+    }, { global: true })
+
+    const streamFrames: AssistantStreamFrame[] = []
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (agent.id === 'sess-links-stream') streamFrames.push(frame)
+    }, { global: true })
+
+    const h1 = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-links-stream'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => h1.dispose())
+    h1.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'stream links' }], source: { kind: 'user' } }))
+    await h1.agent.whenIdle()
+
+    const streamEvents = eventsBySession.get('sess-links-stream') ?? []
+    assertV4ToolStepLifecycle(streamEvents)
+    const assistantMsg = streamEvents.find((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const renderedText = assistantMsg?.data.message.content.filter(b => b.type === 'text').map(b => b.text).join('') ?? ''
+
+    expect(renderedText).toBe(
+      'See [align-card.md](/Users/zhanglei/home-repos/scratch/align-card.md) and '
+      + '[claude.ts](/Users/zhanglei/home-repos/src/claude.ts#L683-L684).',
+    )
+    const liveStreamedText = streamFrames
+      .filter((f): f is Extract<AssistantStreamFrame, { type: 'chunk' }> & { chunk: { type: 'text-delta'; text: string } } =>
+        f.type === 'chunk' && f.chunk.type === 'text-delta')
+      .map(f => f.chunk.text)
+      .join('')
+    expect(liveStreamedText).toBe(renderedText)
+
+    mode = 'fallback'
+    const h2 = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-links-fallback'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => h2.dispose())
+    h2.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'fallback links' }], source: { kind: 'user' } }))
+    await h2.agent.whenIdle()
+
+    const fallbackEvents = eventsBySession.get('sess-links-fallback') ?? []
+    assertV4ToolStepLifecycle(fallbackEvents)
+    const fallbackMsg = fallbackEvents.find((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const fallbackRendered = fallbackMsg?.data.message.content.filter(b => b.type === 'text').map(b => b.text).join('') ?? ''
+    expect(fallbackRendered).toBe(
+      'Fallback [notes.md](/Users/zhanglei/notes.md:12) and `[keep](file:///Users/zhanglei/raw.md)`',
+    )
+  })
 })
