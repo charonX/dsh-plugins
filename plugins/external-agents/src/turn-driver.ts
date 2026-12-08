@@ -21,6 +21,7 @@ import type {} from '@deepseek-ai/dsh-llm/types'
 import { TOOL_NOT_STARTED, type SessionEventMap, type SessionSeq, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { estimateTokensFromText, resolveFallbackContextWindow } from './context-windows.ts'
+import { StreamingExternalLinkNormalizer, normalizeExternalFileLinks } from './external-links.ts'
 import type {
   AgentQuotaSnapshot,
   ExternalAgentId,
@@ -154,6 +155,7 @@ class LiveExternalAttempt {
   private currentTextIndex: number | undefined
   private currentThinkingIndex: number | undefined
   private nextBlockIndex = 0
+  private readonly linkNormalizer = new StreamingExternalLinkNormalizer()
 
   constructor(
     private readonly ctx: Context,
@@ -208,13 +210,19 @@ class LiveExternalAttempt {
 
   pushTextDelta(delta: string): void {
     if (delta === '') return
+    const normalized = this.linkNormalizer.push(delta)
+    if (normalized === '') return
+    this.emitNormalizedTextDelta(normalized)
+  }
+
+  private emitNormalizedTextDelta(text: string): void {
     if (this.currentTextIndex === undefined) {
       this.closeOpenThinkingBlock()
       const idx = this.nextBlockIndex++
       this.currentTextIndex = idx
       this.pushChunk({ type: 'block-start', index: idx, blockType: 'text' })
     }
-    this.pushChunk({ type: 'text-delta', index: this.currentTextIndex, text: delta })
+    this.pushChunk({ type: 'text-delta', index: this.currentTextIndex, text })
   }
 
   private closeOpenThinkingBlock(): void {
@@ -227,6 +235,10 @@ class LiveExternalAttempt {
   }
 
   private closeOpenTextBlock(): void {
+    const tail = this.linkNormalizer.flush()
+    if (tail !== '') {
+      this.emitNormalizedTextDelta(tail)
+    }
     if (this.currentTextIndex === undefined) return
     const idx = this.currentTextIndex
     this.currentTextIndex = undefined
@@ -1144,7 +1156,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         throw new Error(outcome.error ?? `${externalAgentId} stream ended without a terminal completion frame`)
       }
 
-      fallbackText = outcome.finalText
+      fallbackText = normalizeExternalFileLinks(outcome.finalText)
       if (outcome.externalSessionId !== undefined) {
         deps.store.recordExternalSessionId(agent.id, externalAgentId, outcome.externalSessionId)
       }
