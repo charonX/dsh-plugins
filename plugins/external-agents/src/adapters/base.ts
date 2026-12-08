@@ -651,6 +651,39 @@ export function positiveInt(value: unknown): number | undefined {
   return Math.round(value)
 }
 
+const BACKGROUND_TOOL_NAME_RE = /^(?:run_command|run_workflow|bash|shell|execute|terminal|agent|task|subagent|invoke_subagent|swarm|schedule)$/iu
+
+/** Return true when a tool call can legitimately continue running in the background past a turn boundary. */
+export function isBackgroundCapableTool(info: {
+  readonly name: string
+  readonly toolName?: string
+  readonly kind?: string
+  readonly arguments?: string
+}): boolean {
+  if (info.kind === 'execute') return true
+  const rawName = info.toolName?.trim() || info.name.trim()
+  if (BACKGROUND_TOOL_NAME_RE.test(rawName)) return true
+  if (info.arguments !== undefined && info.arguments !== '') {
+    try {
+      const parsed = JSON.parse(info.arguments) as unknown
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>
+        if (
+          rec.IsDaemon === true
+          || rec.run_in_background === true
+          || rec.background === true
+          || rec.is_backgrounded === true
+          || typeof rec.WaitMsBeforeAsync === 'number'
+        ) {
+          return true
+        }
+      }
+    } catch {
+    }
+  }
+  return false
+}
+
 /** Normalize discovered slash commands: strip leading slashes, deduplicate, and bound description length. */
 export function normalizeCommandList(commands: readonly AgentCommandOption[]): readonly AgentCommandOption[] {
   const seen = new Set<string>()

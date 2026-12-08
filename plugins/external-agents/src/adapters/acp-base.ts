@@ -28,6 +28,7 @@ import {
   ExternalResumeRejectedError,
   buildExternalSubprocessEnv,
   explainExecFormatError,
+  isBackgroundCapableTool,
   isExecFormatError,
   nonNegativeInt,
   normalizeCommandList,
@@ -698,6 +699,7 @@ export interface PooledAcpSession {
   readonly startedToolIds: Set<string>
   readonly finishedToolIds: Set<string>
   readonly inFlightTools: Set<string>
+  readonly backgroundCapableTools: Set<string>
   asyncBuffer: ExternalTurnEvent[]
   wakeupSignaled: boolean
   activeWakeup?: WakeupWaiter | undefined
@@ -958,18 +960,33 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     session.wakeupQuiescenceTimer.unref?.()
   }
 
+  private pruneNonBackgroundInFlightTools(session: PooledAcpSession): void {
+    for (const callId of [...session.inFlightTools]) {
+      if (!session.backgroundCapableTools.has(callId)) {
+        session.inFlightTools.delete(callId)
+        session.finishedToolIds.add(callId)
+      }
+    }
+  }
+
   private async disposePooledSession(session: PooledAcpSession): Promise<void> {
     if (session.closing) {
       await session.child.done.catch(() => {})
       return
     }
+    const hadInFlight = session.inFlightTools.size > 0
     session.closing = true
     session.closed = true
+    session.inFlightTools.clear()
+    session.backgroundCapableTools.clear()
     this.clearIdleTimer(session)
     this.clearWakeupTimers(session)
     if (session.activeWakeup !== undefined) {
       session.activeWakeup.settle()
       session.activeWakeup = undefined
+    }
+    if (hadInFlight) {
+      this.emitAsync(session.dshSessionId, { type: 'process_exit', reason: 'Session closed' })
     }
     await closeSubprocess(session.child)
   }
@@ -1082,8 +1099,12 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     for (const evt of events) {
       if (evt.type === 'tool_start') {
         session.inFlightTools.add(evt.callId)
+        if (isBackgroundCapableTool(evt)) {
+          session.backgroundCapableTools.add(evt.callId)
+        }
       } else if (evt.type === 'tool_result') {
         session.inFlightTools.delete(evt.callId)
+        session.backgroundCapableTools.delete(evt.callId)
       }
 
       if (session.inPrompt && session.activeSink !== undefined) {
@@ -1160,15 +1181,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       const hasUnknownShape = content !== undefined && content.type !== 'text'
       return { events: out, hasUnknownShape }
     }
-    if (kind === 'tool_call') {
-      const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
-      if (callId !== '' && !session.startedToolIds.has(callId)) {
-        session.startedToolIds.add(callId)
-        out.push(extractAcpToolStartEvent(callId, update))
-      }
-      return { events: out, hasUnknownShape: false }
-    }
-    if (kind === 'tool_call_update') {
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
       const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
       if (callId !== '') {
         if (!session.startedToolIds.has(callId)) {
@@ -1176,16 +1189,16 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
           out.push(extractAcpToolStartEvent(callId, update))
         }
         const status = update.status
-        if ((status === 'completed' || status === 'failed') && !session.finishedToolIds.has(callId)) {
+        if ((status === 'completed' || status === 'failed' || status === 'cancelled') && !session.finishedToolIds.has(callId)) {
           session.finishedToolIds.add(callId)
           const content = extractAcpToolContent(update.content as readonly ToolCallContent[] | undefined, update.rawOutput)
           out.push({
             type: 'tool_result',
             callId,
             content,
-            isError: status === 'failed',
+            isError: status === 'failed' || status === 'cancelled',
           })
-        } else if (status === 'in_progress' || status === 'pending') {
+        } else if (kind === 'tool_call_update' && (status === 'in_progress' || status === 'pending') && !session.finishedToolIds.has(callId)) {
           const summary = extractAcpToolContent(update.content as readonly ToolCallContent[] | undefined, update.rawOutput)
           out.push({
             type: 'tool_progress',
@@ -1253,6 +1266,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       startedToolIds: new Set(),
       finishedToolIds: new Set(),
       inFlightTools: new Set(),
+      backgroundCapableTools: new Set(),
       asyncBuffer: [],
       wakeupSignaled: false,
     }
@@ -1558,6 +1572,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
         throw new Error(`${this.label} refused to complete the request`)
       }
 
+      this.pruneNonBackgroundInFlightTools(session)
       const pendingToolCallIds = isPersistent ? [...session.inFlightTools] : undefined
       const hasEmptyCompletion =
         deliverableText.trim() === ''
@@ -1675,6 +1690,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     try {
       await donePromise
       await session.notifyQueue
+      this.pruneNonBackgroundInFlightTools(session)
       const pendingToolCallIds = [...session.inFlightTools]
       this.emitAsync(dshSessionId, { type: 'wakeup_settled' })
       return {
