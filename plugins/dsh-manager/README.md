@@ -1,57 +1,37 @@
-# Dsh Manager (`@charonx/dsh-manager`)
+# `@charonx/dsh-manager`
 
-DeepSeek Harness 的外置 bundle：外部系统 Trigger 收集（GitLab MR/流水线、Jira）+ 主 Session 工单管理看板与团队流水线调度。
+DeepSeek Harness 的**极简管家 Hub**：提供一个固定长期存在的主 Session（可通过 `dsh-im` 绑定 IM 聊天）、位于 `home-repos/memory/` 的长期记忆层，以及面向独立 Workspace Root Session 的轻量跨会话通讯桥。
 
-术语以 [GLOSSARY.md](GLOSSARY.md) 为准；关键决策见 [docs/adr/](docs/adr/)；规格说明见 [docs/specs/0001-dsh-manager.md](docs/specs/0001-dsh-manager.md)。
+## 核心职责
 
-## 目录结构
+1. **固定管家主 Session（`main-session.ts`）**：
+   - 在配置目录 `homeRepoRoot`（默认当前工作区根目录）创建并持久化唯一主 Session（`Steward Main`），跨重启复用同一 `mainSessionId`。
+2. **`home-repos/memory/` 长期记忆（`memory.ts`）**：
+   - `MEMORY.md`：精简高信噪比常驻核心记忆（受 `memoryBudgetBytes` 限制），**仅注入主 Session 上下文**（不污染独立任务 Session）。改写核心记忆默认走 DSH 原生 `userApproval`（支持 Web 与 `dsh-im` 私聊确认）。
+   - `topics/*.md` & `log/YYYY-MM.md`：按需读写检索，不默认全量注入。
+   - 工具：`steward_memory_read`、`steward_memory_search`、`steward_memory_write`。
+3. **纯 Session 级跨独立会话通讯桥（`session-bridge.ts`）**：
+   - 主 Session 侧工具：`steward_main_status`、`steward_spawn_session`、`steward_session_send`、`steward_session_list`、`steward_session_stop`。
+   - 独立任务 Session 侧工具：`steward_report_back`（仅对派发会话激活）。
+   - 不硬编码 `worktree`、`Flow IR` 或重型工单脚手架——工作区隔离（如 `create_worktree`）与 Playbook 读取交由任务 Session 自身按原生能力执行；派发回合结束时自动将终态摘要回推主 Session 并调用 `ctx.dshIm?.deliverSessionText(mainSessionId, ...)` 推送绑定的 IM。
+4. **极简单页状态面板（`src/client/`）**：
+   - 左侧栏入口仅展示主 Session 入口与状态、派发 Session 列表与一键跳转、`MEMORY.md` 只读预览。
 
-```
-plugins/dsh-manager/
-├── cordis.patch.yml          # Cordis bundle 配置层
-├── locale/                   # 国际化词典
-├── src/                      # Host 域服务、Remote 定义与 Client UI
-├── tests/                    # 单元测试、Client 测试与 Boot 测试
-├── docs/                     # 规格、ADR 与开发记录
-├── GLOSSARY.md               # 领域术语表
-├── tsdown.host.config.ts     # Host 构建配置
-├── tsdown.remote.config.ts   # Remote 构建配置
-└── tsdown.client.config.ts   # Client CJS ModuleLoader 工厂构建配置
-```
+## 配置（`StewardConfig`）
 
-## 安装
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `homeRepoRoot` | `process.cwd()` | 锚定主 Session 与 `memory/` 目录的根目录 |
+| `memoryBudgetBytes` | `12288` | 注入主 Session 的 `MEMORY.md` 最大字节预算 |
+| `requireCoreMemoryApproval` | `true` | 修改 `memory/MEMORY.md` 前是否触发原生 `userApproval` |
 
-在宿主（`deepseek-harness`）已构建的环境里，把 bundle 装进一个 profile：
-
-```sh
-# 方式一：使用工作区开发脚本自动扫描、构建并关联
-./dev.sh --link-missing
-
-# 方式二：手动从本地目录安装（pnpm 以 link 方式接入）
-cd deepseek-harness
-pnpm dsh plugin --profile web add ../plugins/dsh-manager
-
-# 或打包后安装
-cd plugins/dsh-manager && pnpm pack
-cd ../../deepseek-harness
-pnpm dsh plugin --profile web add ../plugins/dsh-manager/charonx-dsh-manager-0.1.0.tgz
-```
-
-安装成功后 profile 的 `dsh.profile.bundles` 会列出 `@charonx/dsh-manager`。启动 `dsh --profile web` 后，侧边栏出现对应管理面板入口（看板 `board` / 团队 `team` / 运行监控 `monitor` / 设置 `settings`）。
-
-## 开发
+## 开发与验证
 
 ```sh
-# 在仓库根目录安装 workspace 依赖
-pnpm install
-
-# 构建 / 类型检查 / 测试（在 plugins/dsh-manager 下）
-pnpm run build     # 构建 Host、Remote 与 Client 产物到 lib/（boot 测试加载 lib/）
-pnpm run typecheck # 类型检查
-pnpm run test      # 全量测试
-
-# 使用本地 deepseek-harness 构建产物做联调校验
-./check-plugins-against-harness.sh plugins/dsh-manager
+cd repos/dsh
+./check-plugins-against-harness.sh dsh-manager external-agents
+pnpm --filter @charonx/dsh-manager run typecheck
+pnpm --filter @charonx/dsh-manager run build
+pnpm --filter @charonx/dsh-manager run test
+pnpm --filter @charonx/dsh-manager run e2e
 ```
-
-要求：宿主环境可用、`Node >= 24.9`、全平台兼容（Windows/macOS/Linux，不依赖 tmux 等平台专属工具）。真实 API 测试需要 `DEEPSEEK_API_KEY`（可放根目录 `.env`），CI 无 key 自动跳过。

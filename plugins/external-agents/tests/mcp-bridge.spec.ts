@@ -27,7 +27,7 @@ describe('HostToolsMcpBridge', () => {
     }
   })
 
-  it('exposes only dsh_manager_* tools, enforces bearer auth, and forwards executing Agent context', async () => {
+  it('exposes only steward_* and default host tools, enforces bearer auth, and forwards executing Agent context', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ext-mcp-bridge-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -49,33 +49,32 @@ describe('HostToolsMcpBridge', () => {
 
     expect(await bridge.resolveServerForSession('sess-mcp-1')).toBeUndefined()
 
-    const callsSeen: Array<{ title: string; agentId?: string; cwd?: string }> = []
+    const callsSeen: Array<{ prompt: string; agentId?: string; cwd?: string }> = []
     ctx.effect(() => ctx.tools.register(defineTool({
-      name: 'dsh_manager_create_ticket',
-      description: 'Create ticket in Dsh Manager',
+      name: 'steward_spawn_session',
+      description: 'Spawn an independent session',
       parameters: {
-        title: { type: 'string', required: true, description: 'Ticket title' },
-        description: { type: 'string', required: true, description: 'Ticket description' },
+        prompt: { type: 'string', required: true, description: 'Task prompt' },
       },
       output: {
         schema: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            submitted: { type: 'boolean' },
-            ticketId: { type: 'string' },
+            spawned: { type: 'boolean' },
+            sessionId: { type: 'string' },
           },
         },
-        render: (_args, value) => [{ type: 'text', text: `created ${String(value.ticketId)}` }],
+        render: (_args, value) => [{ type: 'text', text: `spawned ${String(value.sessionId)}` }],
       },
       async execute(args, exec) {
         const sessionCwd = (exec?.agent as { readonly session?: { readonly header?: { readonly cwd?: string } } } | undefined)?.session?.header?.cwd
         callsSeen.push({
-          title: String(args.title ?? ''),
+          prompt: String(args.prompt ?? ''),
           ...(exec?.agent?.id === undefined ? {} : { agentId: exec.agent.id }),
           ...(sessionCwd === undefined ? {} : { cwd: sessionCwd }),
         })
-        return { submitted: true, ticketId: 'tk-mcp-101' }
+        return { spawned: true, sessionId: 'sess-child-101' }
       },
     })))
 
@@ -87,23 +86,22 @@ describe('HostToolsMcpBridge', () => {
       async execute() { return { ok: true } },
     })))
 
-    const reportsSeen: Array<{ kind: string; message: string }> = []
+    const reportsSeen: Array<{ summary: string }> = []
     const handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-mcp-1'),
       meta: { cwd: dir },
       agentOptions: { provider: 'ext-agy', model: 'default' },
       setup: (agentCtx) => {
         agentCtx.tools.register(defineTool({
-          name: 'submit_report',
-          description: 'Report ticket progress to Steward',
+          name: 'steward_report_back',
+          description: 'Report progress back to Steward main session',
           parameters: {
-            kind: { type: 'string', required: true },
-            message: { type: 'string', required: true },
+            summary: { type: 'string', required: true },
           },
-          output: { schema: { type: 'object', additionalProperties: false, properties: { recorded: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'recorded' }] },
+          output: { schema: { type: 'object', additionalProperties: false, properties: { reported: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'reported' }] },
           async execute(args) {
-            reportsSeen.push({ kind: String(args.kind), message: String(args.message) })
-            return { recorded: true }
+            reportsSeen.push({ summary: String(args.summary) })
+            return { reported: true }
           },
         }))
         agentCtx.tools.register(defineTool({
@@ -124,7 +122,7 @@ describe('HostToolsMcpBridge', () => {
     expect(serverCfg).toBeDefined()
     expect(serverCfg?.name).toBe('dsh-manager')
     expect(serverCfg?.tools?.map(t => t.name)).toEqual(
-      expect.arrayContaining(['dsh_manager_create_ticket', 'submit_report', 'ask_user']),
+      expect.arrayContaining(['steward_spawn_session', 'steward_report_back', 'ask_user']),
     )
     expect(serverCfg?.tools?.map(t => t.name)).not.toContain('internal_secret_tool')
 
@@ -135,7 +133,7 @@ describe('HostToolsMcpBridge', () => {
     })
     expect(unauthRes.status).toBe(401)
 
-    // tools/list returns allowed manager/executor tools and excludes internal_secret_tool.
+    // tools/list returns allowed steward/default tools and excludes internal_secret_tool.
     const listRes = await fetch(serverCfg!.url, {
       method: 'POST',
       headers: { ...serverCfg!.headers, 'Content-Type': 'application/json' },
@@ -144,11 +142,11 @@ describe('HostToolsMcpBridge', () => {
     expect(listRes.status).toBe(200)
     const listJson = await listRes.json() as { result: { tools: Array<{ name: string }> } }
     expect(listJson.result.tools.map(t => t.name)).toEqual(
-      expect.arrayContaining(['dsh_manager_create_ticket', 'submit_report', 'ask_user']),
+      expect.arrayContaining(['steward_spawn_session', 'steward_report_back', 'ask_user']),
     )
     expect(listJson.result.tools.map(t => t.name)).not.toContain('internal_secret_tool')
 
-    // tools/call executes dsh_manager_create_ticket with owning Agent + cwd intact.
+    // tools/call executes steward_spawn_session with owning Agent + cwd intact.
     const callRes = await fetch(serverCfg!.url, {
       method: 'POST',
       headers: { ...serverCfg!.headers, 'Content-Type': 'application/json' },
@@ -157,17 +155,17 @@ describe('HostToolsMcpBridge', () => {
         id: 3,
         method: 'tools/call',
         params: {
-          name: 'dsh_manager_create_ticket',
-          arguments: { title: 'Refactor board IA', description: 'Follow align-card.md' },
+          name: 'steward_spawn_session',
+          arguments: { prompt: 'Follow align-card.md' },
         },
       }),
     })
     const callJson = await callRes.json() as { result: { isError?: boolean; content: Array<{ text: string }> } }
     expect(callJson.result.isError).toBeUndefined()
-    expect(callJson.result.content[0]?.text).toContain('tk-mcp-101')
-    expect(callsSeen).toEqual([{ title: 'Refactor board IA', agentId: 'sess-mcp-1', cwd: dir }])
+    expect(callJson.result.content[0]?.text).toContain('sess-child-101')
+    expect(callsSeen).toEqual([{ prompt: 'Follow align-card.md', agentId: 'sess-mcp-1', cwd: dir }])
 
-    // tools/call executes session-scoped submit_report on the owning Agent.
+    // tools/call executes session-scoped steward_report_back on the owning Agent.
     const reportRes = await fetch(serverCfg!.url, {
       method: 'POST',
       headers: { ...serverCfg!.headers, 'Content-Type': 'application/json' },
@@ -176,15 +174,15 @@ describe('HostToolsMcpBridge', () => {
         id: 5,
         method: 'tools/call',
         params: {
-          name: 'submit_report',
-          arguments: { kind: 'ready', message: 'merged into test' },
+          name: 'steward_report_back',
+          arguments: { summary: 'merged into test' },
         },
       }),
     })
     const reportJson = await reportRes.json() as { result: { isError?: boolean; content: Array<{ text: string }> } }
     expect(reportJson.result.isError).toBeUndefined()
-    expect(reportJson.result.content[0]?.text).toContain('recorded')
-    expect(reportsSeen).toEqual([{ kind: 'ready', message: 'merged into test' }])
+    expect(reportJson.result.content[0]?.text).toContain('reported')
+    expect(reportsSeen).toEqual([{ summary: 'merged into test' }])
 
     // Non-bridged tool names are denied.
     const denyRes = await fetch(serverCfg!.url, {
@@ -347,8 +345,8 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     cleanups.push(() => ext.dispose())
     // Unscoped tool so the bridge has a spec and starts its HTTP server.
     ctx.effect(() => ctx.tools.register(defineTool({
-      name: 'dsh_manager_visible',
-      description: 'Unscoped manager tool',
+      name: 'steward_visible',
+      description: 'Unscoped steward tool',
       parameters: {},
       output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'visible-ok' }] },
       async execute() {
@@ -379,8 +377,8 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     const ctx = await boot(dir)
 
     ctx.effect(() => ctx.tools.register(defineTool({
-      name: 'dsh_manager_registered_tool',
-      description: 'Registered manager tool',
+      name: 'steward_registered_tool',
+      description: 'Registered steward tool',
       parameters: {},
       output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [{ type: 'text', text: 'ok' }] },
       async execute() {
@@ -404,11 +402,9 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     cleanups.push(() => agent.dispose())
 
     const names = catalog.listOptions().map(option => option.name)
-    expect(names).toEqual(expect.arrayContaining(['dsh_manager_registered_tool', 'schedule_list']))
-    // Unregistered manager companion tools must not appear as pseudo-options.
-    expect(names).not.toContain('record_review')
-    expect(names).not.toContain('keep_open')
-    expect(names).not.toContain('submit_report')
+    expect(names).toEqual(expect.arrayContaining(['steward_registered_tool', 'schedule_list']))
+    expect(names).not.toContain('steward_spawn_session')
+    expect(names).not.toContain('ask_user')
 
     const registered = catalog.listOptions().find(option => option.name === 'schedule_list')
     expect(registered).toEqual({
@@ -420,10 +416,10 @@ describe('HostToolsMcpBridge host tool catalog', () => {
 
     // A persisted override for an unregistered key stays visible so the user
     // can revoke it, and it keeps its default-checked badge semantics.
-    store.update({ hostTools: { record_review: false } })
-    const overridden = catalog.listOptions().find(option => option.name === 'record_review')
+    store.update({ hostTools: { ask_user: false } })
+    const overridden = catalog.listOptions().find(option => option.name === 'ask_user')
     expect(overridden).toEqual({
-      name: 'record_review',
+      name: 'ask_user',
       description: '',
       isDefault: true,
       enabled: false,
@@ -437,7 +433,7 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     const ctx = await boot(dir)
 
     const executed: string[] = []
-    for (const name of ['dsh_manager_alpha_tool', 'extra_review_tool']) {
+    for (const name of ['steward_alpha_tool', 'extra_review_tool']) {
       ctx.effect(() => ctx.tools.register(defineTool({
         name,
         description: name,
@@ -458,18 +454,18 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     cleanups.push(() => agent.dispose())
 
     const cfg = await bridge.resolveServerForSession('sess-mcp-config')
-    expect(cfg?.tools?.map(t => t.name)).toContain('dsh_manager_alpha_tool')
+    expect(cfg?.tools?.map(t => t.name)).toContain('steward_alpha_tool')
     expect(cfg?.tools?.map(t => t.name)).not.toContain('extra_review_tool')
 
-    store.update({ hostTools: { dsh_manager_alpha_tool: false, extra_review_tool: true } })
+    store.update({ hostTools: { steward_alpha_tool: false, extra_review_tool: true } })
 
     const liveCfg = await bridge.resolveServerForSession('sess-mcp-config')
-    expect(liveCfg?.tools?.map(t => t.name)).not.toContain('dsh_manager_alpha_tool')
+    expect(liveCfg?.tools?.map(t => t.name)).not.toContain('steward_alpha_tool')
     expect(liveCfg?.tools?.map(t => t.name)).toContain('extra_review_tool')
 
     const denied = await callMcp(liveCfg!, {
       jsonrpc: '2.0', id: 2, method: 'tools/call',
-      params: { name: 'dsh_manager_alpha_tool', arguments: {} },
+      params: { name: 'steward_alpha_tool', arguments: {} },
     })
     expect(denied.result.isError).toBe(true)
     expect(denied.result.content[0]?.text).toContain('not exposed')
@@ -483,8 +479,8 @@ describe('HostToolsMcpBridge host tool catalog', () => {
     expect(executed).toEqual(['extra_review_tool'])
 
     const onDisk = JSON.parse(readFileSync(configFile, 'utf8')) as { hostTools?: Record<string, boolean> }
-    expect(onDisk.hostTools).toEqual({ dsh_manager_alpha_tool: false, extra_review_tool: true })
+    expect(onDisk.hostTools).toEqual({ steward_alpha_tool: false, extra_review_tool: true })
     const reloaded = new ExternalAgentConfigStore(configFile)
-    expect(reloaded.getSnapshot().hostTools).toEqual({ dsh_manager_alpha_tool: false, extra_review_tool: true })
+    expect(reloaded.getSnapshot().hostTools).toEqual({ steward_alpha_tool: false, extra_review_tool: true })
   })
 })

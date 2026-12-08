@@ -1,11 +1,6 @@
 import ts from 'typescript'
 import { defineConfig } from 'tsdown'
 
-/**
- * Lower standard TypeScript decorators before bundling — the same transform
- * the harness's typert generator applies — because no Node runtime parses
- * decorator syntax natively yet. Idempotent, source-map preserving.
- */
 function decoratorLowering(): {
   name: string
   transform: { filter: { id: RegExp }; handler: (code: string, id: string) => { code: string; map: string } | undefined }
@@ -49,7 +44,10 @@ export default defineConfig({
   external: [
     '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-brand',
+    '@deepseek-ai/dsh-llm',
+    '@deepseek-ai/dsh-session',
     '@deepseek-ai/dsh-storage-domain',
+    '@deepseek-ai/dsh-tools',
     '@deepseek-ai/dsh-typert-protocol',
     '@deepseek-ai/schemastery',
     'zod',

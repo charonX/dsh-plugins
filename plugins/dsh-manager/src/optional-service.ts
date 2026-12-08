@@ -1,6 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 
-/** Read a host service by name; `undefined` when no provider is mounted. */
 export function getOptionalService<T>(ctx: Context, name: string): T | undefined {
-  return (ctx as unknown as { get(key: string): unknown }).get(name) as T | undefined
+  const getter = (ctx as unknown as { get?: (key: string) => unknown }).get
+  if (typeof getter !== 'function') return undefined
+  try {
+    return getter.call(ctx, name) as T | undefined
+  } catch {
+    return undefined
+  }
 }

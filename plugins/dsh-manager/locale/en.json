@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Dsh Manager",
-    "description": "Collects external Triggers, triages them into tickets, and tracks them on a board."
+    "title": "Steward",
+    "description": "Fixed main session hub, home-repos memory store, and cross-session bridge for DeepSeek Harness."
   }
 }

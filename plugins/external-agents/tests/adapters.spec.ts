@@ -901,9 +901,9 @@ describe('external agent stream parsers and probes', () => {
       url: 'http://127.0.0.1:41234/mcp',
       headers: { Authorization: 'Bearer tok-1', 'X-Dsh-Session-Id': 's-1' },
       tools: [{
-        name: 'dsh_manager_create_ticket',
-        description: 'Create ticket',
-        inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+        name: 'steward_spawn_session',
+        description: 'Spawn session',
+        inputSchema: { type: 'object', properties: { prompt: { type: 'string' } } },
       }],
     } as const
 
@@ -967,7 +967,7 @@ describe('external agent stream parsers and probes', () => {
                 toolCall: {
                   toolCallId: 'tc-mgr-1',
                   kind: 'other',
-                  title: 'mcp_dsh-manager_dsh_manager_create_ticket',
+                  title: 'mcp_dsh-manager_steward_spawn_session',
                 },
                 options: [
                   { optionId: 'allow-1', kind: 'allow_once', name: 'Allow' },
@@ -1026,10 +1026,12 @@ describe('external agent stream parsers and probes', () => {
     }])
     expect(permissionOutcome).toEqual({ outcome: 'selected', optionId: 'allow-1' })
 
-    // Claude plan mode restricts MCP to read-only manager tools including team_config_get.
+    // Claude plan mode restricts MCP to read-only steward and schedule tools.
     expect(resolveClaudeAllowedMcpTools('plan', 'allow', [serverCfg])).toEqual([
-      'mcp__dsh-manager__dsh_manager_board_summary',
-      'mcp__dsh-manager__dsh_manager_team_config_get',
+      'mcp__dsh-manager__steward_main_status',
+      'mcp__dsh-manager__steward_session_list',
+      'mcp__dsh-manager__steward_memory_read',
+      'mcp__dsh-manager__steward_memory_search',
       'mcp__dsh-manager__schedule_list',
       'mcp__dsh-manager__schedule_view',
     ])
@@ -1053,7 +1055,7 @@ describe('external agent stream parsers and probes', () => {
     expect(bridged('mcp__dsh-manager__schedule_edit')).toMatchObject({ isBridgedMcp: true, isReadOnlyBridgedMcp: false })
   })
 
-  it('allows read-only team_config_get and denies mutating manager tools in Agy plan mode', async () => {
+  it('allows read-only steward_session_list and denies mutating steward tools in Agy plan mode', async () => {
     const serverCfg = {
       name: 'dsh-manager',
       url: 'http://127.0.0.1:41234/mcp',
@@ -1089,7 +1091,7 @@ describe('external agent stream parsers and probes', () => {
               method: 'session/request_permission',
               params: {
                 sessionId: 'acp-plan-1',
-                toolCall: { toolCallId: 'tc-read', kind: 'other', title: 'mcp_dsh-manager_dsh_manager_team_config_get' },
+                toolCall: { toolCallId: 'tc-read', kind: 'other', title: 'mcp_dsh-manager_steward_session_list' },
                 options: [{ optionId: 'allow-1', kind: 'allow_once', name: 'Allow' }],
               },
             })}\n`)
@@ -1099,7 +1101,7 @@ describe('external agent stream parsers and probes', () => {
               method: 'session/request_permission',
               params: {
                 sessionId: 'acp-plan-1',
-                toolCall: { toolCallId: 'tc-write', kind: 'other', title: 'mcp_dsh-manager_dsh_manager_team_member_upsert' },
+                toolCall: { toolCallId: 'tc-write', kind: 'other', title: 'mcp_dsh-manager_steward_spawn_session' },
                 options: [{ optionId: 'allow-1', kind: 'allow_once', name: 'Allow' }],
               },
             })}\n`)
@@ -2292,7 +2294,7 @@ describe('environment sanitizing and Cursor adapter', () => {
                         toolCall: {
                           toolCallId: 'c-read',
                           kind: 'other',
-                          title: 'dsh-manager-dsh_manager_board_summary: dsh_manager_board_summary',
+                          title: 'dsh-manager-steward_main_status: steward_main_status',
                         },
                         options: [{ optionId: 'allow-once', kind: 'allow_once', name: 'Allow' }],
                       },
