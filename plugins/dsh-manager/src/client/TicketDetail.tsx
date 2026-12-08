@@ -20,7 +20,6 @@ export interface TicketDetailActions {
   /** Resolve one change ref through the harness diff view; `undefined` marks a failed read. */
   readonly onTicketChangeDiff: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
   readonly onDispatchTicket?: (ticketId: string) => Promise<boolean>
-  readonly onDispatchCancel?: (dispatchId: string) => Promise<boolean>
   /** Append one instruction to the ticket, resuming its session when it had ended. */
   readonly onContinueTicket?: (input: { readonly ticketId: string; readonly text: string; readonly newSession?: boolean }) => Promise<ContinueTicketResult | undefined>
   readonly onTicketWorktree?: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
@@ -153,7 +152,6 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
   const [timeline, setTimeline] = useState<FlowTimelineView | undefined>()
   const [worktree, setWorktree] = useState<WorktreeInspectionView | undefined>()
   const [worktreeDiffOpen, setWorktreeDiffOpen] = useState(false)
-  const [cancellingId, setCancellingId] = useState<string | undefined>()
   const [sending, setSending] = useState(false)
   const [sendFailed, setSendFailed] = useState(false)
   const [openSessionFailed, setOpenSessionFailed] = useState(false)
@@ -208,14 +206,16 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
     return () => { alive = false }
   }, [ticketId, reloadSeq, onTicketDetail, onFlowTimeline, onTicketWorktree])
 
-  const hasActiveDispatch = detail?.dispatches.some(d => d.state === 'running' || d.state === 'queued') ?? false
+  const hasActiveRun = detail?.ticket.state === 'running'
+    || (detail?.ticket.state !== 'ended'
+      && (detail?.ticket.ownerPhase === 'running' || detail?.ticket.ownerPhase === 'awaiting_children'))
   useEffect(() => {
-    if (!hasActiveDispatch) return
+    if (!hasActiveRun) return
     const timer = setInterval(() => {
       setReloadSeq(seq => seq + 1)
     }, 2000)
     return () => { clearInterval(timer) }
-  }, [hasActiveDispatch])
+  }, [hasActiveRun])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -225,15 +225,6 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
     return () => { window.removeEventListener('keydown', onKey) }
   }, [onClose])
 
-  const cancelRun = (dispatchId: string): void => {
-    if (actions.onDispatchCancel === undefined) return
-    setCancellingId(dispatchId)
-    void actions.onDispatchCancel(dispatchId)
-      .finally(() => {
-        setCancellingId(undefined)
-        setReloadSeq(seq => seq + 1)
-      })
-  }
   const sendInstruction = (text: string): void => {
     if (actions.onContinueTicket === undefined || sending) return
     setSending(true)
@@ -310,7 +301,7 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
     ?? (detail?.ticket.projectId === undefined ? undefined : projects?.find(p => p.id === detail.ticket.projectId)?.name)
   const resolvedConnectionName = detail?.ticket.sourceConnectionName
     ?? (detail?.ticket.sourceConnectionId === undefined ? undefined : connections?.find(c => c.id === detail.ticket.sourceConnectionId)?.name)
-  const rawSessionId = latestDispatch?.externalSessionId ?? latestDispatch?.sessionId
+  const rawSessionId = detail?.ticket.ownerSessionId ?? latestDispatch?.externalSessionId ?? latestDispatch?.sessionId
   const pendingAttention = (attentions ?? []).find(attention => attention.status === 'pending')
   const hasPendingAttention = pendingAttention !== undefined || detail?.ticket.state === 'attention'
   const turns = detail?.events?.filter(event => event.turnId !== undefined) ?? []
@@ -341,7 +332,7 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
               {resolvedProjectName !== undefined ? <span>{resolvedProjectName}</span> : null}
               {worktree?.branch !== undefined ? <span className={css.wbBranch}>{worktree.branch}</span> : null}
               <span>{t('board.workbench.turns', { n: turns.length })}</span>
-              {hasActiveDispatch ? <span className={css.detailLiveBadge}>{t('board.detail.live')}</span> : null}
+              {hasActiveRun ? <span className={css.detailLiveBadge}>{t('board.detail.live')}</span> : null}
             </div>
           </div>
           <div className={css.wbHeadActions}>
@@ -357,14 +348,14 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                 </Button>
               )
               : null}
-            {rawSessionId !== undefined && actions.onOpenSession !== undefined
+            {rawSessionId !== undefined && detail?.ticket.ownerSessionId === undefined && actions.onOpenSession !== undefined
               ? (
                 <Button variant="ghost" size="sm" onClick={() => { revealSession(rawSessionId) }}>
                   {t('board.workbench.openSession')}
                 </Button>
               )
               : null}
-            {detail?.ticket.state === 'todo' ? (
+            {detail?.ticket.state === 'todo' && detail?.ticket.ownerSessionId === undefined ? (
               <Button variant="outline" size="sm" disabled={dispatching} onClick={dispatchNow}>
                 {dispatching
                   ? t('board.detail.dispatch.retrying')
@@ -411,8 +402,6 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                   attentions={attentions}
                   t={t}
                   markdownLabels={markdownLabels}
-                  cancellingId={cancellingId}
-                  {...(actions.onDispatchCancel === undefined ? {} : { onCancel: cancelRun })}
                   {...(onAnswerAttention === undefined ? {} : { onAnswerAttention })}
                 />
 
@@ -721,7 +710,7 @@ export function TicketDetailPanel({ ticketId, attentions, projects, connections,
                                         <button
                                           type="button"
                                           className={css.detailCancelBtn}
-                                          disabled={removingWorktree || hasActiveDispatch}
+                                          disabled={removingWorktree || hasActiveRun}
                                           onClick={removeWorktree}
                                         >
                                           {removingWorktree ? t('board.detail.worktree.removing') : t('board.detail.worktree.remove')}

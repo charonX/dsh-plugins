@@ -36,12 +36,10 @@ async function writeOverlay(home: string, port: number): Promise<string> {
     '          provider: mock',
     '          model: steward-test',
     '          tickMs: 3600000',
-    '        executor:',
+    '        owner:',
     '          provider: mock',
-    '          model: executor-test',
-    '          maxConcurrent: 1',
-    '          tickMs: 250',
-    '          turnTimeoutMs: 30000',
+    '          model: owner-test',
+    '        executor:',
     `          cwd: ${JSON.stringify(repoDir)}`,
     '',
   ].join('\n'))
@@ -93,7 +91,7 @@ class LandingAdapter extends LlmAdapter {
       for (const c of textResponse('Title')) yield c
       return
     }
-    if (last.role === 'user' && tail.includes('工单 ticket-')) {
+    if (last.role === 'user' && tail.includes('# 工单 owner：')) {
       this.seenPrompts.push(tail)
       this.step = 1
       for (const c of toolCallsResponse([{ name: 'check_branch_rebase', args: { targetBranch: 'main' } }])) yield c
@@ -109,10 +107,7 @@ class LandingAdapter extends LlmAdapter {
     }
     if (last.role === 'tool' && this.step === 2) {
       this.step = 3
-      for (const c of toolCallsResponse([{
-        name: 'submit_report',
-        args: { kind: 'ready', message: 'rebased check & merged onto main after approval' },
-      }])) yield c
+      for (const c of textResponse('rebased check & merged onto main after approval')) yield c
       return
     }
     for (const c of textResponse('done')) yield c
@@ -134,7 +129,7 @@ afterAll(async () => {
   }
 })
 
-test('discovers AGENTS.md landing policy, allows non-destructive check_branch_rebase, and gates local_merge_branch behind Approval', async () => {
+test('allows non-destructive check_branch_rebase and gates Owner local_merge_branch behind Approval', async () => {
   await git(repoDir, 'init', '-b', 'main')
   await git(repoDir, 'config', 'user.email', 'test@example.com')
   await git(repoDir, 'config', 'user.name', 'Test User')
@@ -149,7 +144,7 @@ test('discovers AGENTS.md landing policy, allows non-destructive check_branch_re
     binName: 'dsh-manager-test', profile: 'web', overlayPaths: [overlayPath], home: landHome,
   })
   try {
-    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerOwner')
     ctx.llm.registerAdapter(['mock'], adapter)
     const workspace = await ctx.workspaceRegistry.create(repoDir, 'Landing Test')
 
@@ -159,32 +154,25 @@ test('discovers AGENTS.md landing policy, allows non-destructive check_branch_re
       projectId: workspace.id,
     }, Date.now())
 
-    // Pre-seed a commit in the ticket worktree branch? Dispatch will create the worktree on `worktree/<ticket.id>`.
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: ticket.id })
+    await ctx.dshManagerOwner.dispatchTicket({ ticketId: ticket.id })
 
-    // Wait for `local_merge_branch` approval attention (meaning `check_branch_rebase` passed WITHOUT blocking!).
     let approvalId = ''
     await vi.waitFor(async () => {
-      const views = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket.id })).attentions
+      const views = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket.id })).attentions
       const pending = views.find(v => v.status === 'pending' && v.kind === 'approval')
       expect(pending?.action?.tool).toBe('local_merge_branch')
       expect(pending?.action?.category).toBe('merge-mr')
       approvalId = pending!.id
     }, { timeout: 20_000 })
 
-    // Repo rules are pointed at, not inlined: the executor's own runtime loads AGENTS.md.
-    expect(adapter.seenPrompts[0]).toContain('仓库规则：动手前读 ')
-    expect(adapter.seenPrompts[0]).toContain('AGENTS.md')
-    expect(adapter.seenPrompts[0]).not.toContain('Local repository merges directly into main.')
-    // `main` has NOT been mutated before human approval.
+    expect(adapter.seenPrompts[0]).toContain('# 工单 owner：')
     expect(await git(repoDir, 'rev-parse', 'HEAD')).toBe(baseSha)
 
-    // Approve `local_merge_branch` -> Executor completes with `ready`.
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: approvalId, answer: 'approved' })
+    await ctx.dshManagerOwner.answerAttention({ attentionId: approvalId, answer: 'approved' })
     await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: ticket.id })
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: ticket.id })
       expect(detail.timeline).toBe('ledger')
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      expect(detail.events?.some(e => e.kind === 'assistant' && e.body.includes('merged onto main after approval'))).toBe(true)
     }, { timeout: 20_000 })
   } finally {
     await ctx.fiber.dispose()

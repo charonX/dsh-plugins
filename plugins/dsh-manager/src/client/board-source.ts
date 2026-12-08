@@ -60,7 +60,6 @@ export interface BoardDependencies {
   readonly readFlowTimeline?: (ticketId: string) => Promise<FlowTimelineView | undefined>
   readonly readTicketChangeDiff?: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
   readonly dispatchTicket?: (ticketId: string) => Promise<boolean>
-  readonly cancelDispatch?: (dispatchId: string) => Promise<boolean>
   readonly openSession?: (sessionId: string) => boolean
   readonly continueTicket?: (input: { readonly ticketId: string; readonly text: string; readonly newSession?: boolean }) => Promise<ContinueTicketResult | undefined>
   readonly readTicketWorktree?: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
@@ -93,7 +92,6 @@ export interface BoardInjected {
   /** Resolve one change ref through the harness diff view; `undefined` marks a failed read. */
   readonly onTicketChangeDiff: (input: TicketChangeDiffInput) => Promise<FileDiffView | undefined>
   readonly onDispatchTicket: (ticketId: string) => Promise<boolean>
-  readonly onDispatchCancel: (dispatchId: string) => Promise<boolean>
   readonly onOpenSession: (sessionId: string) => boolean
   /** Inspect a ticket's git worktree status and diff; `undefined` when unmapped or failed. */
   readonly onTicketWorktree: (ticketId: string) => Promise<WorktreeInspectionView | undefined>
@@ -153,7 +151,7 @@ async function loadBoard(deps: BoardDependencies, filter: BoardFilter): Promise<
   }
 }
 
-export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 'hooks' | 'onFilter' | 'onAcceptCandidate' | 'onEvalRequeue' | 'onManualInput' | 'onTicketDetail' | 'onFlowTimeline' | 'onTicketChangeDiff' | 'onDispatchTicket' | 'onDispatchCancel' | 'onContinueTicket' | 'onOpenSession' | 'onTicketWorktree' | 'onTicketWorktreeRemove' | 'onSetTicketDependencies' | 'onCloseTicket' | 'onAnswerAttention' | 'onBoardRetry'> {
+export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 'hooks' | 'onFilter' | 'onAcceptCandidate' | 'onEvalRequeue' | 'onManualInput' | 'onTicketDetail' | 'onFlowTimeline' | 'onTicketChangeDiff' | 'onDispatchTicket' | 'onContinueTicket' | 'onOpenSession' | 'onTicketWorktree' | 'onTicketWorktreeRemove' | 'onSetTicketDependencies' | 'onCloseTicket' | 'onAnswerAttention' | 'onBoardRetry'> {
   let snapshot: BoardSnapshot = { status: 'loading' }
   let filter: BoardFilter = loadFilter()
   const listeners = new Set<() => void>()
@@ -297,16 +295,6 @@ export function createBoardSource(deps: BoardDependencies): Pick<BoardInjected, 
         return result
       } catch {
         return undefined
-      }
-    },
-    async onDispatchCancel(dispatchId) {
-      if (deps.cancelDispatch === undefined) return false
-      try {
-        const cancelled = await deps.cancelDispatch(dispatchId)
-        if (cancelled) await refresh()
-        return cancelled
-      } catch {
-        return false
       }
     },
     async onTicketWorktree(ticketId) {

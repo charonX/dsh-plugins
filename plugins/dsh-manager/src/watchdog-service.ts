@@ -1,13 +1,13 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { askAttention, settleMatchingPendingAttentions, type AttentionRecord } from './attention/attention-core.ts'
-import { hasPendingFinding, watchdogFindings, type WatchdogFinding } from './watchdog/watchdog-core.ts'
+import { hasPendingFinding, ownerWatchdogFindings, watchdogFindings, type OwnerWatchTarget, type WatchdogFinding } from './watchdog/watchdog-core.ts'
 import { sessionStormFindings } from './session/session-audit.ts'
 
 export interface WatchdogConfig {
   /** The sweep cadence in milliseconds; defaults to 60s. */
   intervalMs?: number
-  /** How long a live dispatch may stay silent before it counts as stalled; defaults to 10 minutes. */
+  /** How long a live session may stay silent before it counts as stalled; defaults to 10 minutes. */
   progressTimeoutMs?: number
   /** How many consecutive failed dispatches raise a finding; defaults to 3. */
   failureThreshold?: number
@@ -35,7 +35,9 @@ export class DshManagerWatchdog extends Service {
   static Config: z<WatchdogConfig> = WatchdogConfig
 
   private config: WatchdogConfig
-  private sweeping = false
+  private currentSweep: Promise<readonly AttentionRecord[]> | undefined
+  private nextSweep: Promise<readonly AttentionRecord[]> | undefined
+  private disposed = false
 
   constructor(ctx: Context, config: WatchdogConfig) {
     super(ctx, 'dshManagerWatchdog')
@@ -43,48 +45,75 @@ export class DshManagerWatchdog extends Service {
   }
 
   protected [Service.init](): void {
+    this.disposed = false
     const intervalMs = this.config.intervalMs ?? DEFAULT_INTERVAL_MS
     this.ctx.effect(() => {
       const timer = setInterval(() => { void this.runOnce().catch(() => {}) }, intervalMs)
-      return () => { clearInterval(timer) }
+      return () => {
+        this.disposed = true
+        clearInterval(timer)
+      }
     }, 'dsh-manager: watchdog sweep interval')
   }
 
   /**
-   * Run one sweep now: dispatch stalls, failure runs, and connection health
-   * (the connections' own connectivity test). Findings already pending on
-   * the board are skipped — the same problem never mints twice in a row.
-   * @returns the attentions this sweep minted.
+   * Run one sweep; callers entering mid-sweep coalesce onto a single follow-up
+   * pass so mutations preceding `runOnce()` are never silently skipped.
    */
-  async runOnce(): Promise<readonly AttentionRecord[]> {
-    if (this.sweeping) return []
-    this.sweeping = true
-    try {
-      return await this.runOnceInner()
-    } finally {
-      this.sweeping = false
+  runOnce(): Promise<readonly AttentionRecord[]> {
+    const startSweep = (): Promise<readonly AttentionRecord[]> => {
+      const run = (this.disposed ? Promise.resolve([]) : this.runOnceInner())
+        .finally(() => {
+          if (this.currentSweep === run) this.currentSweep = undefined
+        })
+      this.currentSweep = run
+      return run
     }
+    if (this.currentSweep === undefined) return startSweep()
+    if (this.nextSweep !== undefined) return this.nextSweep
+    const queued = this.currentSweep
+      .catch((): readonly AttentionRecord[] => [])
+      .then(() => {
+        this.nextSweep = undefined
+        return startSweep()
+      })
+    this.nextSweep = queued
+    return queued
   }
 
   private async runOnceInner(): Promise<readonly AttentionRecord[]> {
     const store = this.ctx.dshManagerBoard.attentionStore()
     const dispatchStore = this.ctx.dshManagerBoard.dispatchStore()
+    const owner = this.ctx.get('dshManagerOwner')
+    const tickets = this.ctx.dshManagerBoard.ticketRecords()
+    const ticketById = new Map(tickets.map(ticket => [ticket.id, ticket]))
     const now = Date.now()
     await settleMatchingPendingAttentions(
       store,
       record => {
         if (!record.details?.startsWith('watchdog:stall:')) return false
-        const dispatch = dispatchStore.getDispatch(record.details.slice('watchdog:stall:'.length))
+        const targetId = record.details.slice('watchdog:stall:'.length)
+        const ticket = ticketById.get(record.ticketId)
+        if (ticket !== undefined && ticket.ownerSessionId === targetId) {
+          return ticket.state !== 'running'
+        }
+        const dispatch = dispatchStore.getDispatch(targetId)
         return dispatch === undefined || dispatch.state === 'ended'
       },
-      'dispatch ended',
+      'session ended',
       now,
     )
     await settleMatchingPendingAttentions(
       store,
       record => {
         if (!record.details?.startsWith('watchdog:stall:')) return false
-        const dispatch = dispatchStore.getDispatch(record.details.slice('watchdog:stall:'.length))
+        const targetId = record.details.slice('watchdog:stall:'.length)
+        const ticket = ticketById.get(record.ticketId)
+        if (ticket !== undefined && ticket.ownerSessionId === targetId && ticket.state === 'running') {
+          const activity = owner?.lastActivityOf(ticket.id) ?? ticket.updatedAt
+          return activity > record.createdAt
+        }
+        const dispatch = dispatchStore.getDispatch(targetId)
         return dispatch !== undefined && dispatch.state !== 'ended' && dispatch.updatedAt > record.createdAt
       },
       'activity resumed',
@@ -93,16 +122,28 @@ export class DshManagerWatchdog extends Service {
     const pending = store.listAttentions()
     const progressTimeoutMs = this.config.progressTimeoutMs ?? DEFAULT_PROGRESS_TIMEOUT_MS
     const failureThreshold = this.config.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD
+    const ownerTargets: OwnerWatchTarget[] = tickets
+      .filter(ticket => ticket.state === 'running' && ticket.ownerSessionId !== undefined)
+      .map(ticket => ({
+        ticketId: ticket.id,
+        sessionId: ticket.ownerSessionId!,
+        lastActivityAt: owner?.lastActivityOf(ticket.id) ?? ticket.updatedAt,
+      }))
     const dispatchFindings = watchdogFindings({
       dispatches: dispatchStore.listDispatches(),
       now,
       progressTimeoutMs,
       failureThreshold,
     })
+    const ownerFindings = ownerWatchdogFindings({
+      owners: ownerTargets,
+      now,
+      progressTimeoutMs,
+    })
     const connectionFindings = await this.connectionFindings()
     const sessionFindings = this.sessionFindings(now)
     const minted: AttentionRecord[] = []
-    for (const finding of [...dispatchFindings, ...connectionFindings, ...sessionFindings]) {
+    for (const finding of [...ownerFindings, ...dispatchFindings, ...connectionFindings, ...sessionFindings]) {
       if (hasPendingFinding(pending, finding)) continue
       minted.push(await askAttention(store, {
         ticketId: finding.ticketId ?? '',

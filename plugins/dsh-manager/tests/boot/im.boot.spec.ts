@@ -49,7 +49,7 @@ test('dshIm dynamic discovery, default approval-only push, and global IM tools',
   })
   bootCtx = ctx
   await waitUntilService(ctx, 'dshManagerIm')
-  await waitUntilService(ctx, 'dshManagerExecutor')
+  await waitUntilService(ctx, 'dshManagerOwner')
   const initial = await ctx.dshManagerIm.imSettings()
   expect(initial.available).toBe(false)
   expect(initial.settings.notifyAttention).toBe(true)
@@ -151,7 +151,7 @@ test('direct hand-off mints todo ticket with session & projectId and notifies ba
   })
   try {
     await waitUntilService(ctx, 'dshManagerIm')
-    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerOwner')
     const sessionDeliveries: { sessionId: string; text: string; format?: string | undefined }[] = []
     const staticSends: { botId: string; targetId: string; text: string; format?: string | undefined }[] = []
 

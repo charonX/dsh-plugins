@@ -127,11 +127,6 @@ export function registerUi(ctx: ClientContext): void {
         return false
       }
     },
-    cancelDispatch: async dispatchId => {
-      if (typeof dsh.dispatchCancel !== 'function') return false
-      const result = await dsh.dispatchCancel({ dispatchId })
-      return result.ok && (result.value?.cancelled ?? false)
-    },
     readTicketWorktree: async ticketId => {
       if (typeof dsh.ticketWorktree !== 'function') return undefined
       const result = await dsh.ticketWorktree({ ticketId })
@@ -243,12 +238,6 @@ export function registerUi(ctx: ClientContext): void {
       : {}),
     ...(typeof dsh.flowSyncWorkspace === 'function'
       ? { syncWorkspace: async () => await dsh.flowSyncWorkspace({}) }
-      : {}),
-    ...(typeof dsh.agentKindOptions === 'function'
-      ? { agentKindOptions: async input => await dsh.agentKindOptions(input ?? {}) }
-      : {}),
-    ...(typeof dsh.modelOptions === 'function'
-      ? { modelOptions: async () => await dsh.modelOptions() }
       : {}),
     ...(typeof dsh.teamConfigExportYaml === 'function'
       ? { exportYaml: async () => await dsh.teamConfigExportYaml() }

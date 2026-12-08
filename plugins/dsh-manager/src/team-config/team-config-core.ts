@@ -302,7 +302,7 @@ export function parseTeamConfigYaml(yamlText: string, now = Date.now()): TeamCon
         when: flow.when,
         body: flow.body ?? '',
         ...(flow.requiresVerdict === undefined ? {} : { requiresVerdict: flow.requiresVerdict }),
-        workspaceMode: flow.workspaceMode ?? 'in-place',
+        workspaceMode: flow.workspaceMode ?? 'auto',
         ...(flow.closePolicy === undefined ? {} : { closePolicy: flow.closePolicy }),
         ...(flow.source === undefined ? {} : { source: flow.source }),
         steps,

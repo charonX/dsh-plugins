@@ -29,3 +29,13 @@ export function categorizeTool(toolName: string): ActionCategory | undefined {
 export function requiresApproval(category: ActionCategory): boolean {
   return ACTION_CATEGORIES.includes(category)
 }
+
+export function approvalQuestion(category: string, toolName: string, payload: unknown): string {
+  if (category === 'merge-mr' && typeof payload === 'object' && payload !== null) {
+    const target = (payload as { targetBranch?: unknown }).targetBranch
+    if (typeof target === 'string' && target.trim() !== '') {
+      return `approve merging this ticket's branch into "${target.trim()}"? (${toolName})`
+    }
+  }
+  return `the owner requested ${category} through ${toolName}`
+}

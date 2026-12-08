@@ -21,12 +21,10 @@ async function writeOverlay(home: string): Promise<string> {
     '          provider: mock',
     '          model: steward-test',
     '          tickMs: 250',
-    '        executor:',
+    '        owner:',
     '          provider: mock',
-    '          model: executor-test',
-    '          maxConcurrent: 2',
-    '          tickMs: 200',
-    '          turnTimeoutMs: 30000',
+    '          model: owner-test',
+    '        executor:',
     `          cwd: ${JSON.stringify(lifeCwd)}`,
     '',
   ].join('\n'))
@@ -60,8 +58,7 @@ function toolCallsResponse(calls: { name: string; args: unknown }[]): StreamChun
 }
 
 class LifecycleAdapter extends LlmAdapter {
-  readonly executorPrompts: string[] = []
-  readonly stewardReviewTicketIds: string[] = []
+  readonly seenPrompts: string[] = []
   private readonly askedOnce = new Set<string>()
 
   override resolveModel(provider: string, model: string) {
@@ -83,45 +80,25 @@ class LifecycleAdapter extends LlmAdapter {
       for (const c of textResponse('done')) yield c
       return
     }
-    if (tail.includes('Review the finished work on ticket')) {
-      const reviewedTicket = tail.match(/Review the finished work on ticket ([A-Za-z0-9-]+)/)?.[1]
-      if (reviewedTicket !== undefined) this.stewardReviewTicketIds.push(reviewedTicket)
-      const dispatchId = tail.match(/\(dispatch (dispatch-[^)]+)\)/)?.[1] ?? ''
-      for (const c of toolCallsResponse([{
-        name: 'record_review',
-        args: { dispatchId, verdict: 'pass', feedback: 'Review complete and all tests passed.' },
-      }])) yield c
-      return
-    }
-    if (tail.includes('工单 ticket-')) {
-      this.executorPrompts.push(tail)
-      // For the ask-and-resume test ticket: first dispatch asks a question and waits (no ready report);
-      // resumed dispatch sees the human answer in prompt and reports ready.
-      if (tail.includes('Need-Input Ticket') && !tail.includes('target PostgreSQL')) {
-        if (!this.askedOnce.has('need-input')) {
-          this.askedOnce.add('need-input')
-          for (const c of toolCallsResponse([{
-            name: 'ask_user',
-            args: { question: 'Which DB?', details: '' },
-          }])) yield c
-          return
-        }
-      }
-      if (tail.includes('Manual-Close Victim')) {
-        // Stay parked on ask_user waiting while closeTicket aborts it.
+    this.seenPrompts.push(tail)
+    if (tail.includes('Need-Input Ticket') && !tail.includes('target PostgreSQL')) {
+      if (!this.askedOnce.has('need-input')) {
+        this.askedOnce.add('need-input')
         for (const c of toolCallsResponse([{
           name: 'ask_user',
-          args: { question: 'Should we keep waiting?', details: '' },
+          args: { question: 'Which DB?', details: '' },
         }])) yield c
         return
       }
+    }
+    if (tail.includes('Manual-Close Victim')) {
       for (const c of toolCallsResponse([{
-        name: 'submit_report',
-        args: { kind: 'ready', message: '审查完成：所有测试与构建门禁均已通过，无遗留阻塞项。' },
+        name: 'ask_user',
+        args: { question: 'Should we keep waiting?', details: '' },
       }])) yield c
       return
     }
-    for (const c of textResponse('done')) yield c
+    for (const c of textResponse(`owner-done:${tail.includes('target PostgreSQL') ? 'target PostgreSQL' : 'ready'}`)) yield c
   }
 }
 
@@ -140,7 +117,7 @@ afterAll(async () => {
   }
 })
 
-test('covers manual closeTicket, pending attention cleanup, and post-confirmation continuation', async () => {
+test('covers manual closeTicket, pending attention cleanup, and post-answer Owner continuation', async () => {
   const overlayPath = await writeOverlay(lifeHome)
   const adapter = new LifecycleAdapter()
   const ctx = await bootTestProfile({
@@ -148,22 +125,11 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
   })
   try {
     await waitUntilService(ctx, 'dshManagerBoard')
-    await waitUntilService(ctx, 'dshManagerExecutor')
+    await waitUntilService(ctx, 'dshManagerOwner')
     await waitUntilService(ctx, 'dshManagerSteward')
     ctx.llm.registerAdapter(['mock'], adapter)
 
     const now = Date.now()
-    const { flow } = await ctx.dshManagerFlow.flowAdd({
-      name: 'Two Stage Flow',
-      when: 'Build and review features',
-      body: '',
-      workspaceMode: 'in-place',
-      steps: [
-        { id: 'build', name: 'Build it', skills: [], goal: 'Implement the change' },
-        { id: 'review', name: 'Review it', skills: [], goal: 'Review read-only', readOnly: true, onFail: 'build' },
-      ],
-    })
-
     const victim = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Manual-Close Victim',
       scope: 'Will be manually closed',
@@ -173,26 +139,20 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       scope: 'Waits on victim',
       dependsOn: [victim.id],
     }, now + 1)
-    await ctx.dshManagerBoard.annotateFlow(afterVictim.id, {
-      pipelineId: flow.id,
-      pipelineName: flow.name,
-      stageIndex: 1,
-      stageCount: 2,
-    })
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: victim.id })
+    await ctx.dshManagerOwner.dispatchTicket({ ticketId: victim.id })
     await vi.waitFor(async () => {
-      const views = (await ctx.dshManagerExecutor.attentionList({ ticketId: victim.id })).attentions
+      const views = (await ctx.dshManagerOwner.attentionList({ ticketId: victim.id })).attentions
       expect(views.some(v => v.status === 'pending')).toBe(true)
     }, { timeout: 15_000 })
 
     const closedResult = await ctx.dshManagerBoard.closeTicket({ ticketId: victim.id, reason: 'cancelled by human' })
     expect(closedResult.ticket.state).toBe('ended')
-    const victimAtts = (await ctx.dshManagerExecutor.attentionList({ ticketId: victim.id })).attentions
+    const victimAtts = (await ctx.dshManagerOwner.attentionList({ ticketId: victim.id })).attentions
     expect(victimAtts.every(a => a.status === 'answered')).toBe(true)
-    // Downstream unblocks immediately and executes.
+
     await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: afterVictim.id })
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: afterVictim.id })
+      expect(detail.ticket.ownerSessionId).toBe(`dsh-manager-owner-${afterVictim.id}`)
     }, { timeout: 20_000 })
 
     const stewardAskTicket = await ctx.dshManagerBoard.mintDirectTicket({
@@ -206,36 +166,29 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       kind: 'question',
       question: `no configured route fits ticket ${stewardAskTicket.id}`,
     }, now + 5)
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: routeAsk.id, answer: '确认' })
+    await ctx.dshManagerOwner.answerAttention({ attentionId: routeAsk.id, answer: '确认' })
     await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: stewardAskTicket.id })
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: stewardAskTicket.id })
+      expect(detail.ticket.ownerSessionId).toBe(`dsh-manager-owner-${stewardAskTicket.id}`)
     }, { timeout: 20_000 })
 
     const resumeTicket = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Need-Input Ticket',
-      scope: 'Ask once then continue after session ends',
+      scope: 'Ask once then continue',
     }, now + 6)
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: resumeTicket.id })
+    await ctx.dshManagerOwner.dispatchTicket({ ticketId: resumeTicket.id })
     let askId = ''
-    let firstDispatchId = ''
     await vi.waitFor(async () => {
-      const atts = (await ctx.dshManagerExecutor.attentionList({ ticketId: resumeTicket.id })).attentions
+      const atts = (await ctx.dshManagerOwner.attentionList({ ticketId: resumeTicket.id })).attentions
       const pending = atts.find(a => a.status === 'pending' && a.question === 'Which DB?')
       expect(pending).toBeDefined()
       askId = pending!.id
-      const dispatches = (await ctx.dshManagerExecutor.dispatchList({ ticketId: resumeTicket.id })).dispatches
-      expect(dispatches[0]).toBeDefined()
-      firstDispatchId = dispatches[0]!.id
     }, { timeout: 20_000 })
-    // Simulate session / headless CLI exiting after raising the question before the user answers.
-    await ctx.dshManagerExecutor.dispatchCancel({ dispatchId: firstDispatchId })
-    // Human answers -> automatically wakes a fresh dispatch carrying the human's answer!
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: askId, answer: 'target PostgreSQL' })
+
+    await ctx.dshManagerOwner.answerAttention({ attentionId: askId, answer: 'target PostgreSQL' })
     await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: resumeTicket.id })
-      expect(detail.dispatches.length).toBeGreaterThanOrEqual(2)
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
+      const detail = await ctx.dshManagerOwner.ticketDetail({ ticketId: resumeTicket.id })
+      expect(detail.events?.some(e => e.kind === 'assistant' && e.body.includes('target PostgreSQL'))).toBe(true)
     }, { timeout: 20_000 })
 
     const escalatedRedispatch = await ctx.dshManagerBoard.mintDirectTicket({
@@ -254,14 +207,10 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       kind: 'question',
       question: `the Steward reworked ticket ${escalatedRedispatch.id} 2 times and it still falls short; decide whether to accept it or rework it yourself`,
     }, now + 9)
-    await ctx.dshManagerExecutor.dispatchTicket({ ticketId: escalatedRedispatch.id })
-    const remainingAfterRedispatch = (await ctx.dshManagerExecutor.attentionList({ ticketId: escalatedRedispatch.id })).attentions
+    await ctx.dshManagerOwner.dispatchTicket({ ticketId: escalatedRedispatch.id })
+    const remainingAfterRedispatch = (await ctx.dshManagerOwner.attentionList({ ticketId: escalatedRedispatch.id })).attentions
       .filter(a => a.status === 'pending' && (a.id === escA.id || a.id === escB.id))
     expect(remainingAfterRedispatch).toHaveLength(0)
-    await vi.waitFor(async () => {
-      const detail = await ctx.dshManagerExecutor.ticketDetail({ ticketId: escalatedRedispatch.id })
-      expect(detail.dispatches.some(d => d.outcome === 'ready')).toBe(true)
-    }, { timeout: 20_000 })
 
     const escalatedConfirm = await ctx.dshManagerBoard.mintDirectTicket({
       title: 'Escalated Confirm Ticket',
@@ -279,8 +228,8 @@ test('covers manual closeTicket, pending attention cleanup, and post-confirmatio
       kind: 'question',
       question: `the Steward reworked ticket ${escalatedConfirm.id} 2 times and it still falls short; decide whether to accept it or rework it yourself`,
     }, now + 12)
-    await ctx.dshManagerExecutor.answerAttention({ attentionId: escC.id, answer: 'confirmed' })
-    const resolvedEsc = (await ctx.dshManagerExecutor.attentionList({ ticketId: escalatedConfirm.id })).attentions
+    await ctx.dshManagerOwner.answerAttention({ attentionId: escC.id, answer: 'confirmed' })
+    const resolvedEsc = (await ctx.dshManagerOwner.attentionList({ ticketId: escalatedConfirm.id })).attentions
       .find(a => a.id === escD.id)
     expect(resolvedEsc?.status).toBe('answered')
     expect(ctx.dshManagerBoard.ticketView(escalatedConfirm.id)?.state).toBe('ended')

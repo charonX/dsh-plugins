@@ -6,7 +6,6 @@ import { afterAll, expect, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolCallId, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '../../src/index.ts'
-import { touchDispatch } from '../../src/dispatch/dispatch-core.ts'
 import { bootTestProfile, installFakeGlab } from './boot-test-profile.ts'
 
 const tempRoots: string[] = []
@@ -41,12 +40,10 @@ async function testHome(watchdog: Record<string, number>): Promise<string> {
     '          provider: mock',
     '          model: steward-test',
     '          tickMs: 3600000',
-    '        executor:',
+    '        owner:',
     '          provider: mock',
-    '          model: executor-test',
-    '          maxConcurrent: 1',
-    '          tickMs: 3600000',
-    '          turnTimeoutMs: 60000',
+    '          model: owner-test',
+    '        executor:',
     `          cwd: ${JSON.stringify(execCwd)}`,
     `        watchdog: ${JSON.stringify(watchdog)}`,
     '',
@@ -83,7 +80,6 @@ function toolCallsResponse(calls: { name: string; args: unknown }[]): StreamChun
   ]
 }
 
-/** The eval id the Steward named in the turn prompt of this request. */
 function evalIdOf(options: GenerateOptions): string {
   const matches = [...JSON.stringify(options.messages).matchAll(/eval (eval-[0-9a-f-]+)/g)]
   const evalId = matches.at(-1)?.[1]
@@ -112,11 +108,7 @@ function silentTurn(): (options: GenerateOptions) => Promise<StreamChunk[]> {
         },
       }])
     }
-    if (tail.includes('工单 ticket-')) {
-      return toolCallsResponse([{ name: 'submit_report', args: { kind: 'progress', message: 'working on it' } }])
-    }
-    // The turn after the progress report: plain text, no terminal report.
-    return textResponse('still working, no result yet')
+    return textResponse('still working, no terminal report yet')
   }
 }
 
@@ -136,13 +128,13 @@ async function waitUntilService(ctx: Context, name: string, timeoutMs = 30_000):
   const reflect = (ctx as unknown as { reflect: { get(name: string, strict?: boolean): unknown } }).reflect
   const deadline = Date.now() + timeoutMs
   while (reflect.get(name, true) === undefined) {
-    if (Date.now() > deadline) throw new Error(`service ${name} did not become ready within ${timeoutMs}ms`)
+    if (Date.now() > deadline) throw new Error(`service ${name} timeout`)
     await new Promise(resolve => { setTimeout(resolve, 100) })
   }
 }
 
 test(
-  'a dispatch silent past the progress timeout raises one stall attention on its ticket',
+  'an Owner session silent past the progress timeout raises one stall attention on its ticket',
   async () => {
     const adapter = new AdaptiveAdapter(silentTurn())
     const home = await testHome({ intervalMs: 300, progressTimeoutMs: 1500, failureThreshold: 3 })
@@ -150,105 +142,82 @@ test(
       binName: 'dsh-manager-test', profile: 'web', overlayPaths: [join(home, 'watchdog.patch.yml')], home,
     })
     try {
-      await waitUntilService(ctx, 'dshManagerExecutor')
+      await waitUntilService(ctx, 'dshManagerOwner')
       await waitUntilService(ctx, 'dshManagerSteward')
       await waitUntilService(ctx, 'dshManagerWatchdog')
       ctx.llm.registerAdapter(['mock'], adapter)
 
-      // Accept a trigger into a ticket and dispatch it; the scripted
-      // executor reports progress once and then goes silent.
       await ctx.dshManagerSources.manualInput({ title: 'Long investigation', description: 'Take your time' })
       await ctx.dshManagerSteward.runPending()
       const tickets = (await ctx.dshManagerBoard.ticketList()).tickets
       expect(tickets).toHaveLength(1)
       const ticket = tickets[0]!.id
-      if ((await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket })).dispatches.length === 0) {
-        await ctx.dshManagerExecutor.dispatchTicket({ ticketId: ticket })
-      }
-      await vi.waitFor(async () => {
-        const view = (await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket })).dispatches[0]
-        expect(view?.state).toBe('running')
+      await vi.waitFor(() => {
+        expect(ctx.dshManagerBoard.ticketRecord(ticket)?.ownerSessionId).toBe(`dsh-manager-owner-${ticket}`)
+        expect(ctx.dshManagerBoard.ticketRecord(ticket)?.state).toBe('running')
       }, { timeout: 15_000 })
 
-      // Past the progress timeout the sweep raises one question attention.
       await vi.waitFor(async () => {
-        const stall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+        const stall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
           .find(entry => entry.details?.startsWith('watchdog:stall:'))
         expect(stall?.kind).toBe('question')
         expect(stall?.status).toBe('pending')
         expect(stall?.question).toContain('no progress')
       }, { timeout: 15_000 })
 
-      // The ticket lifts into 待人工.
       await vi.waitFor(async () => {
         const card = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id === ticket)
         expect(card?.state).toBe('attention')
       }, { timeout: 15_000 })
 
-      // The same open problem never mints again across further sweeps.
       await new Promise(resolve => { setTimeout(resolve, 2000) })
-      const stalls = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+      const stalls = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
         .filter(entry => entry.details?.startsWith('watchdog:stall:'))
       expect(stalls).toHaveLength(1)
 
-      // Answering `'confirmed'` ("继续等待") refreshes the heartbeat without
-      // cancelling or duplicating the live dispatch.
-      const stalledDispatchId = (await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket })).dispatches[0]!.id
-      await ctx.dshManagerExecutor.answerAttention({ attentionId: stalls[0]!.id, answer: 'confirmed' })
-      const stillRunning = (await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket })).dispatches[0]
-      expect(stillRunning?.state).toBe('running')
+      await ctx.dshManagerOwner.answerAttention({ attentionId: stalls[0]!.id, answer: 'confirmed' })
+      expect(ctx.dshManagerBoard.ticketRecord(ticket)?.state).toBe('running')
 
-      // When it stalls a second time, resuming heartbeat activity auto-settles
-      // the pending stall notice cleanly with `'activity resumed'`.
       await vi.waitFor(async () => {
-        const pendingStalls = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+        const pendingStalls = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
           .filter(entry => entry.details?.startsWith('watchdog:stall:') && entry.status === 'pending')
         expect(pendingStalls).toHaveLength(1)
       }, { timeout: 15_000 })
-      const secondStall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+      const secondStall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
         .find(entry => entry.details?.startsWith('watchdog:stall:') && entry.status === 'pending')!
-      await touchDispatch(ctx.dshManagerBoard.dispatchStore(), stalledDispatchId, Date.now() + 50)
+      ctx.dshManagerOwner.touchTicketActivity(ticket, Date.now() + 50)
       await ctx.dshManagerWatchdog.runOnce()
-      const resumedStall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+      const resumedStall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
         .find(entry => entry.id === secondStall.id)
       expect(resumedStall?.status).toBe('answered')
       expect(resumedStall?.answer).toBe('activity resumed')
 
-      // Once that dispatch ends, the next watchdog sweep automatically settles
-      // the stale stall prompt so it does not stay stuck in 待人工.
       await vi.waitFor(async () => {
-        const pendingStalls = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+        const pendingStalls = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
           .filter(entry => entry.details?.startsWith('watchdog:stall:') && entry.status === 'pending')
         expect(pendingStalls).toHaveLength(1)
       }, { timeout: 15_000 })
-      const thirdStall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+      const thirdStall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
         .find(entry => entry.details?.startsWith('watchdog:stall:') && entry.status === 'pending')!
-      await ctx.dshManagerExecutor.dispatchCancel({ dispatchId: stalledDispatchId })
+      await ctx.dshManagerBoard.closeTicket({ ticketId: ticket, reason: 'done externally' })
       await ctx.dshManagerWatchdog.runOnce()
-      const resolvedStall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket })).attentions
+      const resolvedStall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket })).attentions
         .find(entry => entry.id === thirdStall.id)
       expect(resolvedStall?.status).toBe('answered')
 
-      // Answering `'rejected'` ("中止派工") cancels the stalled running dispatch.
       await ctx.dshManagerSources.manualInput({ title: 'Abortable silent run', description: 'Cancel on stall' })
       await ctx.dshManagerSteward.runPending()
       const ticket2 = (await ctx.dshManagerBoard.ticketList()).tickets.find(view => view.id !== ticket)!.id
-      if ((await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket2 })).dispatches.length === 0) {
-        await ctx.dshManagerExecutor.dispatchTicket({ ticketId: ticket2 })
-      }
       let stallToAbortId = ''
       await vi.waitFor(async () => {
-        const stall = (await ctx.dshManagerExecutor.attentionList({ ticketId: ticket2 })).attentions
+        const stall = (await ctx.dshManagerOwner.attentionList({ ticketId: ticket2 })).attentions
           .find(entry => entry.details?.startsWith('watchdog:stall:') && entry.status === 'pending')
         expect(stall).toBeDefined()
         stallToAbortId = stall!.id
       }, { timeout: 15_000 })
-      await ctx.dshManagerExecutor.answerAttention({ attentionId: stallToAbortId, answer: 'rejected' })
-      await vi.waitFor(async () => {
-        const d = (await ctx.dshManagerExecutor.dispatchList({ ticketId: ticket2 })).dispatches[0]
-        expect(d?.state).toBe('ended')
-        expect(d?.outcome).toBe('interrupted')
-        expect(d?.reports.some(r => r.message === 'cancelled from stall attention')).toBe(true)
+      await ctx.dshManagerOwner.answerAttention({ attentionId: stallToAbortId, answer: 'rejected' })
+      await vi.waitFor(() => {
+        expect(ctx.dshManagerBoard.ticketRecord(ticket2)?.state).toBe('ended')
       }, { timeout: 15_000 })
     } finally {
       await ctx.fiber.dispose()
@@ -267,18 +236,16 @@ test(
     })
     try {
       await waitUntilService(ctx, 'dshManagerWatchdog')
+      await waitUntilService(ctx, 'dshManagerOwner')
       ctx.llm.registerAdapter(['mock'], adapter)
 
-      // The connection's own probe already fails (401 everywhere) — the
-      // stored status says so, but the problem is not silently swallowed:
-      // the Watchdog still raises it onto the board.
       const connection = await ctx.dshManagerConnections.connectionAdd({
         connector: 'gitlab', name: 'expired gl', deployment: 'server-dc', baseUrl: `http://127.0.0.1:${gitlabPort}`, authMethod: 'pat', secret: 'stale-pat',
       })
       expect(connection.status).toBe('invalid-credentials')
 
       await vi.waitFor(async () => {
-        const finding = (await ctx.dshManagerExecutor.attentionList({})).attentions
+        const finding = (await ctx.dshManagerOwner.attentionList({})).attentions
           .find(entry => entry.details === `watchdog:connection:${connection.id}`)
         expect(finding?.kind).toBe('question')
         expect(finding?.status).toBe('pending')
@@ -286,9 +253,8 @@ test(
         expect(finding?.question).toContain('invalid-credentials')
       }, { timeout: 15_000 })
 
-      // The same open problem never mints again across further sweeps.
       await new Promise(resolve => { setTimeout(resolve, 2000) })
-      const findings = (await ctx.dshManagerExecutor.attentionList({})).attentions
+      const findings = (await ctx.dshManagerOwner.attentionList({})).attentions
         .filter(entry => entry.details === `watchdog:connection:${connection.id}`)
       expect(findings).toHaveLength(1)
     } finally {

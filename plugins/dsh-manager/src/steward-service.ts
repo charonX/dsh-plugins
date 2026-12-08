@@ -1,6 +1,5 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, type Dirent } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
+import { join } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -10,8 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { resolveAgentModelOptions } from './agent-model-options.ts'
-import type { EvalRecord, TicketFlow, TicketRecord, TicketWorktreePlan } from './board-domain.ts'
-import { effectiveClosePolicy, mergeApproval } from './review/close-policy.ts'
+import type { EvalRecord, TicketRecord } from './board-domain.ts'
 import { abandonEval, finishEval, pendingBacklog, requeueEval, startEval, type AcceptMode, type EvalDecision, type TicketOrigin } from './evals/eval-core.ts'
 import {
   acceptCandidateInputSchema,
@@ -20,7 +18,7 @@ import {
   type CandidateView, type DecisionAction, type DecisionView, type EvalListInput, type EvalRecordView, type EvalTriggerView, type IntakeView,
   type StewardPromptInput, type StewardPromptView, type StewardStatusView,
 } from './evals/wire-types.ts'
-import { AGENT_KINDS, type AgentKind, type FlowAgentBinding, type FlowDef, type FlowStepDef } from './flow/flow-ir.ts'
+import type { FlowDef } from './flow/flow-ir.ts'
 import {
   MAX_RENDERED_PROMPT_BYTES,
   buildStewardBatchEvalPrompt,
@@ -29,15 +27,13 @@ import {
   truncateUtf8Bytes,
 } from './prompt/prompt-builder.ts'
 import { decisionsDomain, type DecisionRecord } from './decisions/decisions-domain.ts'
-import { askAttention, classifyConfirmationAnswer, settlePendingEscalationAttentions, type AttentionRecord } from './attention/attention-core.ts'
-import { resolveTicketScratchDir } from './dispatch/scratch-artifacts.ts'
-import { inheritMandate } from './mandate/mandate-core.ts'
-import { SessionGovernor, SessionInconclusiveError } from './session/governor.ts'
+import { askAttention, type AttentionRecord } from './attention/attention-core.ts'
+import { SessionGovernor, SessionInconclusiveError, SessionRefused } from './session/governor.ts'
 import { externalObjectEnded } from './triggers/trigger-core.ts'
 import type { TriggerRecord } from './triggers/triggers-domain.ts'
-import { flowChain } from './flow/flow-core.ts'
 import { unresolvedDependencies } from './board/dependency-core.ts'
 import { StewardCircuit, normalizeCircuitPolicy } from './steward/circuit-breaker.ts'
+import { resolveTicketScratchDir } from './dispatch/scratch-artifacts.ts'
 import { buildPortfolioSnapshot, formatPortfolioPromptLines } from './steward/portfolio-context.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -101,10 +97,6 @@ const MAX_EVAL_BATCH_SIZE = 50
 const DEFAULT_TICK_MS = 5_000
 
 const DEFAULT_EVAL_TIMEOUT_MS = 120_000
-
-function playbookFlowOf(flow: FlowDef): TicketFlow {
-  return { pipelineId: flow.id, pipelineName: flow.name, stageIndex: 0, stageCount: 1 }
-}
 
 function describePayload(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
@@ -183,7 +175,7 @@ export function listSubRepoDirs(reposDir: string): readonly Dirent[] {
 }
 
 export class DshManagerSteward extends TypertRemoteService {
-  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerExecutor', 'dshManagerConnections', 'dshManagerEffects', 'dshManagerFlow', 'dshManagerOwner']
+  static inject = ['storageDomain', 'agents', 'dshManagerSettings', 'dshManagerBoard', 'dshManagerSources', 'dshManagerNotifications', 'dshManagerConnections', 'dshManagerFlow', 'dshManagerOwner']
 
   static Config: z<StewardConfig> = StewardConfig
 
@@ -195,35 +187,11 @@ export class DshManagerSteward extends TypertRemoteService {
   /** End-state triggers already put to a review turn, per ticket — never re-asked this process. */
   private handledEndTriggers = new Set<string>()
   private paused: { readonly reason: string; readonly at: number } | undefined
-  private migrated = false
-  private readonly startedAt = Date.now()
   private suggesting = false
   private activity: StewardStatusView['activity'] = []
   private recentPrompts = new Map<string, StewardPromptView>()
   private circuit: StewardCircuit
   private governor!: SessionGovernor
-  private settledDispatches = new Set<string>()
-  private jobLocks = new Map<string, Promise<void>>()
-  private advanceLocks = new Map<string, Promise<void>>()
-
-  private withKeyedLock<T>(locks: Map<string, Promise<void>>, key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = locks.get(key) ?? Promise.resolve()
-    const run = prev.then(fn, fn)
-    const tail = run.then(() => undefined, () => undefined)
-    locks.set(key, tail)
-    void tail.finally(() => {
-      if (locks.get(key) === tail) locks.delete(key)
-    })
-    return run
-  }
-
-  private withJobLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
-    return this.withKeyedLock(this.jobLocks, ticketId, fn)
-  }
-
-  private withAdvanceLock<T>(ticketId: string, fn: () => Promise<T>): Promise<T> {
-    return this.withKeyedLock(this.advanceLocks, ticketId, fn)
-  }
 
   constructor(ctx: Context, config: StewardConfig) {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
@@ -881,7 +849,6 @@ export class DshManagerSteward extends TypertRemoteService {
       if (chosen === undefined) return undefined
       await this.ctx.dshManagerBoard.patchTicket(ticketId, {
         playbookId: chosen.id,
-        ...(ticket.flow === undefined ? { flow: playbookFlowOf(chosen) } : {}),
       })
       this.note('eval-decision', `playbook fallback · ${chosen.id} · ${ticketId}`)
       return chosen.id
@@ -894,13 +861,11 @@ export class DshManagerSteward extends TypertRemoteService {
       if (!known) throw new RemoteError('dshManager/playbook-not-found', `playbook ${flowId} is missing or disabled`, { id: flowId })
       const ticket = this.ctx.dshManagerBoard.ticketRecord(ticketId)
       if (ticket === undefined) return
-      if (ticket.playbookId === flowId && ticket.flow !== undefined) return
+      if (ticket.playbookId === flowId) return
       const flow = this.ctx.dshManagerFlow.list().find(item => item.id === flowId)
       if (flow === undefined) throw new RemoteError('dshManager/playbook-not-found', `playbook ${flowId} does not exist`, { id: flowId })
-      const annotate = ticket.flow === undefined || ticket.flow.pipelineId === ticket.playbookId
       await this.ctx.dshManagerBoard.patchTicket(ticketId, {
         playbookId: flow.id,
-        ...(annotate ? { flow: playbookFlowOf(flow) } : {}),
       })
     })
   }
@@ -933,13 +898,10 @@ export class DshManagerSteward extends TypertRemoteService {
   async dispatchUnblockedTickets(): Promise<void> {
     if (this.disposed || this.paused !== undefined) return
     const all = this.ctx.dshManagerBoard.ticketRecords()
-    const dispatches = this.ctx.dshManagerBoard.dispatchStore().listDispatches()
-    const ticketsWithDispatches = new Set(dispatches.map(record => record.ticketId))
     const candidates = all.filter(ticket =>
       ticket.state === 'todo'
       && ticket.ownerSessionId === undefined
       && !this.dispatched.has(ticket.id)
-      && !ticketsWithDispatches.has(ticket.id)
       && this.ownsTicket(ticket.id)
       && unresolvedDependencies(all, ticket).length === 0,
     )
@@ -968,6 +930,9 @@ export class DshManagerSteward extends TypertRemoteService {
       this.note('eval-decision', `already started · ${ticketId}`)
       return
     }
+    if (!this.circuit.canRun(Date.now())) {
+      return
+    }
     const waitingOn = unresolvedDependencies(this.ctx.dshManagerBoard.ticketRecords(), ticket)
     if (waitingOn.length > 0) {
       this.waitingDependencies.add(ticketId)
@@ -977,15 +942,23 @@ export class DshManagerSteward extends TypertRemoteService {
     this.waitingDependencies.delete(ticketId)
     this.note('eval-decision', `owner start · ${ticket.playbookId ?? 'owner picks playbook'} · ${ticketId}`)
     this.dispatched.add(ticketId)
-    void this.ctx.dshManagerOwner.startTicket(ticketId).catch(error => {
+    void this.governor.run({
+      kind: 'owner-start',
+      entityId: ticketId,
+      body: () => this.ctx.dshManagerOwner.startTicket(ticketId),
+    }).then(() => {
+      this.circuit.recordSuccess()
+    }).catch(error => {
       this.dispatched.delete(ticketId)
-      if (this.disposed) return
+      if (this.disposed || error instanceof SessionRefused) return
+      const message = error instanceof Error ? error.message : String(error)
+      this.circuit.recordFailure(Date.now(), `owner start ${ticketId}: ${message}`)
       void this.ctx.get('dshManagerBoard')
         ?.patchTicket(ticketId, { ownerSessionId: undefined, state: 'todo' })
         .catch(rollbackError => {
           this.ctx.logger?.warn('dsh-manager: owner-start rollback failed for %s: %s', ticketId, String(rollbackError))
         })
-      this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${String(error)}`)
+      this.ctx.logger?.warn(`dsh-manager: owner start failed for ${ticketId}: ${message}`)
     })
   }
 
@@ -1365,132 +1338,6 @@ export class DshManagerSteward extends TypertRemoteService {
     })
   }
 
-  private listScratchFilesTool(scratchDir: string | undefined) {
-    return defineTool({
-      name: 'list_scratch_files',
-      description: 'List files inside the ticket scratch directory (e.g. to check whether align-card.md or plan.md already exists).',
-      parameters: {},
-      output: {
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            exists: { type: 'boolean' },
-            scratchDir: { type: 'string' },
-            files: { type: 'array', items: { type: 'string' } },
-          },
-        },
-        render: (_args, value) => [{ type: 'text', text: value.exists ? `files: ${(value.files ?? []).join(', ') || '(empty)'}` : 'scratch directory does not exist' }],
-      },
-      async execute() {
-        if (scratchDir === undefined || !existsSync(scratchDir)) {
-          return { exists: false, ...(scratchDir === undefined ? {} : { scratchDir }), files: [] }
-        }
-        try {
-          const files = readdirSync(scratchDir)
-          return { exists: true, scratchDir, files }
-        } catch {
-          return { exists: false, scratchDir, files: [] }
-        }
-      },
-    })
-  }
-
-  private readScratchFileTool(scratchDir: string | undefined) {
-    return defineTool({
-      name: 'read_scratch_file',
-      description: 'Read a text file inside the ticket scratch directory (path-confined to scratchDir).',
-      parameters: {
-        relativePath: { type: 'string', required: true, description: 'Relative path inside scratchDir (e.g. align-card.md or plan.md).' },
-      },
-      output: {
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            found: { type: 'boolean' },
-            content: { type: 'string' },
-            error: { type: 'string' },
-          },
-        },
-        render: (_args, value) => [{ type: 'text', text: value.found ? (value.content ?? '') : (value.error ?? 'not found') }],
-      },
-      async execute(args) {
-        if (scratchDir === undefined) return { found: false, error: 'no scratchDir configured for this ticket' }
-        const base = resolve(scratchDir)
-        const target = resolve(base, args.relativePath)
-        if (target !== base && !target.startsWith(`${base}${sep}`)) {
-          return { found: false, error: 'path escapes scratchDir' }
-        }
-        try {
-          const realBase = realpathSync(base)
-          const realTarget = realpathSync(target)
-          if (realTarget !== realBase && !realTarget.startsWith(`${realBase}${sep}`)) {
-            return { found: false, error: 'path escapes scratchDir' }
-          }
-          const raw = await readFile(realTarget, 'utf8')
-          return { found: true, content: raw.slice(0, 12_000) }
-        } catch {
-          return { found: false, error: `file not found: ${args.relativePath}` }
-        }
-      },
-    })
-  }
-
-  private askHumanTool(ticketId: string, onAsked: () => void) {
-    const self = this
-    return defineTool({
-      name: 'ask_human',
-      description: 'Ask the human a question, request node verification, or ask to close the ticket (use ref="job-close" when all nodes finished).',
-      parameters: {
-        question: { type: 'string', required: true, description: 'Clear question or confirmation prompt for the human.' },
-        kind: { type: 'string', enum: ['question', 'review'], description: 'Attention kind (default question; use review for verification/close).' },
-        details: { type: 'string', description: 'Optional supporting details or summary.' },
-        ref: { type: 'string', description: 'Optional ref key (e.g. job-close, job-verify:n1, job-failed:n1).' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { asked: { type: 'boolean' }, attentionId: { type: 'string' } } },
-        render: (_args, value) => [{ type: 'text', text: `asked: ${value.attentionId ?? ''}` }],
-      },
-      async execute(args) {
-        const attention = await askAttention(self.attentionStore(), {
-          ticketId,
-          dispatchId: 'steward',
-          kind: args.kind === 'review' ? 'review' : 'question',
-          question: args.question,
-          ...(typeof args.details === 'string' && args.details !== '' ? { details: args.details } : {}),
-          ...(typeof args.ref === 'string' && args.ref !== '' ? { ref: args.ref } : {}),
-        }, Date.now())
-        await self.publish(attention)
-        onAsked()
-        return { asked: true, attentionId: attention.id }
-      },
-    })
-  }
-
-  private finishTicketTool(ticketId: string, onFinished: () => void) {
-    const self = this
-    return defineTool({
-      name: 'finish_ticket',
-      description: 'Finish/close the ticket once the plan is complete and human confirmation has been obtained.',
-      parameters: {
-        reason: { type: 'string', required: true, description: 'Closing summary/reason recorded on the ticket timeline.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { finished: { type: 'boolean' } } },
-        render: (_args, value) => [{ type: 'text', text: `finished: ${String(value.finished)}` }],
-      },
-      async execute(args) {
-        return await self.withJobLock(ticketId, async () => {
-          const now = Date.now()
-          const ended = await self.ctx.dshManagerBoard.finishTicket(ticketId, now, { reason: args.reason })
-          if (ended !== undefined) onFinished()
-          return { finished: ended !== undefined }
-        })
-      },
-    })
-  }
-
   private async publish(attention: AttentionRecord): Promise<void> {
     await this.ctx.dshManagerNotifications.notify({
       id: attention.id,
@@ -1506,50 +1353,6 @@ export class DshManagerSteward extends TypertRemoteService {
 
   private attentionStore() {
     return this.ctx.dshManagerBoard.attentionStore()
-  }
-
-  /**
-   * Land one proposed follow-up: an equal-or-narrower scope mints directly
-   * under the inherited mandate; a widened scope mints a mandate-expansion
-   * Approval carrying the proposal verbatim — approving it mints exactly
-   * what was proposed.
-   */
-  private async applyFollowup(
-    intent: { readonly parentTicketId: string; readonly title: string; readonly scope: string; readonly rationale: string },
-    dispatchId: string,
-  ): Promise<void> {
-    const parent = this.ctx.dshManagerBoard.ticketRecord(intent.parentTicketId)
-    if (parent === undefined || parent.mandate === undefined) {
-      this.ctx.logger?.warn('the follow-up for %s was skipped: no ticket or mandate', intent.parentTicketId)
-      return
-    }
-    const decision = inheritMandate(parent.mandate, intent.scope)
-    if (decision.path === 'direct') {
-      const minted = await this.ctx.dshManagerBoard.mintFollowUp({
-        parentId: parent.id, title: intent.title, scope: intent.scope,
-      }, Date.now())
-      if (minted === undefined) this.ctx.logger?.warn('the follow-up for %s could not mint', parent.id)
-      return
-    }
-    const now = Date.now()
-    const attention = await askAttention(this.attentionStore(), {
-      ticketId: parent.id,
-      dispatchId,
-      kind: 'approval',
-      question: `the follow-up "${intent.title}" widens ticket ${parent.id}'s mandate (proposed: ${intent.scope}; current: ${parent.mandate.scope})`,
-      details: intent.rationale,
-      action: {
-        category: 'mandate-expansion',
-        tool: 'record_followup',
-        payload: {
-          parentTicketId: intent.parentTicketId,
-          title: intent.title,
-          scope: intent.scope,
-          rationale: intent.rationale,
-        },
-      },
-    }, now)
-    await this.publish(attention)
   }
 
   /**
@@ -1660,34 +1463,6 @@ export class DshManagerSteward extends TypertRemoteService {
       async execute(_args, _exec) {
         onRecorded()
         return { kept: true }
-      },
-    })
-  }
-
-  private followUpTool(
-    onRecorded: (intent: { readonly parentTicketId: string; readonly title: string; readonly scope: string; readonly rationale: string }) => void,
-  ) {
-    return defineTool({
-      name: 'record_followup',
-      description: 'Propose a follow-up ticket on the reviewed thread; its mandate scope may only narrow the parent mandate.',
-      parameters: {
-        parentTicketId: { type: 'string', required: true, description: 'The ticket this follow-up follows up.' },
-        title: { type: 'string', required: true, description: 'The follow-up ticket\'s title.' },
-        scope: { type: 'string', required: true, description: 'The proposed mandate scope; it must stay inside the parent mandate\'s scope, or the user must approve the widening first.' },
-        rationale: { type: 'string', required: true, description: 'Why this next step belongs on this thread.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { recorded: { type: 'boolean' } } },
-        render: (_args, value) => [{ type: 'text', text: `recorded: ${String(value.recorded)}` }],
-      },
-      async execute(args, _exec) {
-        onRecorded({
-          parentTicketId: args.parentTicketId,
-          title: args.title,
-          scope: args.scope,
-          rationale: args.rationale,
-        })
-        return { recorded: true }
       },
     })
   }

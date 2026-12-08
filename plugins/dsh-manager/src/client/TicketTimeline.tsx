@@ -146,13 +146,11 @@ function formatTime(at: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export function TicketTimeline({ detail, attentions, t, markdownLabels, cancellingId, onCancel, onAnswerAttention }: {
+export function TicketTimeline({ detail, attentions, t, markdownLabels, onAnswerAttention }: {
   detail: TicketDetailView
   attentions?: readonly AttentionView[] | undefined
   t: TranslateNS<'dshManager'>
   markdownLabels: MarkdownLabels
-  cancellingId?: string | undefined
-  onCancel?: (dispatchId: string) => void
   onAnswerAttention?: (input: { attentionId: string; answer: string }) => Promise<boolean>
 }) {
   const groups = groupTimeline(collapseRepeats(timelineOf(detail, attentions)))
@@ -182,7 +180,6 @@ export function TicketTimeline({ detail, attentions, t, markdownLabels, cancelli
         }
         turnNumber += 1
         const dispatch = detail.dispatches.find(record => record.id === group.turnId)
-        const active = dispatch !== undefined && dispatch.state !== 'ended'
         const tools = group.events.filter(event => event.kind === 'tool')
         const rows = group.events.filter(event => event.kind !== 'tool')
         return (
@@ -192,18 +189,6 @@ export function TicketTimeline({ detail, attentions, t, markdownLabels, cancelli
               <span className={css.timelineTurnAt}>{formatTime(group.events[0]?.at ?? Date.now())}</span>
               {dispatch !== undefined
                 ? <Tag tone={DISPATCH_STATE_TONE[dispatch.state]}>{t(`board.detail.dispatch.state.${dispatch.state}`)}</Tag>
-                : null}
-              {active && onCancel !== undefined && dispatch !== undefined
-                ? (
-                  <button
-                    type="button"
-                    className={css.detailCancelBtn}
-                    disabled={cancellingId === dispatch.id}
-                    onClick={() => { onCancel(dispatch.id) }}
-                  >
-                    {cancellingId === dispatch.id ? t('board.detail.dispatch.cancelling') : t('board.timeline.cancelTurn')}
-                  </button>
-                )
                 : null}
             </div>
             {rows.map(event => {
