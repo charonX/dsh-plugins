@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, expect, test } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-workspace'
 import type {} from '../../src/index.ts'
 import { bootTestProfile } from './boot-test-profile.ts'
 
@@ -76,6 +77,45 @@ test('boots real web profile with dsh-manager, anchors main session across resta
 
   const status = await ctx2.dshManagerSteward.status()
   expect(status.memory.content).toContain('BOOT_MEM_ANCHOR')
+
+  const attached = ctx2.workspaceRegistry.list()
+    .find(workspace => workspace.sessionIds.includes(main2.sessionId as never))
+  expect(attached).toBeDefined()
+  expect(status.main?.pinned).toBe(false)
+
+  const candidates = await ctx2.dshManagerSteward.listSessions()
+  expect(candidates.sessions.some(candidate => candidate.sessionId === main2.sessionId)).toBe(true)
+
+  const pinnedCwd = join(homeRepoRoot, 'pinned-repo')
+  await mkdir(pinnedCwd, { recursive: true })
+  const pinnedSessionId = 'session-steward-pinned-boot'
+  await ctx2.agents.create({
+    sessionId: pinnedSessionId as never,
+    meta: { cwd: pinnedCwd },
+  })
+  const pinned = await ctx2.dshManagerSteward.setMainSession({ sessionId: pinnedSessionId })
+  expect(pinned.main?.sessionId).toBe(pinnedSessionId)
+  expect(pinned.main?.pinned).toBe(true)
+  expect((await ctx2.dshManagerSteward.status()).main?.cwd).toBe(pinnedCwd)
+
   await ctx2.fiber.dispose()
+  activeCtx = undefined
+
+  const ctx3 = await bootTestProfile({
+    binName: 'dsh-manager-test',
+    profile: 'web',
+    overlayPaths: [overlay],
+    home,
+  })
+  activeCtx = ctx3
+  const pinnedAfterRestart = await ctx3.dshManagerSteward.ensureMainSession()
+  expect(pinnedAfterRestart.sessionId).toBe(pinnedSessionId)
+  expect(pinnedAfterRestart.pinned).toBe(true)
+
+  const unpinned = await ctx3.dshManagerSteward.setMainSession({ sessionId: null })
+  expect(unpinned.main?.pinned).toBe(false)
+  expect(unpinned.main?.cwd).toBe(homeRepoRoot)
+  expect(unpinned.main?.sessionId).not.toBe(pinnedSessionId)
+  await ctx3.fiber.dispose()
   activeCtx = undefined
 }, 240_000)

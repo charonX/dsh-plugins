@@ -13,6 +13,7 @@ export const mainSessionRecordSchema = z.object({
   id: z.literal('steward-main'),
   sessionId: z.string().min(1),
   cwd: z.string().min(1),
+  pinned: z.boolean().default(false),
   createdAt: z.number(),
   updatedAt: z.number(),
 })
@@ -37,7 +38,8 @@ export type DispatchRecord = z.infer<typeof dispatchRecordSchema>
 
 export const stewardDomain = defineDomain({
   name: 'dsh_manager_steward',
-  version: 1,
+  version: 2,
+  compatibleVersions: [1],
   tables: {
     main: domainTable<MainKey, MainSessionRecord>(mainSessionRecordSchema),
     dispatches: domainTable<DispatchId, DispatchRecord>(dispatchRecordSchema),

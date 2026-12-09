@@ -133,6 +133,7 @@ export class MainSessionManager {
       sessionId: record.sessionId,
       cwd: record.cwd,
       createdAt: record.createdAt,
+      pinned: record.pinned || this.pinnedSessionId !== undefined,
       status: live === undefined ? 'offline' : live.status,
     }
   }
@@ -171,8 +172,18 @@ export class MainSessionManager {
     const existing = this.getRecord()
     if (this.pinnedSessionId !== undefined) {
       const pinned = await this.ensurePinned(agents, existing, this.pinnedSessionId, agentOptions)
+      if (pinned === undefined) {
+        throw new Error(`dsh-manager: configured mainSessionId '${this.pinnedSessionId}' does not exist in session persistence`)
+      }
       await attachSessionToWorkspace(this.ctx, pinned.sessionId, pinned.cwd)
       return pinned
+    }
+    if (existing !== undefined && existing.pinned) {
+      const pinned = await this.ensurePinned(agents, existing, existing.sessionId, agentOptions)
+      if (pinned !== undefined) {
+        await attachSessionToWorkspace(this.ctx, pinned.sessionId, pinned.cwd)
+        return pinned
+      }
     }
     if (existing !== undefined && existing.cwd !== this.homeRepoRoot) {
       const reanchored = await this.reanchor(agents, existing, agentOptions)
@@ -230,6 +241,7 @@ export class MainSessionManager {
       id: MAIN_RECORD_ID,
       sessionId,
       cwd: this.homeRepoRoot,
+      pinned: false,
       createdAt: now,
       updatedAt: now,
     }
@@ -250,7 +262,7 @@ export class MainSessionManager {
     existing: MainSessionRecord | undefined,
     pinnedId: string,
     agentOptions: AgentOptions,
-  ): Promise<MainSessionRecord> {
+  ): Promise<MainSessionRecord | undefined> {
     const targetId = brandString<SessionId>(pinnedId)
     const live = agents.get(targetId)
     let cwd = live?.session.header.cwd
@@ -266,24 +278,32 @@ export class MainSessionManager {
       } catch (error) {
         if (!isSessionNotFoundError(error)) throw error
         const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
-        logger?.warn?.(`dsh-manager: configured mainSessionId '${pinnedId}' is not in session persistence`)
-        throw new Error(`dsh-manager: configured mainSessionId '${pinnedId}' does not exist in session persistence`)
+        logger?.warn?.(`dsh-manager: pinned main session '${pinnedId}' is not in session persistence`)
+        return undefined
       }
     }
     if (existing !== undefined && existing.sessionId === pinnedId) {
-      if (cwd === undefined || cwd === existing.cwd) return existing
-      const patched: MainSessionRecord = { ...existing, cwd, updatedAt: Date.now() }
+      if (existing.pinned && (cwd === undefined || cwd === existing.cwd)) return existing
+      const patched: MainSessionRecord = {
+        ...existing,
+        pinned: true,
+        ...(cwd === undefined ? {} : { cwd }),
+        updatedAt: Date.now(),
+      }
       await this.domain.table('main').put(MAIN_RECORD_KEY, patched)
       return patched
     }
     if (cwd === undefined) {
-      throw new Error(`dsh-manager: configured mainSessionId '${pinnedId}' has no stored cwd to anchor against`)
+      const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+      logger?.warn?.(`dsh-manager: pinned main session '${pinnedId}' has no stored cwd to anchor against`)
+      return undefined
     }
     const now = Date.now()
     const record: MainSessionRecord = {
       id: MAIN_RECORD_ID,
       sessionId: pinnedId,
       cwd,
+      pinned: true,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
@@ -291,10 +311,52 @@ export class MainSessionManager {
     const logger = (this.ctx as unknown as { logger?: { info?: (message: string) => void } }).logger
     logger?.info?.(
       existing === undefined
-        ? `dsh-manager: anchored Steward Main to configured session '${pinnedId}' at '${cwd}'`
-        : `dsh-manager: switched Steward Main from '${existing.sessionId}' to configured session '${pinnedId}' at '${cwd}'`,
+        ? `dsh-manager: anchored Steward Main to session '${pinnedId}' at '${cwd}'`
+        : `dsh-manager: switched Steward Main from '${existing.sessionId}' to session '${pinnedId}' at '${cwd}'`,
     )
     return record
+  }
+
+  /**
+   * Pin the main Session to one existing Session (UI entry point). Rejects when
+   * the Session is unknown instead of minting a fresh one under the same id.
+   */
+  async pinTo(sessionId: string): Promise<MainSessionRecord> {
+    const agents = getOptionalService<Context['agents']>(this.ctx, 'agents')
+    if (agents === undefined) {
+      throw new Error('dsh-manager: agents service is unavailable')
+    }
+    const pinnedId = sessionId.trim()
+    if (pinnedId === '') {
+      throw new Error('dsh-manager: a session id is required to pin the main session')
+    }
+    const record = await this.ensurePinned(
+      agents,
+      this.getRecord(),
+      pinnedId,
+      resolveAgentModelOptions(this.ctx),
+    )
+    if (record === undefined) {
+      throw new Error(`dsh-manager: session '${pinnedId}' does not exist in session persistence`)
+    }
+    await attachSessionToWorkspace(this.ctx, record.sessionId, record.cwd)
+    return record
+  }
+
+  /**
+   * Drop the pin and fall back to the synthesized anchor at `homeRepoRoot`.
+   * A pinned Session that already lives in `homeRepoRoot` simply stays main.
+   */
+  async clearPin(): Promise<MainSessionRecord> {
+    const record = this.getRecord()
+    if (record !== undefined && record.pinned) {
+      await this.domain.table('main').put(MAIN_RECORD_KEY, {
+        ...record,
+        pinned: false,
+        updatedAt: Date.now(),
+      })
+    }
+    return await this.ensure()
   }
 
   /**
@@ -329,6 +391,7 @@ export class MainSessionManager {
       id: MAIN_RECORD_ID,
       sessionId,
       cwd: this.homeRepoRoot,
+      pinned: false,
       createdAt: now,
       updatedAt: now,
     }

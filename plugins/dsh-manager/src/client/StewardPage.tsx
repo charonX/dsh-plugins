@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { MainSessionView, StewardStatusView } from '../wire-types.ts'
+import type { MainSessionView, SessionCandidateView, StewardStatusView } from '../wire-types.ts'
 import css from './StewardPage.module.css'
 
 export interface StewardPageInjected {
   readonly readStatus: () => Promise<StewardStatusView | undefined>
   readonly ensureMainSession: () => Promise<MainSessionView | undefined>
+  readonly listSessions: () => Promise<readonly SessionCandidateView[]>
+  readonly setMainSession: (sessionId: string | null) => Promise<boolean>
   readonly openSession: (sessionId: string) => void
+}
+
+function candidateLabel(candidate: SessionCandidateView): string {
+  const title = candidate.title ?? candidate.sessionId
+  const where = candidate.workspacePath ?? candidate.cwd
+  const clipped = title.length > 48 ? `${title.slice(0, 45)}...` : title
+  return where === '' ? clipped : `${clipped} · ${where}`
 }
 
 function joinClasses(...names: Array<string | undefined>): string {
@@ -30,11 +39,17 @@ export function StewardPage({
   t,
   readStatus,
   ensureMainSession,
+  listSessions,
+  setMainSession,
   openSession,
 }: PropsRuntime<'main'> & InjectFace<StewardPageInjected> & PropsLocale<'dshManager'>) {
   const [status, setStatus] = useState<StewardStatusView | undefined>(undefined)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const [sessions, setSessions] = useState<readonly SessionCandidateView[]>([])
+  const [selected, setSelected] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | undefined>(undefined)
 
   const refresh = useCallback(async () => {
     setError(false)
@@ -47,9 +62,27 @@ export function StewardPage({
     setLoading(false)
   }, [readStatus])
 
+  const refreshSessions = useCallback(async () => {
+    setSessions(await listSessions())
+  }, [listSessions])
+
   useEffect(() => {
     void refresh()
-  }, [refresh])
+    void refreshSessions()
+  }, [refresh, refreshSessions])
+
+  const applyMainSession = async (sessionId: string | null) => {
+    setBusy(true)
+    setMessage(undefined)
+    const ok = await setMainSession(sessionId)
+    if (ok) {
+      setSelected('')
+      await refresh()
+    } else {
+      setMessage(t('main.setFailed'))
+    }
+    setBusy(false)
+  }
 
   const handleOpenOrAnchorMain = async () => {
     const ensured = status?.main ?? (await ensureMainSession())
@@ -97,12 +130,63 @@ export function StewardPage({
                   <span className={mainStatusClass(status.main.status)}>
                     {t(`main.status.${status.main.status}`)}
                   </span>
+                  <span className={css.badge}>
+                    {status.main.pinned ? t('main.pinned') : t('main.synthesized')}
+                  </span>
                   <span className={css.mono}>{status.main.sessionId}</span>
                   <span>{status.main.cwd}</span>
                 </div>
               ) : (
                 <p className={css.empty}>{t('main.empty')}</p>
               )}
+              <div className={css.setup}>
+                <select
+                  id="dsh-steward-pin-select"
+                  className={css.select}
+                  value={selected}
+                  disabled={busy}
+                  onChange={event => setSelected(event.target.value)}
+                >
+                  <option value="">
+                    {sessions.length === 0 ? t('main.pickEmpty') : t('main.pick')}
+                  </option>
+                  {sessions.map(candidate => (
+                    <option key={candidate.sessionId} value={candidate.sessionId}>
+                      {candidateLabel(candidate)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  id="dsh-steward-pin-apply"
+                  className={css.secondaryBtn}
+                  disabled={busy || selected === ''}
+                  onClick={() => void applyMainSession(selected)}
+                >
+                  {t('main.set')}
+                </button>
+                <button
+                  type="button"
+                  id="dsh-steward-pin-reload"
+                  className={css.secondaryBtn}
+                  disabled={busy}
+                  onClick={() => void refreshSessions()}
+                >
+                  {t('main.reloadList')}
+                </button>
+                {status.main?.pinned === true ? (
+                  <button
+                    type="button"
+                    id="dsh-steward-pin-clear"
+                    className={css.secondaryBtn}
+                    disabled={busy}
+                    onClick={() => void applyMainSession(null)}
+                  >
+                    {t('main.clearPin')}
+                  </button>
+                ) : null}
+              </div>
+              <p className={css.hint}>{message ?? t('main.hint')}</p>
             </section>
 
             <section id="dsh-steward-dispatches-card" className={css.card}>

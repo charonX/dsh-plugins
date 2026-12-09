@@ -7,6 +7,7 @@ export const mainSessionViewSchema = z.object({
   sessionId: z.string(),
   cwd: z.string(),
   createdAt: z.number(),
+  pinned: z.boolean(),
   status: z.enum(['running', 'idle', 'offline']),
 })
 
@@ -36,6 +37,16 @@ export const coreMemoryViewSchema = z.object({
 })
 
 export type CoreMemoryView = z.infer<typeof coreMemoryViewSchema>
+
+export const sessionCandidateViewSchema = z.object({
+  sessionId: z.string(),
+  title: z.string().optional(),
+  cwd: z.string(),
+  createdAt: z.number(),
+  workspacePath: z.string().optional(),
+})
+
+export type SessionCandidateView = z.infer<typeof sessionCandidateViewSchema>
 
 export const stewardStatusViewSchema = z.object({
   homeRepoRoot: z.string(),
