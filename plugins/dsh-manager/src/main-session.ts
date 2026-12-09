@@ -105,6 +105,7 @@ export class MainSessionManager {
     private readonly ctx: Context,
     private readonly domain: Domain<typeof stewardDomain>,
     private readonly homeRepoRoot: string,
+    private readonly pinnedSessionId?: string,
   ) {}
 
   dispose(): void {
@@ -168,6 +169,11 @@ export class MainSessionManager {
     }
     const agentOptions = resolveAgentModelOptions(this.ctx)
     const existing = this.getRecord()
+    if (this.pinnedSessionId !== undefined) {
+      const pinned = await this.ensurePinned(agents, existing, this.pinnedSessionId, agentOptions)
+      await attachSessionToWorkspace(this.ctx, pinned.sessionId, pinned.cwd)
+      return pinned
+    }
     if (existing !== undefined && existing.cwd !== this.homeRepoRoot) {
       const reanchored = await this.reanchor(agents, existing, agentOptions)
       await attachSessionToWorkspace(this.ctx, reanchored.sessionId, reanchored.cwd)
@@ -229,6 +235,65 @@ export class MainSessionManager {
     }
     await this.domain.table('main').put(MAIN_RECORD_KEY, record)
     await attachSessionToWorkspace(this.ctx, sessionId, record.cwd)
+    return record
+  }
+
+  /**
+   * Anchor the main Session to a Session named by `mainSessionId` instead of a
+   * synthesized one. The Session's own stored cwd decides its workspace, so the
+   * Steward can live in any project; `homeRepoRoot` only keeps backing the
+   * default memory directory. A pinned Session that is already live is not
+   * tracked, so plugin reloads never close a conversation the user is in.
+   */
+  private async ensurePinned(
+    agents: Context['agents'],
+    existing: MainSessionRecord | undefined,
+    pinnedId: string,
+    agentOptions: AgentOptions,
+  ): Promise<MainSessionRecord> {
+    const targetId = brandString<SessionId>(pinnedId)
+    const live = agents.get(targetId)
+    let cwd = live?.session.header.cwd
+    if (live === undefined) {
+      try {
+        const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        if (this.disposed) {
+          await resumed.dispose().catch(() => {})
+          throw new Error('dsh-manager: steward service is disposed')
+        }
+        this.trackHandle(resumed)
+        cwd = resumed.agent.session.header.cwd
+      } catch (error) {
+        if (!isSessionNotFoundError(error)) throw error
+        const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+        logger?.warn?.(`dsh-manager: configured mainSessionId '${pinnedId}' is not in session persistence`)
+        throw new Error(`dsh-manager: configured mainSessionId '${pinnedId}' does not exist in session persistence`)
+      }
+    }
+    if (existing !== undefined && existing.sessionId === pinnedId) {
+      if (cwd === undefined || cwd === existing.cwd) return existing
+      const patched: MainSessionRecord = { ...existing, cwd, updatedAt: Date.now() }
+      await this.domain.table('main').put(MAIN_RECORD_KEY, patched)
+      return patched
+    }
+    if (cwd === undefined) {
+      throw new Error(`dsh-manager: configured mainSessionId '${pinnedId}' has no stored cwd to anchor against`)
+    }
+    const now = Date.now()
+    const record: MainSessionRecord = {
+      id: MAIN_RECORD_ID,
+      sessionId: pinnedId,
+      cwd,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    await this.domain.table('main').put(MAIN_RECORD_KEY, record)
+    const logger = (this.ctx as unknown as { logger?: { info?: (message: string) => void } }).logger
+    logger?.info?.(
+      existing === undefined
+        ? `dsh-manager: anchored Steward Main to configured session '${pinnedId}' at '${cwd}'`
+        : `dsh-manager: switched Steward Main from '${existing.sessionId}' to configured session '${pinnedId}' at '${cwd}'`,
+    )
     return record
   }
 
