@@ -1,13 +1,6 @@
-/**
- * Plugin configuration schema.
- *
- * @module dsh-skills-manager/config
- */
-
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
 
-/** Skill manager configuration accepted from `cordis.yml`. */
 export interface Config {
   /** Managed library root; defaults to `<dshHome>/skills-manager/library`. */
   libraryDir?: string
@@ -19,19 +12,14 @@ export interface Config {
   updatesPath?: string
   /** Import provenance record; defaults to `<dshHome>/skills-manager/imports.json`. */
   importsPath?: string
-  /** Provider name registered on `ctx.skills`; defaults to `skills-manager`. */
   providerName?: string
   /** Provider precedence rank; lower wins against other providers. */
   rank?: number
-  /** HTTP prefix the routes and the Web Client payload use. */
   routePrefix?: string
-  /** Whether `file://` git identifiers are accepted for local repositories. */
   allowFileProtocol?: boolean
-  /** Extra global skill roots offered by the import scanner, on top of the built-in agent roots. */
   scanSkillDirs?: string[]
 }
 
-/** Validated configuration schema. */
 export const Config: Schema<Config> = z.object({
   libraryDir: z.string(),
   statePath: z.string(),

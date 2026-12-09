@@ -1,12 +1,3 @@
-/**
- * Discovery of skills already installed globally by this or other agents.
- *
- * The scanner only reads: importing is an explicit copy into the library, so an
- * external tool can never change a managed skill behind the manager's back.
- *
- * @module dsh-skills-manager/scan
- */
-
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -17,7 +8,6 @@ import { scanLibrary, type WarnLogger } from './library.js'
 import { canonicalPath, isInsideOrEqual } from './paths.js'
 import type { ScanRootView, ScanSkillView } from './shared/api.js'
 
-/** One built-in global root, keyed by the agent it belongs to. */
 interface ScanRoot {
   readonly key: string
   readonly label: string
@@ -26,7 +16,6 @@ interface ScanRoot {
   readonly skip?: string
 }
 
-/** Skill currently managed by this library, used for conflict decisions. */
 export interface LibrarySkillRef {
   readonly source: string
   readonly skillName: string
@@ -36,21 +25,15 @@ export interface LibrarySkillRef {
   readonly imported: boolean
 }
 
-/** Full scan observation. */
 export interface ScanResult {
   readonly roots: readonly ScanRootView[]
   readonly skills: readonly ScanSkillView[]
 }
 
-/** Options for {@link scanGlobalSkills}. */
 export interface ScanOptions {
-  /** Extra roots configured on the plugin, appended after the built-in ones. */
   readonly extraRoots: readonly string[]
-  /** Absolute library root, used to classify each candidate. */
   readonly libraryDir: string
-  /** Provenance keys (`source/skillName`) owned by the import store. */
   readonly importedKeys: ReadonlySet<string>
-  /** Receives warnings for unreadable entries. */
   readonly logger: WarnLogger
 }
 
@@ -108,11 +91,6 @@ export function defaultScanRoots(
   return roots
 }
 
-/**
- * Scan global roots and classify candidates against the current library.
- * @param options - roots, library, provenance, and logger.
- * @returns roots with existence and one row per discovered skill.
- */
 export function scanGlobalSkills(options: ScanOptions): ScanResult {
   const builtIn = defaultScanRoots()
   const extra: ScanRoot[] = options.extraRoots.map((path, index) => ({

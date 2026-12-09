@@ -55,6 +55,7 @@ export const en = {
   settingsStatusReady: 'Ready',
   settingsStatusMissing: 'Not Installed',
   settingsNotInstalledHint: 'Command "{command}" was not found on PATH. Install it to enable this CLI.',
+  settingsProbeFailedHint: 'Probe failed: {message}',
   settingsVersionLabel: 'Version',
   settingsPathLabel: 'Executable',
   settingsAuthLabel: 'Auth',
@@ -77,6 +78,14 @@ export const en = {
   settingsSaving: 'Saving...',
   settingsSaved: 'Saved',
   settingsLoadError: 'Failed to load external agent catalog: {message}',
+  settingsHostToolsTitle: 'Host Tool Passthrough (MCP)',
+  settingsHostToolsHint: 'Checked host tools are exposed to third-party CLIs through the local MCP bridge. Unchecked tools are hidden from the tool list and rejected when called.',
+  settingsHostToolsCount: '{count} tools',
+  settingsHostToolsDefaultBadge: 'Default',
+  settingsHostToolsEmpty: 'No host tools are registered in this DSH instance.',
+  settingsHostToolsSave: 'Save Passthrough',
+  settingsHostToolsSaving: 'Saving...',
+  settingsHostToolsLoadError: 'Failed to load host tools: {message}',
 } as const
 
 export const zh: Record<keyof typeof en, string> = {
@@ -156,6 +165,15 @@ export const zh: Record<keyof typeof en, string> = {
   settingsSaving: '保存中...',
   settingsSaved: '已保存',
   settingsLoadError: '加载第三方 CLI 状态失败: {message}',
+  settingsHostToolsTitle: '宿主机工具透传（MCP）',
+  settingsHostToolsHint: '勾选的宿主机工具会通过本地 MCP 桥接透传给第三方 CLI；未勾选的工具不会出现在工具列表中，调用也会被拒绝。',
+  settingsHostToolsCount: '{count} 个工具',
+  settingsHostToolsDefaultBadge: '默认',
+  settingsHostToolsEmpty: '当前 DSH 实例没有注册可透传的宿主机工具。',
+  settingsHostToolsSave: '保存透传配置',
+  settingsHostToolsSaving: '保存中...',
+  settingsHostToolsLoadError: '加载宿主机工具失败: {message}',
+  settingsProbeFailedHint: '探测失败: {message}',
 }
 
 export type ExternalAgentsLocaleKey = keyof typeof en

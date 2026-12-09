@@ -1,7 +1,3 @@
-/**
- * Shared adapter contract, CLI executable resolution, and process helpers for
- * third-party coding agents.
- */
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
@@ -133,7 +129,6 @@ export interface ExternalTurnOutcome {
    * one). Omitted only for simple/legacy adapters.
    */
   readonly terminalConfirmed?: boolean
-  /** Optional diagnostic message when a stream fails closed. */
   readonly error?: string
   /**
    * Positive evidence that the CLI/ACP runtime rejected the supplied
@@ -166,6 +161,7 @@ export interface ExternalProbeResult {
   readonly executablePath?: string
   readonly version?: string
   readonly reason?: string
+  readonly probeError?: string
   readonly models: readonly AgentModelOption[]
   readonly modelContextWindows?: Readonly<Record<string, number>>
   readonly defaultModel: string
@@ -182,6 +178,8 @@ export interface ExternalAgentAdapter {
   readonly label: string
   readonly command: string
   readonly permissionModes: readonly AgentPermissionOption[]
+  /** Whether the adapter accepts image inputs; omitted defaults to `true`. */
+  readonly supportsImage?: boolean
   /** Selectable reasoning levels the CLI exposes for every model; absent when it has no effort control. */
   readonly reasoning?: AgentReasoning
   readonly defaultPermissionMode?: string
@@ -314,7 +312,6 @@ export function buildGuiFallbackPath(
   return merged.join(sep)
 }
 
-/** Return a clean string-only env object with internal Claude Code markers removed and GUI PATH enriched. */
 export function sanitizeExternalCliEnv(
   baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   extraEnv?: Readonly<NodeJS.ProcessEnv>,
@@ -378,6 +375,36 @@ export function buildExternalSubprocessEnv(
     envPatch[targetPathKey] = enrichedPath
   }
   return envPatch
+}
+
+export class NdjsonLineOverflowError extends Error {
+  readonly code = 'NDJSON_LINE_TOO_LONG'
+  constructor(maxBytes: number) {
+    super(`token too long: NDJSON line exceeded ${maxBytes} bytes`)
+    this.name = 'NdjsonLineOverflowError'
+  }
+}
+
+/** Historic alias used by the codex/claude/pi adapters. */
+export const ResumeRejectedError = ExternalResumeRejectedError
+
+export function buildSanitizedChildEnv(
+  extra?: Readonly<Record<string, string | undefined>>,
+  ambientEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return buildExternalSubprocessEnv(extra, ambientEnv)
+}
+
+export function diagnoseSpawnError(error: unknown, executablePath: string): Error {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'ENOEXEC' || /\bENOEXEC\b/u.test(err.message)) {
+    return new Error(
+      `Executable "${executablePath}" failed with ENOEXEC (exec format error): verify it has a valid #! shebang or native binary format.`,
+      { cause: err },
+    )
+  }
+  return err
 }
 
 const explainedExecErrors = new WeakSet<object>()
@@ -522,14 +549,12 @@ export async function resolveAgentExecutable(
         return await subprocess.resolveExecutable(candidate, undefined, signal)
       } catch {
         if (signal?.aborted) throw primaryError
-        // Continue trying fallback directories.
       }
     }
     throw primaryError
   }
 }
 
-/** Read a short single-line version banner via `<bin> --version`. */
 export async function probeAgentVersion(
   subprocess: SubprocessRuntime,
   executablePath: string,
@@ -558,13 +583,14 @@ export async function probeAgentVersion(
   }
 }
 
-/** Consume an NDJSON stdout stream line-by-line until EOF. */
 export async function readNdjsonLines(
   handle: SubprocessHandle,
   onLine: (line: string) => void | Promise<void>,
+  options?: { readonly maxLineBytes?: number },
 ): Promise<void> {
   const stdout = handle.stdout
   if (stdout === undefined) return
+  const maxLineBytes = options?.maxLineBytes
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   for await (const chunk of stdout) {
@@ -573,15 +599,23 @@ export async function readNdjsonLines(
     while (nl !== -1) {
       const line = buffer.slice(0, nl)
       buffer = buffer.slice(nl + 1)
+      if (maxLineBytes !== undefined && Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+        throw new NdjsonLineOverflowError(maxLineBytes)
+      }
       if (line.trim() !== '') await onLine(line)
       nl = buffer.indexOf('\n')
     }
+    if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+      throw new NdjsonLineOverflowError(maxLineBytes)
+    }
   }
   buffer += decoder.end()
+  if (maxLineBytes !== undefined && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+    throw new NdjsonLineOverflowError(maxLineBytes)
+  }
   if (buffer.trim() !== '') await onLine(buffer)
 }
 
-/** Normalize arbitrary tool result payloads into readable string text. */
 export function stringifyToolPayload(value: unknown): string {
   if (value === undefined || value === null) return ''
   if (typeof value === 'string') return value
@@ -639,19 +673,49 @@ export function normalizeModelList(models: readonly AgentModelOption[]): readonl
 
 const MAX_COMMAND_DESCRIPTION_CHARS = 240
 
-/** Read a non-negative finite integer from an untrusted numeric payload field. */
 export function nonNegativeInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
   return Math.round(value)
 }
 
-/** Read a positive finite integer (e.g. context window tokens) from an untrusted field. */
 export function positiveInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
   return Math.round(value)
 }
 
-/** Normalize discovered slash commands: strip leading slashes, deduplicate, and bound description length. */
+const BACKGROUND_TOOL_NAME_RE = /^(?:run_command|run_workflow|bash|shell|execute|terminal|agent|task|subagent|invoke_subagent|swarm|schedule)$/iu
+
+/** Return true when a tool call can legitimately continue running in the background past a turn boundary. */
+export function isBackgroundCapableTool(info: {
+  readonly name: string
+  readonly toolName?: string
+  readonly kind?: string
+  readonly arguments?: string
+}): boolean {
+  if (info.kind === 'execute') return true
+  const rawName = info.toolName?.trim() || info.name.trim()
+  if (BACKGROUND_TOOL_NAME_RE.test(rawName)) return true
+  if (info.arguments !== undefined && info.arguments !== '') {
+    try {
+      const parsed = JSON.parse(info.arguments) as unknown
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>
+        if (
+          rec.IsDaemon === true
+          || rec.run_in_background === true
+          || rec.background === true
+          || rec.is_backgrounded === true
+          || typeof rec.WaitMsBeforeAsync === 'number'
+        ) {
+          return true
+        }
+      }
+    } catch {
+    }
+  }
+  return false
+}
+
 export function normalizeCommandList(commands: readonly AgentCommandOption[]): readonly AgentCommandOption[] {
   const seen = new Set<string>()
   const result: AgentCommandOption[] = []

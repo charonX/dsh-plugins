@@ -1,16 +1,5 @@
-/**
- * Deterministic text slot protocol for model translation requests.
- *
- * Encodes text units into collision-free slot markers, avoiding all JSON
- * syntax escaping failures, unescaped quote corruptions, and schema errors.
- *
- * @module dsh-immersive-translate/slotProtocol
- */
-
 export interface SerializedTranslationSlots {
-  /** Assembled prompt payload carrying all slots in request order. */
   readonly payload: string
-  /** Begin markers in slot order. */
   readonly starts: readonly string[]
   /** End markers in slot order. */
   readonly ends: readonly string[]
@@ -18,11 +7,6 @@ export interface SerializedTranslationSlots {
   readonly nonce: string
 }
 
-/**
- * 32-bit FNV-1a hash over source texts to produce a stable, short nonce.
- * @param sources - source texts.
- * @returns 36-radix hash string.
- */
 function hashSlotSources(sources: readonly string[]): string {
   let hash = 2166136261
   for (const source of sources) {
@@ -36,24 +20,10 @@ function hashSlotSources(sources: readonly string[]): string {
   return (hash >>> 0).toString(36)
 }
 
-/**
- * Regex detecting slot markers for a given nonce.
- * @param nonce - identifier string.
- */
 export function slotMarkerPattern(nonce: string): RegExp {
   return new RegExp(`___DSH_TRANSLATE_${nonce}_(\\d+)_(BEGIN|END)___`, 'gu')
 }
 
-/**
- * Serialize an array of source texts into collision-free slot markers.
- *
- * If any source text happens to contain a marker with the candidate nonce,
- * an incremented collision counter is appended until no collision occurs.
- *
- * @param sources - source texts in request order.
- * @param requestedNonce - optional base nonce override.
- * @returns serialized slots payload and marker lists.
- */
 export function serializeTranslationSlots(
   sources: readonly string[],
   requestedNonce = hashSlotSources(sources),
@@ -152,7 +122,6 @@ export function extractSlotsFallback(
   const byIndex = new Map<number, string>()
   const { nonce, starts } = packet
 
-  // 1. Block regex matching BEGIN ... END for any index
   const pairRegex = new RegExp(
     `___DSH_TRANSLATE_${nonce}_(\\d+)_BEGIN___([\\s\\S]*?)___DSH_TRANSLATE_${nonce}_\\1_END___`,
     'gu',
@@ -169,7 +138,6 @@ export function extractSlotsFallback(
     return byIndex
   }
 
-  // 2. Unclosed BEGIN heuristic: from BEGIN(i) to BEGIN(i+1) or end of text
   const beginRegex = new RegExp(`___DSH_TRANSLATE_${nonce}_(\\d+)_BEGIN___`, 'gu')
   const begins: { index: number; pos: number }[] = []
   while ((match = beginRegex.exec(translated)) !== null) {
@@ -184,7 +152,6 @@ export function extractSlotsFallback(
     if (byIndex.has(curr.index)) continue
     const nextPos = i + 1 < begins.length ? begins[i + 1]!.pos - begins[i + 1]!.index.toString().length - 28 : translated.length
     let content = translated.slice(curr.pos, nextPos)
-    // Strip trailing END marker if present
     const endMarkerIndex = content.indexOf(`___DSH_TRANSLATE_${nonce}_${curr.index}_END___`)
     if (endMarkerIndex >= 0) {
       content = content.slice(0, endMarkerIndex)
@@ -198,10 +165,6 @@ export function extractSlotsFallback(
   return byIndex
 }
 
-/**
- * Clean extracted slot content by trimming leading/trailing whitespace and newlines,
- * preserving internal formatting.
- */
 function cleanSlotContent(raw: string): string {
   return raw.replace(/^\r?\n/u, '').replace(/\r?\n$/u, '').trim()
 }

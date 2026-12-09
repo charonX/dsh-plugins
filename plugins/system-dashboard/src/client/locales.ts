@@ -1,9 +1,3 @@
-/**
- * Bilingual locale dictionaries (zh / en) for System Dashboard.
- *
- * @module @charonx/dsh-system-dashboard/client/locales
- */
-
 export const zh = {
   panel: '系统监控',
   title: '系统与 DSH 运行大屏',
@@ -17,7 +11,6 @@ export const zh = {
   tabDsh: 'DSH 运行状态',
   tabSystem: 'CPU 与网络明细',
 
-  // Host & KPIs
   hostInfo: '主机',
   uptime: '运行时长',
   cpuTitle: 'CPU 负载',
@@ -39,7 +32,6 @@ export const zh = {
   netTotalRx: '累计接收',
   netTotalTx: '累计发送',
 
-  // Charts
   chartCpuMemTitle: 'CPU 与内存使用率趋势 (%)',
   chartNetTitle: '网络实时速率趋势 (B/s)',
   chartCpu: 'CPU %',
@@ -48,7 +40,6 @@ export const zh = {
   chartTx: '发送 (TX)',
   chartWaiting: '正在采集历史采样点...',
 
-  // Wi-Fi
   wifiTitle: 'Wi-Fi 状态与断线自愈',
   wifiSupported: '系统原生守护',
   wifiUnsupported: '当前系统不支持 Wi-Fi 控制',
@@ -108,7 +99,6 @@ export const zh = {
   wifiClearEvents: '清空日志',
   wifiNoEvents: '暂无异常或恢复记录',
 
-  // DSH Status
   dshTitle: 'DSH 宿主机与服务状态',
   dshPid: '进程 PID',
   dshNode: 'Node 版本',

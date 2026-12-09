@@ -1,16 +1,3 @@
-/**
- * Thinking dialect inference: which pi-ai `thinkingFormat` a route probably
- * speaks, ordered so a probe finds the answer in as few requests as possible.
- *
- * The input is the model metadata's `reasoning_options` (models.dev vocabulary):
- * `toggle` means the gateway switches thinking with a bare boolean, `effort`
- * means it takes a named level, and `budget_tokens` means it takes a token
- * budget. That shape narrows the candidate list; it does not identify the exact
- * wire spelling, which only a probe can confirm.
- *
- * @module dsh-model-studio/dialect
- */
-
 /** Every `thinkingFormat` the harness adapter accepts, mirroring `SUPPORTED_THINKING_FORMATS`. */
 export const THINKING_FORMATS = [
   'openai',
@@ -26,7 +13,6 @@ export const THINKING_FORMATS = [
   'ant-ling',
 ] as const
 
-/** One accepted `thinkingFormat`. */
 export type ThinkingFormat = (typeof THINKING_FORMATS)[number]
 
 /** One `reasoning_options` entry as models.dev publishes it. */
@@ -35,28 +21,23 @@ export type ReasoningOption =
   | { readonly type: 'effort'; readonly values?: readonly string[] }
   | { readonly type: 'budget_tokens'; readonly min?: number; readonly max?: number }
 
-/** What one model's metadata says about how its thinking is controlled. */
 export interface ReasoningProfile {
   /** Control shapes the model documents; empty means it does not reason. */
   readonly shapes: readonly ('toggle' | 'effort' | 'budget')[]
   /** Named levels the model documents, least to greatest. */
   readonly effortValues: readonly string[]
-  /** Documented token budget, when the model takes one. */
   readonly budget?: { readonly min?: number; readonly max?: number }
 }
 
-/** A compat block this profile suggests trying first. */
 export interface CompatSuggestion {
-  /** Format to declare on the route, when the profile narrows to one first choice. */
   readonly thinkingFormat?: ThinkingFormat
   /** Whether the route documents a token budget, so the budget field can be sent. */
   readonly supportsThinkingTokenBudget?: boolean
-  /** Documented budget range. */
   readonly budget?: { readonly min?: number; readonly max?: number }
 }
 
-/** Shapes whose dialects dispatch a bare on/off switch. */
-const TOGGLE_FORMATS: readonly ThinkingFormat[] = [
+/** Dialects whose wire spelling carries an explicit on/off switch, most preferred first. */
+export const SWITCH_DIALECTS: readonly [ThinkingFormat, ...ThinkingFormat[]] = [
   'qwen',
   'zai',
   'deepseek',
@@ -64,6 +45,9 @@ const TOGGLE_FORMATS: readonly ThinkingFormat[] = [
   'chat-template',
   'string-thinking',
 ]
+
+/** Switch dialect a route declares when it must be able to spell `off`. */
+export const DEFAULT_SWITCH_FORMAT: ThinkingFormat = SWITCH_DIALECTS[0]
 
 /** Shapes whose dialects dispatch a named level. */
 const EFFORT_FORMATS: readonly ThinkingFormat[] = [
@@ -118,22 +102,20 @@ export function profileOf(options: readonly ReasoningOption[] | undefined): Reas
  */
 export function candidateFormats(profile: ReasoningProfile): readonly ThinkingFormat[] {
   if (profile.shapes.length === 0) return []
-  const first = profile.shapes.includes('effort') ? EFFORT_FORMATS : TOGGLE_FORMATS
-  const second = profile.shapes.includes('effort') ? TOGGLE_FORMATS : EFFORT_FORMATS
+  const first = profile.shapes.includes('effort') ? EFFORT_FORMATS : SWITCH_DIALECTS
+  const second = profile.shapes.includes('effort') ? SWITCH_DIALECTS : EFFORT_FORMATS
   return [...new Set([...first, ...second])]
 }
 
 /**
- * First switch-shaped dialect worth declaring for one profile.
+ * Switch dialect a route declares so `off` has a wire spelling.
  *
- * A profile can document both shapes; only the switch family carries a wire
- * spelling for `off`, so a route that must be able to turn thinking off is
- * configured with one of these even when an effort ladder is documented too.
+ * Only the switch family spells `off`; an effort dialect would send nothing.
  * @param profile - documented control shapes.
- * @returns the first switch dialect, or undefined when the model does not reason.
+ * @returns the declared switch dialect, or undefined when the model does not reason.
  */
 export function switchFormatOf(profile: ReasoningProfile): ThinkingFormat | undefined {
-  return candidateFormats(profile).find(format => TOGGLE_FORMATS.includes(format))
+  return profile.shapes.length === 0 ? undefined : DEFAULT_SWITCH_FORMAT
 }
 
 /**

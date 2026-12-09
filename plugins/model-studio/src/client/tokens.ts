@@ -1,14 +1,3 @@
-/**
- * DSH design tokens used by this plugin's two extension areas.
- *
- * Every colour resolves through a Host alias so light and dark themes switch
- * together; the neutral fallbacks only matter for a Host that renames a token.
- * No surface may introduce its own palette.
- *
- * @module dsh-model-studio/client/tokens
- */
-
-/** Host design tokens plus shared inline style fragments. */
 export const COLORS = {
   layer1: 'var(--dsw-alias-bg-layer-1, #f8fafc)',
   layer2: 'var(--dsw-alias-bg-layer-2, #ffffff)',
@@ -28,7 +17,6 @@ export const COLORS = {
   radiusLg: 'var(--dsw-radius-lg, 12px)',
 } as const
 
-/** The `扩展 · <owner>` marker that keeps plugin content distinguishable. */
 export const badgeStyle = {
   fontSize: 11,
   fontWeight: 400,
@@ -39,7 +27,6 @@ export const badgeStyle = {
   padding: '1px 6px',
 } as const
 
-/** Supporting copy line. */
 export const hintStyle = {
   margin: '4px 0 0',
   fontSize: 12,
@@ -47,22 +34,16 @@ export const hintStyle = {
   color: COLORS.tertiary,
 } as const
 
-/** Failure copy line. */
 export const errorStyle = {
   ...hintStyle,
   color: COLORS.error,
 } as const
 
-/** Success copy line. */
 export const noticeStyle = {
   ...hintStyle,
   color: COLORS.secondary,
 } as const
 
-/**
- * Text input: the Models page's own `.input` recipe (32px row, l4 border,
- * layer-1 fill). Textareas reuse it with an explicit height.
- */
 export const inputStyle = {
   boxSizing: 'border-box',
   width: '100%',
@@ -77,11 +58,6 @@ export const inputStyle = {
   color: COLORS.text,
 } as const
 
-/**
- * Select: the page's `.input` + `.selectInput` pair — the native control is
- * hidden and the page's own chevron is painted 12px from the right edge, which
- * is what makes a plugin select look like the page's select.
- */
 export const selectStyle = {
   ...inputStyle,
   appearance: 'none' as const,
@@ -94,7 +70,6 @@ export const selectStyle = {
   backgroundSize: '12px 12px',
 } as const
 
-/** Form row: label above control, the page's 6px gap. */
 export const fieldStyle = {
   display: 'flex',
   flexDirection: 'column',
@@ -102,7 +77,6 @@ export const fieldStyle = {
   marginBottom: 14,
 } as const
 
-/** Field label: the page's 12/18 medium secondary. */
 export const labelStyle = {
   fontSize: 12,
   lineHeight: '18px',
@@ -110,7 +84,6 @@ export const labelStyle = {
   color: COLORS.secondary,
 } as const
 
-/** Shared control geometry: the Models page's own button base (36px row). */
 const controlBase = {
   boxSizing: 'border-box' as const,
   display: 'inline-flex',
@@ -127,14 +100,12 @@ const controlBase = {
   cursor: 'pointer',
 } as const
 
-/** Primary action button (the page's filled variant). */
 export const primaryButtonStyle = {
   ...controlBase,
   background: 'var(--dsw-alias-button-primary-fill, #2563eb)',
   color: COLORS.onBrand,
 } as const
 
-/** Secondary action button (the page's outlined variant). */
 export const quietButtonStyle = {
   ...controlBase,
   border: `0.5px solid ${COLORS.borderInput}`,
@@ -142,11 +113,6 @@ export const quietButtonStyle = {
   color: COLORS.text,
 } as const
 
-/**
- * The trigger that sits where the page's own "add provider" control sits: same
- * row, same corner, dashed because it is the last slot of the provider list
- * rather than a command in a footer.
- */
 export const addButtonStyle = {
   ...controlBase,
   flex: '1 1 0',
@@ -159,7 +125,6 @@ export const addButtonStyle = {
   color: COLORS.text,
 } as const
 
-/** Full-viewport layer, matching the page's dialog shell. */
 export const dialogRootStyle = {
   position: 'fixed' as const,
   inset: 0,
@@ -170,7 +135,6 @@ export const dialogRootStyle = {
   padding: 'max(24px, var(--dsh-frame-overlay-top, 24px)) 24px',
 } as const
 
-/** The dimming layer behind a dialog. */
 export const dialogMaskStyle = {
   position: 'absolute' as const,
   inset: 0,
@@ -178,7 +142,6 @@ export const dialogMaskStyle = {
   backdropFilter: 'var(--dsw-mask-blur)',
 } as const
 
-/** Dialog card: full-height column that caps against the layer's padding box. */
 export const dialogStyle = {
   boxSizing: 'border-box' as const,
   position: 'relative' as const,
@@ -196,7 +159,6 @@ export const dialogStyle = {
   boxShadow: 'var(--dsw-elevation-prominent)',
 } as const
 
-/** Dialog header row. */
 export const dialogHeaderStyle = {
   display: 'flex',
   alignItems: 'center',
@@ -205,7 +167,6 @@ export const dialogHeaderStyle = {
   padding: '22px 14px 12px 24px',
 } as const
 
-/** Dialog title. */
 export const dialogTitleStyle = {
   margin: 0,
   fontSize: 16,
@@ -214,7 +175,6 @@ export const dialogTitleStyle = {
   color: COLORS.text,
 } as const
 
-/** Dialog close button. */
 export const dialogCloseStyle = {
   flex: 'none',
   display: 'inline-flex',
@@ -230,7 +190,6 @@ export const dialogCloseStyle = {
   fontSize: 16,
 } as const
 
-/** Scrollable dialog body. */
 export const dialogBodyStyle = {
   display: 'flex',
   flexDirection: 'column' as const,
@@ -240,7 +199,6 @@ export const dialogBodyStyle = {
   overflowY: 'auto' as const,
 } as const
 
-/** Dialog action row. */
 export const dialogFooterStyle = {
   display: 'flex',
   alignItems: 'center',
@@ -249,7 +207,6 @@ export const dialogFooterStyle = {
   padding: '0 24px',
 } as const
 
-/** One row of a selectable list. */
 export const rowStyle = {
   display: 'flex',
   flexDirection: 'column',
@@ -266,14 +223,12 @@ export const rowStyle = {
   cursor: 'pointer',
 } as const
 
-/** Selected or hovered row. */
 export const selectedRowStyle = {
   ...rowStyle,
   background: COLORS.layer3,
   border: `0.5px solid ${COLORS.borderStrong}`,
 } as const
 
-/** Scrollable list container. */
 export const listStyle = {
   display: 'flex',
   flexDirection: 'column',
@@ -284,14 +239,12 @@ export const listStyle = {
   padding: 2,
 } as const
 
-/** Muted secondary line inside a row. */
 export const rowHintStyle = {
   fontSize: 11,
   color: COLORS.tertiary,
   overflowWrap: 'anywhere' as const,
 } as const
 
-/** Key/value detail table. */
 export const keyValueStyle = {
   display: 'grid',
   gridTemplateColumns: 'minmax(96px, auto) 1fr',
@@ -300,18 +253,15 @@ export const keyValueStyle = {
   fontSize: 12,
 } as const
 
-/** Key cell of the detail table. */
 export const keyStyle = {
   color: COLORS.tertiary,
 } as const
 
-/** Value cell of the detail table. */
 export const valueStyle = {
   color: COLORS.secondary,
   overflowWrap: 'anywhere' as const,
 } as const
 
-/** One route group on the model page. */
 export const groupStyle = {
   border: `0.5px solid ${COLORS.border}`,
   borderRadius: COLORS.radiusLg,
@@ -320,7 +270,6 @@ export const groupStyle = {
   marginBottom: 14,
 } as const
 
-/** Group heading row: one line, separated from the models below by a rule. */
 export const groupHeaderStyle = {
   display: 'flex',
   alignItems: 'center',
@@ -330,7 +279,6 @@ export const groupHeaderStyle = {
   borderBottom: `0.5px solid ${COLORS.border}`,
 } as const
 
-/** Group title. */
 export const groupTitleStyle = {
   margin: 0,
   fontSize: 14,
@@ -339,7 +287,6 @@ export const groupTitleStyle = {
   color: COLORS.text,
 } as const
 
-/** Page heading. */
 export const pageTitleStyle = {
   margin: 0,
   fontSize: 16,
@@ -348,7 +295,6 @@ export const pageTitleStyle = {
   color: COLORS.text,
 } as const
 
-/** Models container: indented under the route header with a containment rail. */
 export const modelListStyle = {
   display: 'flex',
   flexDirection: 'column' as const,
@@ -357,7 +303,6 @@ export const modelListStyle = {
   borderLeft: `2px solid ${COLORS.border}`,
 } as const
 
-/** One model row inside a group. */
 export const modelRowStyle = {
   display: 'flex',
   flexDirection: 'column' as const,
@@ -366,13 +311,11 @@ export const modelRowStyle = {
   borderTop: `0.5px solid ${COLORS.border}`,
 } as const
 
-/** First model row carries no rule: the header already ends with one. */
 export const firstModelRowStyle = {
   ...modelRowStyle,
   borderTop: 'none',
 } as const
 
-/** The override editor, further indented so it clearly belongs to its model. */
 export const overridePanelStyle = {
   display: 'flex',
   flexDirection: 'column' as const,
@@ -382,20 +325,17 @@ export const overridePanelStyle = {
   borderLeft: `2px solid ${COLORS.borderStrong}`,
 } as const
 
-/** Row meta text (capacity, levels). */
 export const metaStyle = {
   fontSize: 12,
   color: COLORS.tertiary,
 } as const
 
-/** Model name in a row. */
 export const modelNameStyle = {
   fontSize: 13,
   fontWeight: 500,
   color: COLORS.text,
 } as const
 
-/** Fixed-width row action so buttons line up down the list. */
 export const rowActionStyle = {
   ...quietButtonStyleBase(),
   minWidth: 88,
@@ -408,7 +348,6 @@ export const rowActionStyle = {
   flex: 'none',
 } as const
 
-/** Base geometry shared by the row action (declared before use above). */
 function quietButtonStyleBase() {
   return {
     boxSizing: 'border-box' as const,
@@ -424,7 +363,6 @@ function quietButtonStyleBase() {
   }
 }
 
-/** Row summary line. */
 export const modelSummaryStyle = {
   display: 'flex',
   alignItems: 'center',
@@ -432,7 +370,6 @@ export const modelSummaryStyle = {
   flexWrap: 'wrap' as const,
 } as const
 
-/** Monospaced identifier. */
 export const codeStyle = {
   fontFamily: 'monospace',
   fontSize: 12,
@@ -440,7 +377,6 @@ export const codeStyle = {
   overflowWrap: 'anywhere' as const,
 } as const
 
-/** Inline action row. */
 export const actionsStyle = {
   display: 'flex',
   gap: 8,

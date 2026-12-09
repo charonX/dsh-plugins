@@ -1,10 +1,3 @@
-/**
- * DSH official design tokens for System Dashboard.
- * All colors bind to `--dsw-alias-*` so light/dark modes stay consistent.
- *
- * @module @charonx/dsh-system-dashboard/client/tokens
- */
-
 import type React from 'react'
 
 export const COLORS = {

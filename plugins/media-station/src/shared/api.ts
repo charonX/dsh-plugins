@@ -1,19 +1,10 @@
-/**
- * Wire types shared by the Host HTTP routes, Agent Tools, and Web Client bundle.
- *
- * @module dsh-media-station/shared
- */
-
 export const DEFAULT_ROUTE_PREFIX = '/dsh-media-station'
 export const LOCALE_NAMESPACE = 'media-station'
 
-/** Topic lifecycle status */
 export type TopicStatus = 'candidate' | 'planned' | 'drafted' | 'published' | 'archived'
 
-/** Category of a topic */
 export type TopicCategory = 'tech' | 'ai' | 'indie' | 'tools' | 'business' | string
 
-/** External reference link supporting the topic */
 export interface TopicReference {
   readonly title?: string
   readonly url: string
@@ -21,7 +12,6 @@ export interface TopicReference {
   readonly pubDate?: string
 }
 
-/** Full topic domain view */
 export interface TopicView {
   readonly id: string
   readonly workspacePath: string
@@ -52,7 +42,6 @@ export interface RawArticle {
   readonly pubDate?: string
 }
 
-/** Ingestion result */
 export interface IngestResult {
   readonly ok: boolean
   readonly batchDate: string
@@ -66,7 +55,6 @@ export interface IngestResult {
   readonly refineTaskId?: string
 }
 
-/** Check updates probe result */
 export interface CheckUpdatesResult {
   readonly ok: boolean
   readonly hasNew: boolean
@@ -75,7 +63,6 @@ export interface CheckUpdatesResult {
   readonly checkedAt: number
 }
 
-/** Deep article summary result */
 export interface ArticleSummaryResult {
   readonly ok: boolean
   readonly title: string
@@ -87,7 +74,6 @@ export interface ArticleSummaryResult {
   readonly category?: string
 }
 
-/** Managed content source (e.g. RSS feed) */
 export interface ContentSource {
   readonly id: string
   readonly workspacePath?: string
@@ -103,7 +89,6 @@ export interface ContentSource {
   readonly createdAt: number
 }
 
-/** Result of adding a source with automatic categorization */
 export interface AddSourceResult {
   readonly ok: boolean
   readonly source: ContentSource
@@ -111,7 +96,6 @@ export interface AddSourceResult {
   readonly sampleArticlesCount: number
 }
 
-/** Aggregated metrics for topics board */
 export interface TopicMetrics {
   readonly totalEvents7d: number
   readonly todayTopHeat: number
@@ -120,7 +104,6 @@ export interface TopicMetrics {
   readonly categoryBreakdown: Record<string, number>
 }
 
-/** State of an asynchronous refinement task */
 export interface RefineTaskState {
   readonly taskId: string
   readonly status: 'pending' | 'running' | 'done' | 'failed'
@@ -130,7 +113,6 @@ export interface RefineTaskState {
   readonly totalCount?: number
 }
 
-/** Pipeline integration configuration */
 export interface PipelineConfig {
   readonly workspacePath: string
   readonly pipelineType: 'n8n' | 'cron' | 'custom'
@@ -142,7 +124,6 @@ export interface PipelineConfig {
   readonly updatedAt?: number
 }
 
-/** Scaffold initialization result */
 export interface ScaffoldResult {
   readonly ok: boolean
   readonly workspacePath: string

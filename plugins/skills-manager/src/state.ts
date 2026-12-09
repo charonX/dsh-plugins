@@ -1,19 +1,7 @@
-/**
- * Sparse manager state: per-source and per-skill enablement, categories, and
- * notes.
- *
- * Defaults are never written, so the file stays minimal and an absent entry
- * reads as "enabled, no note, no category". Writes use a temporary file plus
- * rename so a crash cannot leave a half-written state file.
- *
- * @module dsh-skills-manager/state
- */
-
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { WarnLogger } from './library.js'
 
-/** Persisted state of one source. */
 export interface SourceState {
   readonly enabled?: boolean
   readonly category?: string
@@ -26,21 +14,18 @@ export interface SkillState {
   readonly note?: string
 }
 
-/** On-disk state document. */
 export interface StateFile {
   readonly version: 1
   readonly sources: Record<string, SourceState>
   readonly skills: Record<string, SkillState>
 }
 
-/** Patch accepted by {@link StateStore.patchSource}. */
 export interface SourceStatePatch {
   readonly enabled?: boolean
   readonly category?: string
   readonly note?: string
 }
 
-/** Patch accepted by {@link StateStore.patchSkill}. */
 export interface SkillStatePatch {
   readonly enabled?: boolean
   readonly note?: string
@@ -48,31 +33,16 @@ export interface SkillStatePatch {
 
 const STATE_VERSION = 1
 
-/**
- * Compose the state key of one skill.
- * @param source - source slug.
- * @param skillName - skill directory name.
- * @returns the key used in `state.skills`.
- */
 export function skillStateKey(source: string, skillName: string): string {
   return `${source}/${skillName}`
 }
 
-/** Read-modify-write store for the manager state file. */
 export class StateStore {
-  /**
-   * @param path - absolute state file path.
-   * @param logger - receives warnings for an unreadable state file.
-   */
   constructor(
     readonly path: string,
     private readonly logger: WarnLogger,
   ) {}
 
-  /**
-   * Read the current state, tolerating a missing or malformed file.
-   * @returns the parsed state document.
-   */
   read(): StateFile {
     let raw: string
     try {
@@ -88,12 +58,6 @@ export class StateStore {
     }
   }
 
-  /**
-   * Apply a patch to one source and persist the result.
-   * @param slug - source slug.
-   * @param patch - fields to set; an empty note or category clears it.
-   * @returns the persisted state.
-   */
   patchSource(slug: string, patch: SourceStatePatch): StateFile {
     const state = this.read()
     const current = state.sources[slug] ?? {}
@@ -104,13 +68,6 @@ export class StateStore {
     return this.write({ ...state, sources })
   }
 
-  /**
-   * Apply a patch to one skill and persist the result.
-   * @param source - source slug.
-   * @param skillName - skill directory name.
-   * @param patch - fields to set; an empty note clears it.
-   * @returns the persisted state.
-   */
   patchSkill(source: string, skillName: string, patch: SkillStatePatch): StateFile {
     const state = this.read()
     const key = skillStateKey(source, skillName)
@@ -122,11 +79,6 @@ export class StateStore {
     return this.write({ ...state, skills })
   }
 
-  /**
-   * Drop every state entry of one removed source.
-   * @param slug - source slug.
-   * @returns the persisted state.
-   */
   dropSource(slug: string): StateFile {
     const state = this.read()
     const sources = { ...state.sources }
@@ -173,13 +125,6 @@ export function isSkillEnabled(state: StateFile, source: string, skillName: stri
   return state.skills[skillStateKey(source, skillName)]?.enabled !== false
 }
 
-/**
- * Whether a skill is enabled considering its source.
- * @param state - current state document.
- * @param source - source slug.
- * @param skillName - skill directory name.
- * @returns the resolved flag.
- */
 export function isSkillVisible(state: StateFile, source: string, skillName: string): boolean {
   return isSourceEnabled(state, source) && isSkillEnabled(state, source, skillName)
 }

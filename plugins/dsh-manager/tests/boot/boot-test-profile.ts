@@ -1,4 +1,3 @@
-/** Boot a test overlay over the shipped web-profile bundle layers. */
 
 import { createRequire } from 'node:module'
 import { dirname, delimiter, join } from 'node:path'
@@ -61,7 +60,6 @@ function overlayModuleLayers(path: string, patches: readonly PatchOptions[]): Pr
   }))
 }
 
-/** Inputs for {@link bootTestProfile}. */
 export interface TestProfileOptions {
   /** Diagnostic prefix for profile and Loader failures. */
   readonly binName: string
@@ -69,7 +67,6 @@ export interface TestProfileOptions {
   readonly profile: string
   /** Test overlay files, named `*.patch.yml`, applied above the shipped bundle layers in order. */
   readonly overlayPaths: readonly string[]
-  /** Harness home; defaults to a temp-adjacent path under the OS temp when unset. */
   readonly home?: string
   /** Optional host setup before any composed entry mounts. */
   readonly prepare?: (ctx: Context) => Promise<void> | void

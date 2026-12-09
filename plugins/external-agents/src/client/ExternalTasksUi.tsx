@@ -1,7 +1,3 @@
-/**
- * Live external CLI subagent / background task status store and DSH UI
- * projections (`conversation.input.dock`, Session Panel section, and panel indicator).
- */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   HoverCard,

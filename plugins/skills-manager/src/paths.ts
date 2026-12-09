@@ -1,17 +1,7 @@
-/**
- * Directory-identity validation and containment checks for library paths.
- *
- * Identities arrive from HTTP clients, so every route validates them here
- * before a path is composed.
- *
- * @module dsh-skills-manager/paths
- */
-
 import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { SkillManagerError } from './errors.js'
 
-/** One directory name: no separators, whitespace, control characters or traversal. */
 const DIRECTORY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 /**

@@ -1,7 +1,3 @@
-/**
- * Antigravity (`agy`) adapter over ACP stdio (`agy acp --stdio`), built on top
- * of the shared `AcpSessionBase` transport/pooling layer.
- */
 import { homedir } from 'node:os'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { AgentCommandOption, AgentModelOption, AgentQuotaSnapshot, AgentReasoning } from '../types.ts'
@@ -80,6 +76,9 @@ export class AgyAdapter extends AcpSessionBase {
   }
 
   protected override buildAcpSpawnArgs(_request: ExternalTurnRequest, mode: string): string[] {
+    // Never pass --agent: Antigravity bills custom-agent requests (including
+    // --agent, .agents/agents/* and plugin agents) at a much higher quota
+    // multiplier. The default agent is the only cost-neutral choice.
     const args = ['acp', '--stdio']
     if (mode === 'bypass') {
       args.push('--dangerously-skip-permissions')
@@ -140,7 +139,6 @@ export class AgyAdapter extends AcpSessionBase {
           commands: [],
         }
       }
-      // Fall back cleanly to defaults if ACP catalog query cannot connect offline.
     }
     const merged = normalizeModelList([
       ...configured,

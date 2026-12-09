@@ -23,15 +23,6 @@ interface Captures {
   options?: Record<string, unknown>
 }
 
-/**
- * Stand-in runtime whose adapter advertises the efforts the caller passes.
- * @param answer - assistant text the fake stream produces.
- * @param captures - sink for the prepared config and dispatched options.
- * @param efforts - effort ids the fake route advertises; empty means no reasoning metadata.
- * @param finishKind - terminal reason kind the fake reports.
- * @param reasoning - reasoning text emitted before the answer, as hybrid routes do.
- * @returns an LLM runtime shaped like the Host service.
- */
 function fakeLlm(
   answer: string,
   captures: Captures,
@@ -76,12 +67,6 @@ function fakeLlm(
   } as unknown as LlmRuntime
 }
 
-/**
- * Stand-in runtime answering successive requests from one list.
- * @param answers - assistant text per request, in call order.
- * @param prompts - receives the instruction of each request.
- * @returns an LLM runtime shaped like the Host service.
- */
 function sequencedLlm(answers: readonly string[], prompts: string[] = []): LlmRuntime {
   let call = 0
   return {
@@ -211,7 +196,6 @@ describe('parseBatchOutput', () => {
 
   it('recovers items via block fallback when JSON has unescaped internal quotes', () => {
     const broken = '{"items":[{"id":"b1","text":"normal text"},{"id":"b2","text":"bad " quote"},{"id":"b3","text":"third text"}]}'
-    // b1 and b3 can be extracted by fallback
     expect(parseBatchOutput(broken, ['b1', 'b3'])).toEqual([
       { id: 'b1', text: 'normal text' },
       { id: 'b3', text: 'third text' },
@@ -252,7 +236,6 @@ describe('translateBatch', () => {
           captures.options = options
           const messages = options.messages as readonly { content: readonly { text: string }[] }[]
           const prompt = messages[0]?.content[0]?.text ?? ''
-          // Extract nonce from prompt: ___DSH_TRANSLATE_(\w+)_0_BEGIN___
           const nonceMatch = /___DSH_TRANSLATE_([a-z0-9_-]+)_0_BEGIN___/iu.exec(prompt)
           const nonce = nonceMatch?.[1] ?? 'slots'
           const responseText = [

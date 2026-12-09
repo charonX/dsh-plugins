@@ -1,7 +1,3 @@
-/**
- * Registers shared external agent adapters as `ctx.subagents` providers so DSH
- * native sessions can also delegate subagent work through the exact same runtime.
- */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -23,6 +19,23 @@ import {
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { EXTERNAL_AGENT_IDS, type ExternalAgentId } from './types.ts'
 import type { ExternalAgentAdapter, ExternalPermissionPolicy } from './adapters/index.ts'
+import { extractParentTurns, parentContextPathOf, renderParentContext, writeParentContext, type ParentSessionLike } from './parent-context.ts'
+
+export function withParentContext(request: ResolvedSubagentStartRequest, cwd: string): string {
+  const base = promptBlocksToText(request.prompt)
+  const session = (request.parent as unknown as { session?: ParentSessionLike } | undefined)?.session
+  if (session === undefined || typeof session.snapshotEvents !== 'function') return base
+  try {
+    const turns = extractParentTurns(session)
+    if (turns.length === 0) return base
+    const sessionId = String(session.id ?? 'parent')
+    const content = renderParentContext({ turns, path: parentContextPathOf(cwd, sessionId), sessionId })
+    writeParentContext(cwd, sessionId, content)
+    return `${content}\n\n${base}`
+  } catch {
+    return base
+  }
+}
 
 function promptBlocksToText(blocks: readonly ContentBlock[]): string {
   const parts: string[] = []
@@ -59,7 +72,7 @@ class SharedExternalSubagentProvider implements SubagentProvider {
     request.signal.addEventListener('abort', onRequestAbort, { once: true })
 
     const fold = new AssistantOutputFold()
-    const prompt = promptBlocksToText(request.prompt)
+    const prompt = withParentContext(request, cwd)
 
     const result: Promise<SubagentResult> = settleRunResult({
       attempt: async (): Promise<SubagentResult> => {

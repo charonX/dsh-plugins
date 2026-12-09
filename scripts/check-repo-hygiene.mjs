@@ -6,11 +6,13 @@
  * 2. Orphaned plugin-local `pnpm-lock.yaml` files inside workspace packages.
  * 3. Client UI violations: bare hex colors outside `var(...)` or Unicode emojis in `plugins/<name>/src/client`.
  * 4. Verify doc drift: broken relative links in `docs/verify/features/README.md` or stale assertions of removed features (`briefings`, `PromptStudio`, `CrewSection`, `dsh_manager_team_member_upsert`, `dsh_manager_flow_config_upsert`).
+ * 5. model-studio `DETECTED_ENDPOINT_FRAGMENTS` drift from pi-ai `detectCompat()`; this check needs an installed workspace, so a missing pi-ai source fails and points at `pnpm install --frozen-lockfile` / `PI_AI_DIR`.
  */
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { checkDetectCompatMirror } from './check-detect-compat-mirror.mjs'
 
 const dshRoot = resolve(import.meta.dirname, '..')
 const issues = []
@@ -173,6 +175,12 @@ for (const docFile of walkFiles(featuresDir, (full) => full.endsWith('.md'))) {
       }
     }
   })
+}
+
+// 5. model-studio detectCompat endpoint mirror against the lockfile-pinned pi-ai
+const mirror = checkDetectCompatMirror(dshRoot)
+if (!mirror.ok) {
+  addIssue('detect-compat-mirror-drift', 'plugins/model-studio/src/preset-pick.ts', mirror.detail, mirror.fix)
 }
 
 if (issues.length === 0) {

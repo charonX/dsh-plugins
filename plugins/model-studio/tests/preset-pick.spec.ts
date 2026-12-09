@@ -3,6 +3,7 @@ import {
   buildPreset,
   compatOf,
   controlClass,
+  declaredThinkingFormat,
   effortsOf,
   isDetectedEndpoint,
   isOpenAiCompatible,
@@ -115,6 +116,55 @@ describe('pickModels', () => {
     }))
     expect(picked.map(entry => entry.id)).toEqual(['plain', 'other'])
   })
+
+  it('keeps switch models when switch and effort are tied', () => {
+    const picked = pickModels(provider({
+      models: {
+        'switch-a': model('switch-a', { reasoning_options: toggle }),
+        'switch-b': model('switch-b', { reasoning_options: toggle }),
+        'effort-a': model('effort-a', { reasoning_options: effort('low', 'high') }),
+        'effort-b': model('effort-b', { reasoning_options: effort('low', 'high') }),
+      },
+    }))
+    expect(picked.map(entry => entry.id)).toEqual(['switch-a', 'switch-b'])
+  })
+
+  it('keeps effort models when effort outnumbers switch', () => {
+    const picked = pickModels(provider({
+      models: {
+        'switch-a': model('switch-a', { reasoning_options: toggle }),
+        'effort-a': model('effort-a', { reasoning_options: effort('low') }),
+        'effort-b': model('effort-b', { reasoning_options: effort('high') }),
+      },
+    }))
+    expect(picked.map(entry => entry.id)).toEqual(['effort-a', 'effort-b'])
+  })
+})
+
+describe('buildPreset control class', () => {
+  it('writes a switch thinking format for a tie', () => {
+    const preset = buildPreset(provider({
+      models: {
+        'switch-a': model('switch-a', { reasoning_options: toggle }),
+        'switch-b': model('switch-b', { reasoning_options: toggle }),
+        'effort-a': model('effort-a', { reasoning_options: effort('low', 'high') }),
+        'effort-b': model('effort-b', { reasoning_options: effort('low', 'high') }),
+      },
+    }))
+    expect(preset?.compat?.thinkingFormat).toBe('qwen')
+  })
+
+  it('writes no thinking format when effort outnumbers switch', () => {
+    const preset = buildPreset(provider({
+      models: {
+        'switch-a': model('switch-a', { reasoning_options: toggle }),
+        'effort-a': model('effort-a', { reasoning_options: effort('low') }),
+        'effort-b': model('effort-b', { reasoning_options: effort('high') }),
+      },
+    }))
+    expect(preset?.compat?.thinkingFormat).toBeUndefined()
+    expect(preset?.compat?.supportsDeveloperRole).toBe(false)
+  })
 })
 
 describe('effortsOf', () => {
@@ -128,6 +178,15 @@ describe('effortsOf', () => {
 
   it('declares nothing for a model without reasoning', () => {
     expect(effortsOf(profileOfOptions(undefined))).toBeUndefined()
+  })
+})
+
+describe('declaredThinkingFormat', () => {
+  it('declares a switch format only for an undetected switch route', () => {
+    expect(declaredThinkingFormat(profileOfOptions(toggle), false)).toBe('qwen')
+    expect(declaredThinkingFormat(profileOfOptions(toggle), true)).toBeUndefined()
+    expect(declaredThinkingFormat(profileOfOptions(effort('low')), false)).toBeUndefined()
+    expect(declaredThinkingFormat(profileOfOptions(undefined), false)).toBeUndefined()
   })
 })
 

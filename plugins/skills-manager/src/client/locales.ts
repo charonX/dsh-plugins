@@ -1,9 +1,3 @@
-/**
- * Web Client copy for the skills manager.
- *
- * @module dsh-skills-manager/client/locales
- */
-
 /** English dictionary; its keys define the namespace's key domain. */
 export const en = {
   panel: 'Skills',
@@ -129,10 +123,8 @@ export const en = {
   linkOneSucceeded: 'Linked {skill} into {project}.',
 } as const
 
-/** Keys of the namespace dictionary. */
 export type MessageKey = keyof typeof en
 
-/** Chinese dictionary, complete against {@link en}. */
 export const zh: Record<MessageKey, string> = {
   panel: '技能',
   expandSource: '展开技能列表',

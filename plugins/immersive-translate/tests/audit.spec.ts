@@ -18,7 +18,6 @@ describe('AuditStore', () => {
     try {
       rmSync(tmpDir, { recursive: true, force: true })
     } catch {
-      // ignore
     }
   })
 
@@ -85,7 +84,6 @@ describe('AuditStore', () => {
     expect(summary.totalDurationMs).toBe(500)
     expect(summary.totalAiDurationMs).toBe(480)
 
-    // Verify persistence by reloading
     const reloaded = new AuditStore(auditPath, logger)
     expect(reloaded.size()).toBe(2)
     expect(reloaded.list().summary.totalItems).toBe(20)
@@ -100,7 +98,7 @@ describe('AuditStore', () => {
     const page1 = store.list(5, 0)
     expect(page1.records).toHaveLength(5)
     expect(page1.total).toBe(15)
-    expect(page1.records[0]!.id).toBe('req_14') // newest first
+    expect(page1.records[0]!.id).toBe('req_14')
 
     const page2 = store.list(5, 5)
     expect(page2.records).toHaveLength(5)

@@ -1,10 +1,3 @@
-/**
- * Web Client copy owned by the immersive-translate namespace.
- *
- * @module dsh-immersive-translate/client/locales
- */
-
-/** English dictionary; its keys define the namespace's key domain. */
 export const en = {
   nav: 'Translate',
   title: 'Immersive translate',
@@ -119,10 +112,8 @@ export const en = {
   promptSaved: 'Prompt saved',
 } as const
 
-/** One dictionary key. */
 export type MessageKey = keyof typeof en
 
-/** Chinese dictionary, checked against the English key set. */
 export const zh: Record<MessageKey, string> = {
   nav: '翻译',
   title: '沉浸式翻译',

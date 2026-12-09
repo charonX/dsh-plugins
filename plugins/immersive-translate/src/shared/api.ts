@@ -1,28 +1,11 @@
-/**
- * Wire contract shared by the Host routes and the browser client.
- *
- * @module dsh-immersive-translate/shared/api
- */
-
-/** Absolute route prefix registered on the Host web server. */
 export const ROUTE_PREFIX = '/dsh-immersive-translate'
 
-/** Locale namespace owning every string this plugin renders. */
 export const LOCALE_NAMESPACE = 'immersive-translate'
 
-/** Target language used until the reader picks another one. */
 export const DEFAULT_TARGET_LANGUAGE = 'zh-CN'
 
-/** Languages offered by the reader-facing selector. */
 export const TARGET_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru'] as const
 
-/**
- * Native name of each offered language.
- *
- * Language names are not translated: a reader looking for their own language
- * should recognize it in the selector, and the model prompt needs a name next
- * to the bare tag so a weak route cannot mistake the tag for the source text.
- */
 export const LANGUAGE_LABELS: Readonly<Record<string, string>> = {
   'zh-CN': '简体中文',
   'zh-TW': '繁體中文',
@@ -35,11 +18,6 @@ export const LANGUAGE_LABELS: Readonly<Record<string, string>> = {
   ru: 'Русский',
 }
 
-/**
- * Render a language tag for the selector and for the translation prompt.
- * @param language - BCP 47-ish tag stored in preferences.
- * @returns the native name when known, otherwise the tag itself.
- */
 export function languageLabel(language: string): string {
   return LANGUAGE_LABELS[language] ?? language
 }
@@ -53,10 +31,8 @@ export function languageLabel(language: string): string {
  */
 export const SUBMIT_KEYS = ['enter', 'mod-enter'] as const
 
-/** One accepted submit-key mode. */
 export type SubmitKey = typeof SUBMIT_KEYS[number]
 
-/** Submit-key mode used until the reader picks another one. */
 export const DEFAULT_SUBMIT_KEY: SubmitKey = 'enter'
 
 /**
@@ -70,7 +46,6 @@ export function submitKeyOf(value: unknown): SubmitKey | undefined {
 
 /** One reader-facing preference set; persisted by the plugin, not by the settings service. */
 export interface TranslatePrefs {
-  /** Language every translation is rendered into. */
   readonly targetLanguage: string
   /** Whether the model follows the Host default instead of the explicit override. */
   readonly followDefaultModel: boolean
@@ -84,7 +59,6 @@ export interface TranslatePrefs {
   readonly customPrompt?: string
 }
 
-/** One selectable model as the settings selector needs it. */
 export interface ModelView {
   readonly id: string
   readonly name: string
@@ -97,16 +71,13 @@ export interface ProviderGroupView {
   readonly models: readonly ModelView[]
 }
 
-/** A provider/model pair. */
 export interface SelectionView {
   readonly provider: string
   readonly model: string
 }
 
-/** Which input decided the effective selection. */
 export type SelectionSource = 'override' | 'session' | 'default'
 
-/** Effective selection and the rule that produced it. */
 export interface ResolutionView {
   readonly source: SelectionSource | null
   readonly selection: SelectionView | null
@@ -118,7 +89,6 @@ export interface TranslateItem {
   readonly text: string
 }
 
-/** What the settings page and the floating button read on open. */
 export interface EngineState {
   readonly prefs: TranslatePrefs
   readonly catalog: readonly ProviderGroupView[]
@@ -136,7 +106,6 @@ export interface TranslateRequestBody {
   readonly items: readonly TranslateItem[]
 }
 
-/** One translate answer, plus the route that produced it. */
 export interface TranslateResponseBody {
   readonly results: readonly TranslateItem[]
   readonly selection: SelectionView
@@ -156,7 +125,6 @@ export interface ApiErrorBody {
   }
 }
 
-/** Individual item audit within a batch request. */
 export interface RequestAuditItem {
   readonly id: string
   readonly source: string
@@ -164,12 +132,9 @@ export interface RequestAuditItem {
   readonly fromCache: boolean
 }
 
-/** Cache outcome of a whole request. */
 export type RequestCacheStatus = 'full_cache' | 'partial_cache' | 'model_only' | 'error'
 
-/** One audited translation request. */
 export interface RequestAuditRecord {
-  /** Unique request trace id. */
   readonly id: string
   /** Epoch milliseconds when the request arrived. */
   readonly timestamp: number
@@ -201,9 +166,7 @@ export interface RequestAuditRecord {
   readonly items: readonly RequestAuditItem[]
 }
 
-/** Aggregated statistics across recorded requests. */
 export interface AuditSummary {
-  /** Total recorded translation requests. */
   readonly totalRequests: number
   /** Total individual text units processed across all requests. */
   readonly totalItems: number
@@ -221,32 +184,28 @@ export interface AuditSummary {
   readonly estimatedSavedMs: number
 }
 
-/** Response from `GET /api/audit`. */
 export interface AuditListResponse {
   readonly records: readonly RequestAuditRecord[]
   readonly total: number
   readonly summary: AuditSummary
 }
 
-/** One cached translation entry. */
 export interface CachedItemEntry {
   readonly key: string
   readonly targetLanguage: string
-  readonly sourceText: string
+  /** Source text for display and search; null when a legacy entry did not record it. */
+  readonly sourceText: string | null
   readonly translation: string
   readonly updatedAt: number
 }
 
-/** Cache statistics by language. */
 export interface CacheStats {
   readonly totalCount: number
   readonly byLanguage: Record<string, number>
 }
 
-/** Response from `GET /api/cache`. */
 export interface CacheListResponse {
   readonly items: readonly CachedItemEntry[]
   readonly total: number
   readonly stats: CacheStats
 }
-

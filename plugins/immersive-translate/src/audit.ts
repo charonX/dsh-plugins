@@ -1,13 +1,3 @@
-/**
- * Audit trail for translation requests and model calls.
- *
- * Keeps an in-memory ring of recent requests with durable persistence at
- * `~/.dsh/immersive-translate/audit.json`. Enables auditing of cache hits,
- * cache misses, model call latencies, and item breakdowns.
- *
- * @module dsh-immersive-translate/audit
- */
-
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Logger } from './prefs.js'
@@ -25,10 +15,8 @@ export type {
   RequestCacheStatus,
 } from './shared/api.js'
 
-/** Max records kept in memory and on disk. */
 const MAX_AUDIT_RECORDS = 500
 
-/** Store managing request audit records in memory and on disk. */
 export class AuditStore {
   private records: RequestAuditRecord[] = []
 
@@ -56,10 +44,6 @@ export class AuditStore {
     }
   }
 
-  /**
-   * Record one completed translation request.
-   * @param record - audit record payload.
-   */
   addRecord(record: RequestAuditRecord): void {
     this.records.unshift(record)
     if (this.records.length > MAX_AUDIT_RECORDS) {
@@ -68,12 +52,6 @@ export class AuditStore {
     this.save()
   }
 
-  /**
-   * List paginated audit records and computed summary.
-   * @param limit - max records to return (default 50).
-   * @param offset - starting index (default 0).
-   * @returns paginated records and summary.
-   */
   list(limit = 50, offset = 0): {
     records: RequestAuditRecord[]
     total: number
@@ -87,9 +65,6 @@ export class AuditStore {
     return { records: paginated, total, summary }
   }
 
-  /**
-   * Compute aggregated summary metrics across all recorded requests.
-   */
   computeSummary(): AuditSummary {
     let totalItems = 0
     let totalCachedItems = 0
@@ -106,7 +81,6 @@ export class AuditStore {
     }
 
     const overallHitRate = totalItems === 0 ? 0 : Math.round((totalCachedItems / totalItems) * 100) / 100
-    // Estimate avg time per model item, then multiply by cached items
     const avgMsPerModelItem = totalModelItems === 0 ? 300 : Math.round(totalAiDurationMs / totalModelItems)
     const estimatedSavedMs = totalCachedItems * avgMsPerModelItem
 
@@ -122,9 +96,6 @@ export class AuditStore {
     }
   }
 
-  /**
-   * Clear all recorded audit records.
-   */
   clear(): void {
     this.records = []
     this.save()

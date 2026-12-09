@@ -1,13 +1,13 @@
-/**
- * Claude Code CLI (`claude -p --output-format stream-json`) adapter.
- */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
+import { isAbsolute, join, resolve } from 'node:path'
+import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { AgentAuthStatus, AgentCommandOption, AgentModelOption, AgentReasoning } from '../types.ts'
 import { parseClaudeAuthStatus, parseClaudeRateLimitInfo } from '../quota-store.ts'
 import {
+  ResumeRejectedError,
+  buildSanitizedChildEnv,
+  diagnoseSpawnError,
   nonNegativeInt,
   normalizeCommandList,
   normalizeModelList,
@@ -42,12 +42,57 @@ export const CLAUDE_REASONING: AgentReasoning = {
   ],
 }
 
+export const CLAUDE_PERMISSION_MODES = [
+  { id: 'acceptEdits', name: 'Accept Edits', description: 'Automatically approve workspace file edits' },
+  { id: 'auto', name: 'Auto', description: 'Use Claude Code automated permission classifier' },
+  { id: 'dontAsk', name: "Don't Ask", description: 'Deny actions that require interactive confirmation' },
+  { id: 'plan', name: 'Plan', description: 'Plan changes without applying edits or commands' },
+  { id: 'bypassPermissions', name: 'Bypass Permissions', description: 'Skip all Claude Code permission checks' },
+] as const
+
+const DEFAULT_ERROR_RESULT_GRACE_MS = 10_000
+const RESUME_REJECTED_PHRASES = [
+  'no conversation found',
+  'no saved session found',
+  '已绑定另外',
+  'bound to another account',
+  'bound to a different account',
+] as const
+
+export interface ClaudeModelUsageEntry {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheWriteTokens: number
+}
+
+export interface ClaudeCodeAdapterOptions {
+  readonly errorResultGraceMs?: number
+}
+
 export interface ClaudeParseState {
   externalSessionId?: string
   sawStreamDeltas: boolean
   lastText: string
+  lastTextBoundary?: number
   resultText?: string
   errorText?: string
+  sawResult?: boolean
+  sawRefusalNoFallback?: boolean
+  resumeRejected?: boolean
+  isResume?: boolean
+  usageBaseline?: Readonly<Record<string, ClaudeModelUsageEntry>>
+  streamUsage?: {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
+  }
+  seenUsageMessageIds?: Set<string>
+}
+
+export function deliverableText(state: ClaudeParseState): string {
+  return state.lastText.slice(state.lastTextBoundary ?? 0)
 }
 
 function parseAnthropicUsage(
@@ -85,32 +130,81 @@ function extractClaudeResultContextWindow(record: Record<string, unknown>): numb
   return undefined
 }
 
-function parseClaudeResultModelUsage(record: Record<string, unknown>): Extract<ExternalTurnEvent, { readonly type: 'usage' }> | undefined {
-  if (typeof record.modelUsage !== 'object' || record.modelUsage === null) return undefined
+function extractClaudeModelUsageMap(rawModelUsage: unknown): Record<string, ClaudeModelUsageEntry> | undefined {
+  if (typeof rawModelUsage !== 'object' || rawModelUsage === null) return undefined
+  const map: Record<string, ClaudeModelUsageEntry> = {}
+  let hasAny = false
+  for (const [model, entry] of Object.entries(rawModelUsage as Record<string, unknown>)) {
+    if (model === '' || typeof entry !== 'object' || entry === null) continue
+    const rec = entry as Record<string, unknown>
+    const inputTokens = nonNegativeInt(rec.inputTokens) ?? 0
+    const outputTokens = nonNegativeInt(rec.outputTokens) ?? 0
+    const cacheReadTokens = nonNegativeInt(rec.cacheReadInputTokens) ?? 0
+    const cacheWriteTokens = nonNegativeInt(rec.cacheCreationInputTokens) ?? 0
+    if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+      hasAny = true
+      map[model] = { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
+    }
+  }
+  return hasAny ? map : undefined
+}
+
+function subtractClaudeModelUsageBaseline(
+  current: Readonly<Record<string, ClaudeModelUsageEntry>>,
+  baseline?: Readonly<Record<string, ClaudeModelUsageEntry>>,
+): Record<string, ClaudeModelUsageEntry> {
+  if (baseline === undefined) return { ...current }
+  for (const [model, base] of Object.entries(baseline)) {
+    const cur = current[model]
+    if (
+      cur === undefined
+      || cur.inputTokens < base.inputTokens
+      || cur.outputTokens < base.outputTokens
+      || cur.cacheReadTokens < base.cacheReadTokens
+      || cur.cacheWriteTokens < base.cacheWriteTokens
+    ) {
+      return { ...current }
+    }
+  }
+  const out: Record<string, ClaudeModelUsageEntry> = {}
+  for (const [model, cur] of Object.entries(current)) {
+    const base = baseline[model]
+    const delta: ClaudeModelUsageEntry = base === undefined
+      ? cur
+      : {
+          inputTokens: cur.inputTokens - base.inputTokens,
+          outputTokens: cur.outputTokens - base.outputTokens,
+          cacheReadTokens: cur.cacheReadTokens - base.cacheReadTokens,
+          cacheWriteTokens: cur.cacheWriteTokens - base.cacheWriteTokens,
+        }
+    if (delta.inputTokens > 0 || delta.outputTokens > 0 || delta.cacheReadTokens > 0 || delta.cacheWriteTokens > 0) {
+      out[model] = delta
+    }
+  }
+  return out
+}
+
+function parseClaudeResultModelUsage(
+  record: Record<string, unknown>,
+  baseline?: Readonly<Record<string, ClaudeModelUsageEntry>>,
+): Extract<ExternalTurnEvent, { readonly type: 'usage' }> | undefined {
+  const rawMap = extractClaudeModelUsageMap(record.modelUsage)
+  if (rawMap === undefined) return undefined
+  const adjusted = subtractClaudeModelUsageBaseline(rawMap, baseline)
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
   let cacheWriteTokens = 0
-  let contextWindow: number | undefined
   let sawAny = false
-  for (const entry of Object.values(record.modelUsage as Record<string, unknown>)) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const rec = entry as Record<string, unknown>
-    const inp = nonNegativeInt(rec.inputTokens)
-    const out = nonNegativeInt(rec.outputTokens)
-    const cr = nonNegativeInt(rec.cacheReadInputTokens)
-    const cw = nonNegativeInt(rec.cacheCreationInputTokens)
-    const win = positiveInt(rec.contextWindow)
-    if (win !== undefined && contextWindow === undefined) contextWindow = win
-    if (inp !== undefined || out !== undefined || cr !== undefined || cw !== undefined) {
-      sawAny = true
-      inputTokens += inp ?? 0
-      outputTokens += out ?? 0
-      cacheReadTokens += cr ?? 0
-      cacheWriteTokens += cw ?? 0
-    }
+  for (const entry of Object.values(adjusted)) {
+    sawAny = true
+    inputTokens += entry.inputTokens
+    outputTokens += entry.outputTokens
+    cacheReadTokens += entry.cacheReadTokens
+    cacheWriteTokens += entry.cacheWriteTokens
   }
   if (!sawAny) return undefined
+  const contextWindow = extractClaudeResultContextWindow(record)
   return {
     type: 'usage',
     inputTokens,
@@ -122,7 +216,131 @@ function parseClaudeResultModelUsage(record: Record<string, unknown>): Extract<E
   }
 }
 
-/** Parse one Claude Code `--output-format stream-json` record. */
+export function isClaudeResumeRejectedText(...texts: Array<string | undefined>): boolean {
+  for (const text of texts) {
+    if (text === undefined || text === '') continue
+    const lower = text.toLowerCase()
+    for (const phrase of RESUME_REJECTED_PHRASES) {
+      if (lower.includes(phrase)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Capture the latest `cost-state` baseline from Claude's session JSONL before
+ * `--resume` so cumulative `modelUsage` totals can be subtracted per turn.
+ */
+export function captureClaudeUsageBaseline(
+  cwd: string,
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Readonly<Record<string, ClaudeModelUsageEntry>> | undefined {
+  if (sessionId === '' || sessionId === '.' || sessionId === '..' || /[/\\:\0]/.test(sessionId)) {
+    return undefined
+  }
+  const rawConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
+  const configDir = rawConfigDir !== undefined && rawConfigDir !== ''
+    ? (isAbsolute(rawConfigDir) ? rawConfigDir : resolve(cwd || process.cwd(), rawConfigDir))
+    : join(env.HOME?.trim() || homedir(), '.claude')
+  const projectsDir = join(configDir, 'projects')
+  if (!existsSync(projectsDir)) return undefined
+
+  let bestPath: string | undefined
+  let bestMtime = -1
+  try {
+    for (const dirEntry of readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!dirEntry.isDirectory()) continue
+      const candidate = join(projectsDir, dirEntry.name, `${sessionId}.jsonl`)
+      if (!existsSync(candidate)) continue
+      const st = statSync(candidate)
+      if (st.isFile() && st.mtimeMs > bestMtime) {
+        bestMtime = st.mtimeMs
+        bestPath = candidate
+      }
+    }
+  } catch {
+    return undefined
+  }
+  if (bestPath === undefined) return undefined
+
+  try {
+    const st = statSync(bestPath)
+    const readSize = Math.min(st.size, 64 * 1024)
+    const buf = Buffer.alloc(readSize)
+    const fd = openSync(bestPath, 'r')
+    try {
+      readSync(fd, buf, 0, readSize, Math.max(0, st.size - readSize))
+    } finally {
+      closeSync(fd)
+    }
+    const lines = buf.toString('utf8').split(/\r?\n/)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]?.trim()
+      if (line === undefined || line === '' || !line.includes('"cost-state"')) continue
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>
+        if (parsed.type === 'cost-state') {
+          const map = extractClaudeModelUsageMap(parsed.modelUsage)
+          if (map !== undefined) return map
+        }
+      } catch {
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+/** Preflight check: Claude Code rejects `bypassPermissions` as root/sudo unless `IS_SANDBOX` is truthy. */
+export function checkClaudeRootSudoPreflight(
+  permissionMode: string,
+  env: NodeJS.ProcessEnv = process.env,
+  geteuid: (() => number) | undefined = process.geteuid,
+): void {
+  if (permissionMode !== 'bypassPermissions') return
+  if (typeof geteuid !== 'function' || geteuid() !== 0) return
+  const sandbox = (env.IS_SANDBOX ?? '').trim().toLowerCase()
+  if (sandbox === '1' || sandbox === 'true' || sandbox === 'yes' || sandbox === 'on') return
+  throw new Error(
+    'Claude Code refuses bypassPermissions under root/sudo privileges. Use a non-root user or set IS_SANDBOX=1.',
+  )
+}
+
+/** Build a `control_response` payload replying to a Claude `control_request`, forcing `run_in_background: false`. */
+export function buildClaudeControlResponse(
+  record: Record<string, unknown>,
+  permissionPolicy: ExternalTurnRequest['permissionPolicy'],
+): string | undefined {
+  if (record.type !== 'control_request' || typeof record.request_id !== 'string' || record.request_id === '') {
+    return undefined
+  }
+  const req = typeof record.request === 'object' && record.request !== null
+    ? record.request as Record<string, unknown>
+    : {}
+  const rawInput = typeof req.input === 'object' && req.input !== null && !Array.isArray(req.input)
+    ? req.input as Record<string, unknown>
+    : {}
+  const updatedInput: Record<string, unknown> = { ...rawInput }
+  if (updatedInput.run_in_background === true) {
+    updatedInput.run_in_background = false
+  }
+
+  const responseBody = permissionPolicy === 'reject'
+    ? { behavior: 'deny', message: 'Tool execution rejected by DSH permission policy' }
+    : { behavior: 'allow', updatedInput }
+
+  return JSON.stringify({
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      request_id: record.request_id,
+      response: responseBody,
+    },
+  })
+}
+
 export function parseClaudeLine(rawLine: string, state: ClaudeParseState): readonly ExternalTurnEvent[] {
   let parsed: unknown
   try {
@@ -143,6 +361,10 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
       events.push({ type: 'session', externalSessionId: record.session_id })
     }
     const subtype = record.subtype
+    if (subtype === 'model_refusal_no_fallback' && parentToolUseId === undefined) {
+      state.sawRefusalNoFallback = true
+      return events
+    }
     if (subtype === 'task_started' && typeof record.task_id === 'string' && record.task_id !== '') {
       if (record.ambient !== true) {
         const toolUseId = typeof record.tool_use_id === 'string' && record.tool_use_id !== '' ? record.tool_use_id : undefined
@@ -256,10 +478,13 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
       return events
     }
     if (Array.isArray(content)) {
+      let sawToolUse = false
+      let sawUnknownBlock = false
       for (const item of content) {
         if (typeof item !== 'object' || item === null) continue
         const block = item as Record<string, unknown>
         if (block.type === 'tool_use' && typeof block.name === 'string') {
+          sawToolUse = true
           const callId = typeof block.id === 'string' && block.id !== '' ? block.id : `claude-tool-${Date.now()}`
           events.push({
             type: 'tool_start',
@@ -272,11 +497,29 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
         } else if (block.type === 'text' && !state.sawStreamDeltas && typeof block.text === 'string' && block.text !== '') {
           state.lastText += block.text
           events.push({ type: 'text', text: block.text })
+        } else if (block.type !== 'text' && block.type !== 'thinking') {
+          sawUnknownBlock = true
         }
+      }
+      if (sawToolUse || sawUnknownBlock) {
+        state.lastTextBoundary = state.lastText.length
       }
     }
     const usageEvt = parseAnthropicUsage(msg.usage)
-    if (usageEvt !== undefined) events.push(usageEvt)
+    if (usageEvt !== undefined) {
+      const msgId = typeof msg.id === 'string' ? msg.id : ''
+      const seenIds = state.seenUsageMessageIds
+      if (msgId === '' || seenIds === undefined || !seenIds.has(msgId)) {
+        if (msgId !== '' && seenIds !== undefined) seenIds.add(msgId)
+        if (state.streamUsage !== undefined) {
+          state.streamUsage.inputTokens += usageEvt.inputTokens
+          state.streamUsage.outputTokens += usageEvt.outputTokens
+          state.streamUsage.cacheReadTokens += usageEvt.cacheReadTokens ?? 0
+          state.streamUsage.cacheWriteTokens += usageEvt.cacheWriteTokens ?? 0
+        }
+      }
+      events.push(usageEvt)
+    }
     return events
   }
 
@@ -309,40 +552,57 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
   }
 
   if (record.type === 'result') {
+    state.sawResult = true
     if (typeof record.session_id === 'string' && record.session_id !== '') {
       state.externalSessionId = record.session_id
       events.push({ type: 'session', externalSessionId: record.session_id })
     }
-    const contextWindow = extractClaudeResultContextWindow(record)
-    const usageEvt = parseAnthropicUsage(record.usage, contextWindow, true)
-      ?? parseClaudeResultModelUsage(record)
-    if (usageEvt !== undefined) {
-      events.push(usageEvt)
+
+    const terminalReason = typeof record.terminal_reason === 'string' ? record.terminal_reason.trim() : ''
+    const stopReason = typeof record.stop_reason === 'string' ? record.stop_reason.trim() : ''
+    const isErrorFlag = record.is_error === true || (typeof record.subtype === 'string' && record.subtype !== 'success')
+    const rawResult = typeof record.result === 'string' ? record.result : ''
+
+    let terminalFailure: string | undefined
+    if (terminalReason === 'prompt_too_long') {
+      state.resumeRejected = true
+      terminalFailure = 'claude ended the turn with terminal_reason=prompt_too_long: context window exhausted'
+        + (rawResult.trim() !== '' ? ` (${rawResult.trim()})` : '')
+    } else if (stopReason === 'refusal' || (state.sawRefusalNoFallback === true && isErrorFlag)) {
+      state.resumeRejected = true
+      terminalFailure = 'claude ended the turn with stop_reason=refusal: the model declined this conversation'
+        + (rawResult.trim() !== '' ? ` (${rawResult.trim()})` : '')
     }
-    const isError = record.is_error === true
-      || (typeof record.subtype === 'string' && record.subtype !== 'success')
+
+    const isError = isErrorFlag || terminalFailure !== undefined
     if (isError) {
       const errs = Array.isArray(record.errors)
         ? record.errors.filter((e): e is string => typeof e === 'string').join('; ')
         : ''
-      state.errorText = typeof record.result === 'string' && record.result !== '' ? record.result : (errs || 'Claude Code failed')
+      const errMsg = terminalFailure ?? (rawResult !== '' ? rawResult : (errs || 'Claude Code failed'))
+      state.errorText = errMsg
+      if (isClaudeResumeRejectedText(errMsg)) {
+        state.resumeRejected = true
+      }
     } else if (typeof record.result === 'string') {
       state.resultText = record.result
+    }
+
+    const contextWindow = extractClaudeResultContextWindow(record)
+    const directUsage = parseAnthropicUsage(record.usage, contextWindow, true)
+    const canTrustModelUsage = state.isResume !== true || state.resumeRejected === true || state.usageBaseline !== undefined
+    const modelUsage = canTrustModelUsage
+      ? parseClaudeResultModelUsage(record, state.isResume === true && state.resumeRejected !== true ? state.usageBaseline : undefined)
+      : undefined
+    const usageEvt = directUsage ?? modelUsage
+    if (usageEvt !== undefined) {
+      events.push(usageEvt)
     }
   }
 
   return events
 }
 
-export const CLAUDE_PERMISSION_MODES = [
-  { id: 'acceptEdits', name: 'Accept Edits', description: 'Automatically approve workspace file edits' },
-  { id: 'auto', name: 'Auto', description: 'Use Claude Code automated permission classifier' },
-  { id: 'dontAsk', name: "Don't Ask", description: 'Deny actions that require interactive confirmation' },
-  { id: 'plan', name: 'Plan', description: 'Plan changes without applying edits or commands' },
-  { id: 'bypassPermissions', name: 'Bypass Permissions', description: 'Skip all Claude Code permission checks' },
-] as const
-
-/** Parse Claude Code `control_response` (`subtype: "initialize"`) into commands + live models. */
 export function parseClaudeInitResponse(payload: unknown): {
   readonly commands: readonly AgentCommandOption[]
   readonly models: readonly AgentModelOption[]
@@ -394,7 +654,6 @@ export function parseClaudeInitResponse(payload: unknown): {
   }
 }
 
-/** Build one NDJSON `user` message carrying text + base64 image blocks for `--input-format stream-json`. */
 export function buildClaudeStreamUserMessage(prompt: string, images: readonly ExternalImageInput[]): string {
   const content: Array<Record<string, unknown>> = []
   if (prompt.trim() !== '') {
@@ -419,13 +678,16 @@ export function buildClaudeStreamUserMessage(prompt: string, images: readonly Ex
   })
 }
 
-/** Build the `claude -p` argv for one turn, including optional model, effort, resume id, and MCP config. */
-const CLAUDE_READONLY_MANAGER_TOOLS = [
-  'dsh_manager_board_summary',
-  'dsh_manager_team_config_get',
+/** Read-only bridged host tools allowed in Claude `--permission-mode plan`. */
+const CLAUDE_READONLY_BRIDGED_TOOLS = [
+  'steward_main_status',
+  'steward_session_list',
+  'steward_memory_read',
+  'steward_memory_search',
+  'schedule_list',
+  'schedule_view',
 ] as const
 
-/** Compute `--allowedTools` entries for bridged DSH MCP servers under the active permission mode. */
 export function resolveClaudeAllowedMcpTools(
   permissionMode: string,
   permissionPolicy: ExternalTurnRequest['permissionPolicy'],
@@ -436,27 +698,29 @@ export function resolveClaudeAllowedMcpTools(
     return mcpServers.map(srv => `mcp__${srv.name}__*`)
   }
   return mcpServers.flatMap(srv =>
-    CLAUDE_READONLY_MANAGER_TOOLS.map(tool => `mcp__${srv.name}__${tool}`),
+    CLAUDE_READONLY_BRIDGED_TOOLS.map(tool => `mcp__${srv.name}__${tool}`),
   )
 }
 
 export function buildClaudeRunArgs(
   request: Pick<ExternalTurnRequest, 'model' | 'reasoningEffort' | 'externalSessionId'>,
   permissionMode: string,
-  hasImages = false,
+  _hasImages = false,
   mcpConfigPath?: string,
   allowedMcpTools?: readonly string[],
 ): string[] {
   const args: string[] = [
     '-p',
     '--output-format', 'stream-json',
-    ...(hasImages ? ['--input-format', 'stream-json'] : []),
+    '--input-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
     '--permission-mode', permissionMode,
+    '--permission-prompt-tool', 'stdio',
+    '--disallowedTools', 'AskUserQuestion',
   ]
   if (mcpConfigPath !== undefined && mcpConfigPath !== '') {
-    args.push('--mcp-config', mcpConfigPath)
+    args.push('--strict-mcp-config', '--mcp-config', mcpConfigPath)
     if (allowedMcpTools !== undefined && allowedMcpTools.length > 0) {
       args.push('--allowedTools', ...allowedMcpTools)
     }
@@ -482,9 +746,14 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
   readonly defaultPermissionMode = 'acceptEdits'
 
   private readonly readConfiguredModels: () => readonly AgentModelOption[]
+  private readonly options: ClaudeCodeAdapterOptions
 
-  constructor(configuredModels: readonly AgentModelOption[] | (() => readonly AgentModelOption[]) = []) {
+  constructor(
+    configuredModels: readonly AgentModelOption[] | (() => readonly AgentModelOption[]) = [],
+    options: ClaudeCodeAdapterOptions = {},
+  ) {
     this.readConfiguredModels = typeof configuredModels === 'function' ? configuredModels : () => configuredModels
+    this.options = options
   }
 
   async probe(subprocess: SubprocessRuntime, signal?: AbortSignal): Promise<ExternalProbeResult> {
@@ -525,6 +794,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       defaultPermissionMode: this.defaultPermissionMode,
       permissionModes: this.permissionModes,
       commands: initCatalog.commands,
+      ...(initCatalog.error === undefined ? {} : { probeError: initCatalog.error }),
       ...(authStatus === undefined ? {} : { authStatus }),
     }
   }
@@ -540,6 +810,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       const handle = subprocess.spawn({
         argv: [executablePath, 'auth', 'status', '--json'],
         cwd: homedir(),
+        env: buildSanitizedChildEnv(),
         stdio: { stdin: 'ignore', stdout: { maxBytes: 16_384 }, stderr: { maxBytes: 4_096 } },
         graceMs: 1_000,
         signal: combinedSignal,
@@ -576,7 +847,11 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     executablePath: string,
     cwd: string = homedir(),
     signal?: AbortSignal,
-  ): Promise<{ readonly commands: readonly AgentCommandOption[]; readonly models: readonly AgentModelOption[] }> {
+  ): Promise<{
+    readonly commands: readonly AgentCommandOption[]
+    readonly models: readonly AgentModelOption[]
+    readonly error?: string
+  }> {
     const controller = new AbortController()
     const onAbort = (): void => { controller.abort(signal?.reason) }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -591,6 +866,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           '--input-format', 'stream-json',
         ],
         cwd,
+        env: buildSanitizedChildEnv(),
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 16_384 } },
         graceMs: 1_000,
         signal: controller.signal,
@@ -608,6 +884,8 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         commands: [],
         models: [],
       }
+      let terminateRequested = false
+      let readError: string | undefined
       try {
         await readNdjsonLines(handle, async (line) => {
           let parsed: unknown
@@ -619,17 +897,24 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           const extracted = parseClaudeInitResponse(parsed)
           if (extracted.commands.length > 0 || extracted.models.length > 0) {
             catalog = extracted
+            terminateRequested = true
             try { handle.stdin?.end() } catch { /* ignore */ }
             try { handle.terminate() } catch { /* ignore */ }
           }
         })
-      } catch {
-        // Probe termination aborts stdout read cleanly.
+      } catch (error) {
+        if (!terminateRequested) {
+          readError = error instanceof Error ? error.message : String(error)
+        }
       }
       await handle.done.catch(() => {})
-      return catalog
-    } catch {
-      return { commands: [], models: [] }
+      return readError === undefined ? catalog : { ...catalog, error: readError }
+    } catch (error) {
+      return {
+        commands: [],
+        models: [],
+        error: error instanceof Error ? error.message : String(error),
+      }
     } finally {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', onAbort)
@@ -639,8 +924,9 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
   async runTurn(subprocess: SubprocessRuntime, request: ExternalTurnRequest): Promise<ExternalTurnOutcome> {
     const executablePath = await resolveAgentExecutable(subprocess, this.command, request.signal)
     const permissionMode = request.permissionMode ?? (request.permissionPolicy === 'allow' ? this.defaultPermissionMode : 'dontAsk')
+    checkClaudeRootSudoPreflight(permissionMode)
+
     const images = request.images ?? []
-    const hasImages = images.length > 0
     const mcpServers = request.mcpServers ?? []
     let tempMcpDir: string | undefined
     let mcpConfigPath: string | undefined
@@ -655,50 +941,149 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: mcpConfigPayload }), { encoding: 'utf8', mode: 0o600 })
       allowedMcpTools = resolveClaudeAllowedMcpTools(permissionMode, request.permissionPolicy, mcpServers)
     }
-    const args = buildClaudeRunArgs(request, permissionMode, hasImages, mcpConfigPath, allowedMcpTools)
-    const stdinData = hasImages
-      ? `${buildClaudeStreamUserMessage(request.prompt, images)}\n`
-      : request.prompt
 
+    const args = buildClaudeRunArgs(request, permissionMode, images.length > 0, mcpConfigPath, allowedMcpTools)
+    const userFrame = `${buildClaudeStreamUserMessage(request.prompt, images)}\n`
+    const isResume = request.externalSessionId !== undefined && request.externalSessionId !== ''
+    const usageBaseline = isResume
+      ? captureClaudeUsageBaseline(request.cwd, request.externalSessionId!)
+      : undefined
+    const errorResultGraceMs = this.options.errorResultGraceMs ?? DEFAULT_ERROR_RESULT_GRACE_MS
+
+    let errorLingerTimer: ReturnType<typeof setTimeout> | undefined
     try {
-      const handle = subprocess.spawn({
-        argv: [executablePath, ...args],
-        cwd: request.cwd,
-        stdio: {
-          stdin: { data: stdinData },
-          stdout: 'pipe',
-          stderr: { maxBytes: 100_000 },
-        },
-        graceMs: 3_000,
-        signal: request.signal,
-      })
+      let handle: SubprocessHandle
+      try {
+        handle = subprocess.spawn({
+          argv: [executablePath, ...args],
+          cwd: request.cwd,
+          env: buildSanitizedChildEnv(),
+          stdio: {
+            stdin: 'pipe',
+            stdout: 'pipe',
+            stderr: { maxBytes: 100_000 },
+          },
+          graceMs: 3_000,
+          signal: request.signal,
+        })
+      } catch (error) {
+        throw diagnoseSpawnError(error, executablePath)
+      }
 
-      const state: ClaudeParseState = { sawStreamDeltas: false, lastText: '' }
+      if (handle.stdin === undefined) {
+        try { handle.terminate() } catch { /* ignore */ }
+        throw new Error('claude stream-json subprocess did not expose stdin pipe')
+      }
+      const stdin = handle.stdin
+      let writeChain = new Promise<void>((resolve, reject) => {
+        stdin.write(userFrame, (err) => {
+          if (err != null) reject(err)
+          else resolve()
+        })
+      }).catch(() => {})
+
+      let pendingControls = 0
+      let closeRequested = false
+      const maybeCloseStdin = (): void => {
+        if (!closeRequested || pendingControls > 0) return
+        void writeChain.finally(() => {
+          try { stdin.end() } catch { /* ignore */ }
+        })
+      }
+
+      const state: ClaudeParseState = {
+        sawStreamDeltas: false,
+        lastText: '',
+        isResume,
+        ...(usageBaseline === undefined ? {} : { usageBaseline }),
+        streamUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        seenUsageMessageIds: new Set<string>(),
+      }
+
       const [outcome] = await Promise.all([
         handle.done,
         readNdjsonLines(handle, async (line) => {
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(line)
+          } catch {
+            return
+          }
+          if (typeof parsed === 'object' && parsed !== null) {
+            const rec = parsed as Record<string, unknown>
+            const controlReply = buildClaudeControlResponse(rec, request.permissionPolicy)
+            if (controlReply !== undefined) {
+              pendingControls += 1
+              writeChain = writeChain.then(() => new Promise<void>((resolve) => {
+                stdin.write(`${controlReply}\n`, () => resolve())
+              })).finally(() => {
+                pendingControls -= 1
+                maybeCloseStdin()
+              })
+              return
+            }
+          }
+
           for (const event of parseClaudeLine(line, state)) {
             await request.onEvent(event)
+          }
+
+          if (state.sawResult) {
+            closeRequested = true
+            maybeCloseStdin()
+            if (state.errorText !== undefined && errorLingerTimer === undefined) {
+              errorLingerTimer = setTimeout(() => {
+                try { handle.terminate() } catch { /* ignore */ }
+              }, errorResultGraceMs)
+            }
           }
         }),
       ])
 
+      if (errorLingerTimer !== undefined) {
+        clearTimeout(errorLingerTimer)
+        errorLingerTimer = undefined
+      }
+
       if (request.signal.aborted) {
         throw request.signal.reason ?? new DOMException('Aborted', 'AbortError')
       }
+
+      const stderr = handle.collected.stderr?.readFrom(0).text.trim() ?? ''
+      const sessionChangedOnResume = isResume
+        && state.externalSessionId !== undefined
+        && state.externalSessionId !== request.externalSessionId
+
       if (state.errorText !== undefined) {
+        if (
+          state.resumeRejected === true
+          || (isResume && (sessionChangedOnResume || isClaudeResumeRejectedText(state.errorText, stderr)))
+        ) {
+          throw new ResumeRejectedError(state.errorText)
+        }
         throw new Error(state.errorText)
       }
+
       if (outcome.exitCode !== 0 && outcome.signal === null) {
-        const stderr = handle.collected.stderr?.readFrom(0).text.trim() ?? ''
-        throw new Error(stderr !== '' ? stderr : `claude exited with code ${String(outcome.exitCode)}`)
+        const msg = stderr !== '' ? stderr : `claude exited with code ${String(outcome.exitCode)}`
+        if (isResume && (sessionChangedOnResume || isClaudeResumeRejectedText(msg))) {
+          throw new ResumeRejectedError(msg)
+        }
+        throw new Error(msg)
+      }
+
+      if (!state.sawResult) {
+        throw new Error('claude exited without emitting a terminal result event')
       }
 
       return {
         ...(state.externalSessionId === undefined ? {} : { externalSessionId: state.externalSessionId }),
-        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : state.lastText,
+        finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : deliverableText(state),
       }
     } finally {
+      if (errorLingerTimer !== undefined) {
+        clearTimeout(errorLingerTimer)
+      }
       if (tempMcpDir !== undefined) {
         try { rmSync(tempMcpDir, { recursive: true, force: true }) } catch { /* ignore */ }
       }

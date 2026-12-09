@@ -1,18 +1,3 @@
-/**
- * Project distribution: symlinks from a project's agent skills directories
- * straight into the managed library.
- *
- * Disk is the truth for what a project sees. A small record file remembers the
- * *intent* per project — which skills were asked for and which agents were
- * targeted — because a deleted link leaves no trace to repair from.
- *
- * Only symlinks this manager can attribute to the library are ever removed.
- * A real directory, a file, or a symlink pointing elsewhere is reported as a
- * conflict and left untouched.
- *
- * @module dsh-skills-manager/links
- */
-
 import {
   lstatSync,
   mkdirSync,
@@ -37,7 +22,6 @@ import { canonicalPath, isInsideOrEqual, stripWindowsExtendedPrefix } from './pa
 import type { LinkEntryView, LinkReport, LinkTargetView, ProjectLinkView } from './shared/api.js'
 import { isSkillEnabled, isSourceEnabled, type StateFile } from './state.js'
 
-/** One recorded association. */
 interface LinkEntry {
   readonly source: string
   readonly skillName: string
@@ -45,42 +29,32 @@ interface LinkEntry {
   readonly enabled?: boolean
 }
 
-/** One project record. */
 interface ProjectRecord {
   readonly agents: string[]
   readonly entries: LinkEntry[]
 }
 
-/** On-disk record document. */
 interface LinkFile {
   readonly version: 1
   readonly projects: Record<string, ProjectRecord>
 }
 
-/** Link manager inputs resolved by the plugin. */
 export interface LinkManagerOptions {
-  /** Absolute library root. */
   readonly libraryDir: string
-  /** Absolute record file path. */
   readonly recordPath: string
   /** Receives warnings that must not fail an operation. */
   readonly logger: WarnLogger
-  /** Reads the current manager state. */
   readonly readState: () => StateFile
 }
 
-/** Resolved target directory shared by one or more agents. */
 interface TargetDir {
   readonly dir: string
   readonly skillsDir: string
   readonly agents: string[]
 }
 
-/** Values a link request must provide. */
 export interface LinkRequest {
-  /** Absolute project directory. */
   readonly project: string
-  /** Source slug. */
   readonly source: string
   /** One skill of the source; omitted links every enabled skill of the source. */
   readonly skillName?: string | undefined
@@ -91,17 +65,9 @@ export interface LinkRequest {
 const STATE_VERSION = 1
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir'
 
-/** Project distribution service. */
 export class LinkManager {
-  /**
-   * @param options - resolved library, record, state, and logger dependencies.
-   */
   constructor(private readonly options: LinkManagerOptions) {}
 
-  /**
-   * Read every recorded project, refreshed from disk.
-   * @returns one view per recorded project, sorted by path.
-   */
   listProjects(): ProjectLinkView[] {
     const file = this.readFile()
     return Object.keys(file.projects)
@@ -109,12 +75,6 @@ export class LinkManager {
       .map((project) => this.view(project, file))
   }
 
-  /**
-   * Link one skill, or every enabled skill of a source, into a project.
-   * @param request - project, source, optional skill, and agent targets.
-   * @returns the refreshed project view and per-state counts.
-   * @throws {SkillManagerError} for an unusable project, unknown source, disabled skill, or occupied positions.
-   */
   link(request: LinkRequest): LinkReport {
     const project = validateProject(request.project, this.options.libraryDir)
     const file = this.readFile()
@@ -139,11 +99,6 @@ export class LinkManager {
     return this.report(project)
   }
 
-  /**
-   * Remove links this manager placed for one skill or a whole source.
-   * @param request - project, source, optional skill, and optional agent subset.
-   * @returns the refreshed project view and per-state counts.
-   */
   unlink(request: LinkRequest): LinkReport {
     const project = validateProject(request.project, this.options.libraryDir)
     const file = this.readFile()
@@ -165,12 +120,6 @@ export class LinkManager {
     return this.report(project)
   }
 
-  /**
-   * Rebuild every recorded association for a project.
-   * @param projectInput - absolute project directory.
-   * @returns the refreshed project view and per-state counts;
-   *   an unrecorded project yields an empty view.
-   */
   resync(projectInput: string): LinkReport {
     const project = validateProject(projectInput, this.options.libraryDir)
     const file = this.readFile()
@@ -189,13 +138,6 @@ export class LinkManager {
     return this.report(project)
   }
 
-  /**
-   * Turn this project's distribution of a skill (or a whole source) on or off.
-   * Disabling removes the symlinks but keeps the record; enabling validates the
-   * skill and recreates the links.
-   * @param request - project, source, optional skill, and the desired switch.
-   * @returns the refreshed project view and per-state counts.
-   */
   setEnabled(request: LinkRequest & { readonly enabled: boolean }): LinkReport {
     const project = validateProject(request.project, this.options.libraryDir)
     const file = this.readFile()
@@ -241,18 +183,9 @@ export class LinkManager {
     return this.report(project)
   }
 
-  /**
-   * Remove links of a source (or skill) from every project while keeping the
-   * records, so a later restore can recreate them.
-   * @param source - source slug.
-   * @param skillName - optional single skill.
-   */
   detach(source: string, skillName?: string): void {
     const sourceDir = join(this.options.libraryDir, source)
-    for (const project of Object.keys(this.readFile().projects)) {
-      const record = this.readFile().projects[project]
-      /* v8 ignore next -- projects come from the same snapshot */
-      if (record === undefined) continue
+    for (const [project, record] of Object.entries(this.readFile().projects)) {
       for (const target of targetDirs(project, record.agents)) {
         for (const entry of record.entries) {
           if (entry.source !== source || (skillName !== undefined && entry.skillName !== skillName)) continue
@@ -262,12 +195,6 @@ export class LinkManager {
     }
   }
 
-  /**
-   * Recreate links for a source (or skill) in every project whose entry is
-   * enabled and whose skill is currently usable.
-   * @param source - source slug.
-   * @param skillName - optional single skill.
-   */
   restore(source: string, skillName?: string): void {
     const state = this.options.readState()
     if (!isSourceEnabled(state, source)) return
@@ -286,21 +213,10 @@ export class LinkManager {
     }
   }
 
-  /**
-   * Remove every link resolving into a source, across all recorded projects,
-   * and drop the records. Called before the source directory is deleted so no
-   * dangling link remains.
-   * @param source - source slug being removed.
-   */
   forgetSource(source: string): void {
     this.forget((entry) => entry.source === source, join(this.options.libraryDir, source))
   }
 
-  /**
-   * Remove links of one skill, across all recorded projects.
-   * @param source - source slug.
-   * @param skillName - skill directory name that is being disabled or removed.
-   */
   forgetSkill(source: string, skillName: string): void {
     this.forget((entry) => entry.source === source && entry.skillName === skillName, join(this.options.libraryDir, source))
   }
@@ -447,7 +363,6 @@ export class LinkManager {
     try {
       real = realpathSync(linkPath)
     } catch {
-      // A dangling link into the library is ours to repair.
       const intended = resolveLinkTarget(linkPath)
       if (intended !== undefined && isInsideOrEqual(canonicalPath(this.options.libraryDir), canonicalPath(intended))) {
         removeSymlink(linkPath)
@@ -456,8 +371,6 @@ export class LinkManager {
       return
     }
     if (canonicalPath(real) === canonicalPath(skillDir)) return
-    // A library-owned link whose name is the intended skill was repointed by
-    // hand; restore it. Foreign links and external directories stay untouched.
     if (isInsideOrEqual(canonicalPath(this.options.libraryDir), canonicalPath(real))) {
       removeSymlink(linkPath)
       createLink(skillDir, linkPath)
@@ -716,7 +629,6 @@ function union(left: readonly string[], right: readonly string[]): string[] {
 function mergeEntries(left: readonly LinkEntry[], right: readonly LinkEntry[]): LinkEntry[] {
   const key = (entry: LinkEntry): string => `${entry.source}/${entry.skillName}`
   const merged = new Map(left.map((entry) => [key(entry), entry]))
-  // An explicit link request re-enables a previously disabled project entry.
   for (const entry of right) merged.set(key(entry), { ...entry, enabled: true })
   return [...merged.values()]
 }
@@ -730,4 +642,3 @@ function withoutProject(file: LinkFile, project: string): LinkFile {
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
-

@@ -1,10 +1,3 @@
-/**
- * Skills manager plugin entry: registers the library-backed skill provider and
- * the HTTP routes the Web Client uses.
- *
- * @module dsh-skills-manager
- */
-
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { expandHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -109,12 +102,6 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   })
 }
 
-/**
- * Read the host's workspaces as link targets, tolerating a host without the
- * workspace registry (headless or minimal profiles).
- * @param ctx - plugin context.
- * @returns current workspaces with their absolute directories.
- */
 function readWorkspaces(ctx: Context): readonly WorkspaceOptionView[] {
   const registry: unknown = ctx.get('workspaceRegistry')
   if (typeof registry !== 'object' || registry === null) return []
@@ -143,12 +130,6 @@ function normalizePrefix(prefix: string): string {
   return withLeadingSlash === '' ? DEFAULT_ROUTE_PREFIX : withLeadingSlash
 }
 
-/**
- * Read the host's declared trusted authorities, tolerating an older host
- * without the connection service.
- * @param ctx - plugin context.
- * @returns the trusted host list, or undefined when the service is absent.
- */
 function readTrustedHosts(ctx: Context): readonly string[] | undefined {
   const connection: unknown = ctx.get('connection')
   if (typeof connection !== 'object' || connection === null) return undefined

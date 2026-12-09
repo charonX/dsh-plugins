@@ -1,55 +1,28 @@
-/**
- * Git update checks for library sources.
- *
- * A check fetches the source's remote, compares the local HEAD with its
- * upstream, and records the result for the Web Client. Results are advisory:
- * updating stays an explicit `git pull --ff-only`.
- *
- * @module dsh-skills-manager/updates
- */
-
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { readGitRemote, type WarnLogger } from './library.js'
+import { type WarnLogger } from './library.js'
 import { SkillManagerError } from './errors.js'
-import { assertGitIdentifier, ensureGitAvailable } from './installer.js'
+import { ensureGitAvailable, readAllowedGitRemote } from './installer.js'
 import { execFileAsync } from './process.js'
 
-/** Result of one update check. */
 export interface UpdateCheck {
-  /** ISO timestamp of this observation. */
   readonly checkedAt: string
-  /** Local HEAD commit. */
   readonly localCommit?: string
-  /** Upstream commit, when the source has one. */
   readonly remoteCommit?: string
-  /** Commits the local checkout is behind. */
   readonly behind?: number
-  /** Commits the local checkout is ahead of upstream. */
   readonly ahead?: number
-  /** Whether the working tree has uncommitted changes. */
   readonly dirty?: boolean
-  /** Version-ish label of the upstream commit (`git describe`). */
   readonly remoteVersion?: string
-  /** Failure recorded instead of throwing, so the UI can show it. */
   readonly error?: { readonly code: string; readonly message: string }
 }
 
 /** Persistent last-check results, keyed by source slug. */
 export class UpdateStore {
-  /**
-   * @param path - absolute JSON file path.
-   * @param logger - receives warnings for an unreadable file.
-   */
   constructor(
     readonly path: string,
     private readonly logger: WarnLogger,
   ) {}
 
-  /**
-   * Read the recorded checks.
-   * @returns checks keyed by source slug.
-   */
   read(): Record<string, UpdateCheck> {
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
@@ -65,19 +38,10 @@ export class UpdateStore {
     }
   }
 
-  /**
-   * Record one check.
-   * @param slug - source slug.
-   * @param check - the observation.
-   */
   set(slug: string, check: UpdateCheck): void {
     this.write({ ...this.read(), [slug]: check })
   }
 
-  /**
-   * Drop a removed source's check.
-   * @param slug - source slug.
-   */
   drop(slug: string): void {
     const checks = { ...this.read() }
     if (!(slug in checks)) return
@@ -98,9 +62,7 @@ export class UpdateStore {
   }
 }
 
-/** Inputs a check needs. */
 export interface CheckOptions {
-  /** Whether a `file://` remote is accepted. */
   readonly allowFileProtocol: boolean
 }
 
@@ -119,11 +81,9 @@ export async function checkGitSource(sourceDir: string, options: CheckOptions): 
       'Local skill sources have no upstream; reinstall the source with overwrite enabled to pick up changes',
     )
   }
-  const remote = readGitRemote(sourceDir)
-  if (remote === undefined) {
+  if (readAllowedGitRemote(sourceDir, options.allowFileProtocol) === undefined) {
     throw new SkillManagerError(400, 'SKILL_CHECK_UNSUPPORTED', 'This git source has no origin remote to check')
   }
-  assertGitIdentifier(remote, options.allowFileProtocol)
   await ensureGitAvailable()
 
   const checkedAt = new Date().toISOString()

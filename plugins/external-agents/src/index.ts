@@ -1,10 +1,3 @@
-/**
- * Host entry point for `@charonx/dsh-external-agents`:
- * provides the `externalAgents` TypertRemoteService, manages durable per-CLI
- * configuration & subscription quota snapshots, attaches the `agent/pre-step`
- * external turn driver, and shares the same adapters with `ctx.subagents` and
- * `dsh-manager` flow catalogs without registering fake LLM providers or presets.
- */
 import { existsSync } from 'node:fs'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
@@ -25,6 +18,7 @@ import {
   type ExternalAgentId,
   type ExternalAgentsConfigSnapshot,
   type ExternalModelSelection,
+  type HostToolsSnapshot,
   type SavedModelSelection,
   type SelectSessionAgentInput,
   type SelectSessionModelInput,
@@ -35,11 +29,20 @@ import {
   type UpdateExternalAgentsConfigInput,
   type WorkspaceGitStatus,
 } from './types.ts'
-import { createAdapterMap, type ExternalAgentAdapter, type ExternalPermissionPolicy } from './adapters/index.ts'
+import {
+  createAdapterMap,
+  explainExecFormatError,
+  isResumeRejectedError,
+  type ExternalAgentAdapter,
+  type ExternalPermissionPolicy,
+  type ExternalTurnEvent,
+} from './adapters/index.ts'
 import { ExternalAgentConfigStore } from './config-store.ts'
 import { inspectWorkspaceGitStatus } from './git-status.ts'
 import { ExternalAgentCatalog } from './llm-providers.ts'
+import { HostToolCatalog } from './host-tools.ts'
 import { HostToolsMcpBridge } from './mcp-bridge.ts'
+import { installPromptImageAdmissionBridge } from './image-admission-bridge.ts'
 import { ExternalQuotaStore } from './quota-store.ts'
 import { ExternalSessionStore } from './session-store.ts'
 import { registerExternalSubagents } from './subagent-bridge.ts'
@@ -58,6 +61,50 @@ export interface Config {
   storeFile?: string | undefined
   configFile?: string | undefined
   quotaFile?: string | undefined
+}
+
+export type { ExternalTurnEvent }
+
+export interface HeadlessTurnRequest {
+  readonly agentId: ExternalAgentId
+  readonly prompt: string
+  readonly cwd: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+  readonly resumeSessionId?: string
+  /** When true (default), allows workspace edits; when false, forces read-only/plan mode. */
+  readonly writable?: boolean
+  readonly permissionMode?: string
+  readonly permissionPolicy?: ExternalPermissionPolicy
+  readonly signal: AbortSignal
+  readonly onEvent?: (event: ExternalTurnEvent) => void | Promise<void>
+}
+
+export interface HeadlessTurnOutcome {
+  readonly externalSessionId?: string
+  readonly finalText: string
+  readonly terminalConfirmed?: boolean
+  readonly error?: string
+  readonly resumeRejected?: boolean
+}
+
+function resolveHeadlessPermissionMode(
+  agentId: ExternalAgentId,
+  adapter: ExternalAgentAdapter,
+  request: HeadlessTurnRequest,
+  writable: boolean,
+  effectivePolicy: ExternalPermissionPolicy,
+): string | undefined {
+  if (request.permissionMode !== undefined) return request.permissionMode
+  if (!writable) {
+    if (agentId === 'codex') return 'read-only'
+    if (agentId === 'claude-code' || agentId === 'agy' || agentId === 'cursor') return 'plan'
+    // Pi exposes no permission modes; the adapter maps this sentinel to its
+    // read-only tool allowlist so read-only dsh-manager steps stay read-only.
+    if (agentId === 'pi') return 'read-only'
+    return undefined
+  }
+  return effectivePolicy === 'allow' ? adapter.defaultPermissionMode : undefined
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -89,6 +136,7 @@ export class ExternalAgentsService extends TypertRemoteService {
   private store!: ExternalSessionStore
   private configStore!: ExternalAgentConfigStore
   private quotaStore!: ExternalQuotaStore
+  private hostToolCatalog!: HostToolCatalog
   private adapters: ReadonlyMap<ExternalAgentId, ExternalAgentAdapter> = new Map()
   private readonly cfg: Config
 
@@ -117,7 +165,6 @@ export class ExternalAgentsService extends TypertRemoteService {
     const getSubprocess = (): SubprocessRuntime | undefined => this.ctx.get('subprocess') as SubprocessRuntime | undefined
     this.catalog = new ExternalAgentCatalog(adapters, getSubprocess, this.quotaStore)
 
-    // Probe available external CLIs asynchronously so host startup stays non-blocking.
     void this.catalog.refreshAll().catch(() => {})
 
     if (registerSubagentsFlag) {
@@ -144,7 +191,9 @@ export class ExternalAgentsService extends TypertRemoteService {
               id: presetIdForAgent(id),
               name: adapter.label,
               description: `Direct session execution via ${adapter.label} (${adapter.command})`,
-              plugins: [],
+              plugins: [
+                { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
+              ],
             }).catch(() => undefined)
             if (dispose !== undefined) {
               if (disposed) {
@@ -159,7 +208,8 @@ export class ExternalAgentsService extends TypertRemoteService {
       this.ctx.effect(() => () => { presetScope.dispose() }, 'external-agents: agent presets')
     }
 
-    const mcpBridge = new HostToolsMcpBridge(this.ctx)
+    this.hostToolCatalog = new HostToolCatalog(this.ctx, this.configStore)
+    const mcpBridge = new HostToolsMcpBridge(this.ctx, this.hostToolCatalog)
     this.ctx.effect(() => async () => {
       await mcpBridge.dispose()
     }, 'external-agents: host tools mcp bridge')
@@ -183,6 +233,17 @@ export class ExternalAgentsService extends TypertRemoteService {
       },
     })
     this.ctx.effect(() => disposeTurnDriver, 'external-agents: turn driver')
+
+    const imageAdmissionBridge = installPromptImageAdmissionBridge({
+      ctx: this.ctx,
+      resolveExternalAgentId: (sessionId) => {
+        const agentId = this.readSessionAgentId(sessionId)
+        return agentId === 'native' ? undefined : agentId
+      },
+      resolveSupportsImage: agentId => adapters.get(agentId)?.supportsImage ?? true,
+    })
+    this.ctx.effect(() => imageAdmissionBridge.dispose, 'external-agents: prompt image admission bridge')
+    await imageAdmissionBridge.ready
 
     this.ctx.effect(() => async () => {
       await Promise.allSettled([...adapters.values()].map(adapter => adapter.dispose?.()))
@@ -348,6 +409,11 @@ export class ExternalAgentsService extends TypertRemoteService {
     return this.configStore.getSnapshot()
   }
 
+  @Remote('getHostTools')
+  async getHostTools(): Promise<HostToolsSnapshot> {
+    return { tools: this.hostToolCatalog.listOptions() }
+  }
+
   @Remote('updateConfig')
   async updateConfig(input: UpdateExternalAgentsConfigInput): Promise<ExternalAgentsConfigSnapshot> {
     const next = this.configStore.update(input)
@@ -463,7 +529,7 @@ export class ExternalAgentsService extends TypertRemoteService {
       const presets = this.presetSvc()
       if (presets !== undefined) {
         const targetPreset = presets.defaultId
-        if (!targetPreset.startsWith('ext-')) {
+        if (targetPreset !== undefined && !targetPreset.startsWith('ext-')) {
           await presets.select(live, targetPreset).catch(() => {})
         }
       }
@@ -557,6 +623,98 @@ export class ExternalAgentsService extends TypertRemoteService {
     }
     this.store.setPermissionMode(input.sessionId, agentId, input.permissionMode)
     return this.readState(input.sessionId)
+  }
+
+  async listAgentCatalog(options?: {
+    readonly refresh?: boolean
+    readonly signal?: AbortSignal
+  }): Promise<readonly AgentDescriptor[]> {
+    await this.catalog.refreshAll(options?.signal, options?.refresh === true).catch(() => {})
+    return this.catalog.descriptors()
+  }
+
+  /**
+   * Unified headless execution entry point for host plugins (such as `dsh-manager`).
+   * Reuses the same adapter pool, env sanitization, GUI PATH enrichment, and
+   * fail-closed / ResumeRejected semantics without requiring a DSH chat Session.
+   */
+  async runHeadlessTurn(request: HeadlessTurnRequest): Promise<HeadlessTurnOutcome> {
+    const adapter = this.adapters.get(request.agentId)
+    if (adapter === undefined) {
+      throw new Error(`External agent adapter "${request.agentId}" is not registered`)
+    }
+    const subprocess = this.ctx.get('subprocess') as SubprocessRuntime | undefined
+    if (subprocess === undefined) {
+      throw new Error('Subprocess runtime service is unavailable for external agents')
+    }
+
+    const writable = request.writable ?? true
+    const effectivePolicy: ExternalPermissionPolicy =
+      request.permissionPolicy ?? (writable ? (this.cfg.permissionPolicy ?? 'allow') : 'allow')
+    const effectiveMode = resolveHeadlessPermissionMode(
+      request.agentId,
+      adapter,
+      request,
+      writable,
+      effectivePolicy,
+    )
+    const settings = this.configStore.getAgentSettings(request.agentId)
+    const normalizedModel = request.model?.trim()
+    const model = normalizedModel !== undefined && normalizedModel !== ''
+      ? normalizedModel
+      : (settings.defaultModel ?? 'default')
+    const normalizedEffort = request.reasoningEffort?.trim()
+    const reasoningEffort = normalizedEffort !== undefined && normalizedEffort !== ''
+      ? normalizedEffort
+      : settings.defaultReasoningEffort
+    const resumeId = request.resumeSessionId?.trim()
+
+    try {
+      const outcome = await adapter.runTurn(subprocess, {
+        prompt: request.prompt,
+        cwd: request.cwd,
+        model,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        ...(resumeId === undefined || resumeId === '' ? {} : { externalSessionId: resumeId }),
+        ...(effectiveMode === undefined ? {} : { permissionMode: effectiveMode }),
+        permissionPolicy: effectivePolicy,
+        signal: request.signal,
+        onEvent: request.onEvent ?? (() => {}),
+      })
+      if (outcome.resumeRejected === true) {
+        return {
+          ...(outcome.externalSessionId === undefined ? {} : { externalSessionId: outcome.externalSessionId }),
+          finalText: outcome.finalText,
+          terminalConfirmed: outcome.terminalConfirmed ?? false,
+          resumeRejected: true,
+          ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        }
+      }
+      if (outcome.terminalConfirmed === false) {
+        throw new Error(outcome.error ?? `${request.agentId} stream ended without a terminal completion frame`)
+      }
+      return {
+        ...(outcome.externalSessionId === undefined ? {} : { externalSessionId: outcome.externalSessionId }),
+        finalText: outcome.finalText,
+        ...(outcome.terminalConfirmed === undefined ? {} : { terminalConfirmed: outcome.terminalConfirmed }),
+        ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      }
+    } catch (error) {
+      if (
+        !request.signal.aborted
+        && resumeId !== undefined
+        && resumeId !== ''
+        && isResumeRejectedError(error)
+      ) {
+        return {
+          finalText: '',
+          terminalConfirmed: false,
+          resumeRejected: true,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+      throw explainExecFormatError(error)
+    }
   }
 }
 

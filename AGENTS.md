@@ -6,9 +6,9 @@
 
 - **AI Native 为主，辅助硬编码**：涉及任务归属判断、目标仓库识别、worktree 规划、`feat-*` 分支命名、路由取舍与审查裁决等语义决策，交由 Agent / 管家依据仓库文档与上下文自主分析并填入工单；代码仅提供最小确定性原语（原子登记、沙箱授权、串行锁、审批门禁与门禁测试）。
 - **适配多子仓规则**：不同子仓库遵循各自仓内的 `AGENTS.md` / `docs/git-flow.md`；通用流程与执行器不得把单个仓库的分支特例写死为全局前提。
-- **`main` 仅接受 GitHub PR**：`main` 分支受 GitHub 分支保护。严禁任何本地或自动化直接 `git push origin main` 或执行 `local_merge_branch(targetBranch: "main")`。
-- **新开 worktree 默认从 `main` 拉取**：特性分支统一以 `feat-<plugin>-<feature-summary>` 命名（英文小写短横线，体现具体功能，例如 `feat-dsh-manager-watchdog-heartbeat`），默认从最新 `main` 拉出。
-- **`test` 为集成验收分支，人工发起 PR 入 `main`**：在 `dsh-plugins` 中开发测试并通过 `./check-plugins-against-harness.sh <plugin>` 后，经人工确认本地合入 **`test`**（`local_merge_branch(targetBranch: "test")`）；`test` 实测通过后由人工向 `main` 发起 GitHub PR 并合并。
+- **`main` 仅接受 GitHub PR**：`main` 分支受 GitHub 分支保护。严禁任何本地或自动化直接 `git push origin main` 或本地合并到 `main`。
+- **新开 worktree 默认从 `main` 拉取**：特性分支统一以 `feat-<plugin>-<feature-summary>` 命名（英文小写短横线，体现具体功能，例如 `feat-dsh-manager-steward-hub`），默认从最新基线拉出。
+- **`test` 为集成验收分支，人工发起 PR 入 `main`**：在 `dsh-plugins` 中开发测试并通过 `./check-plugins-against-harness.sh <plugin>` 后，经人工确认本地合入 **`test`**；`test` 实测通过后由人工向 `main` 发起 GitHub PR 并合并。
 
 ## 目录与仓库角色
 
@@ -22,7 +22,7 @@ dsh/
 ├── dev.sh               # 工作区插件开发启动器（扫描 plugins/* → 构建 → 官方 HMR 热重载）
 ├── deepseek-harness/    # 上游 harness 源码 checkout（独立 .git，分支 master，remote origin）
 └── plugins/             # 自建插件集中目录（Monorepo 包）
-    ├── dsh-manager/         # 外部 Trigger 收集与工单管理看板（见其 README.md）
+    ├── dsh-manager/         # 极简管家 Hub（固定主 Session + IM 汇报 + 长期记忆 + 跨 Session 桥接，见其 README.md）
     ├── external-agents/     # 外部 Agent CLI 适配器
     ├── immersive-translate/ # Agent 驱动的沉浸式双语翻译（见其 docs/DESIGN.md）
     ├── media-station/       # 自媒体工作站插件（见其 README.md）
@@ -186,7 +186,7 @@ pnpm run test:docs      # 文档快速门禁，doc-sync 为完整门禁
    - harness：`pnpm run typecheck`、定向 `pnpm vitest run <path>`、文档改动加 `pnpm run test:docs`
    - 插件仓库：`pnpm typecheck`、`pnpm test`（初次搭建后需先补上这两个脚本）
 5. 不提交密钥、token、`.env`、`node_modules`、构建产物；日志与临时文件放各仓库忽略路径。
-6. 注释与文档写契约、失败行为、时序、所有权，不写推理过程；文件结尾保留且仅保留一个换行。
+6. **注释纪律：AI 写码默认不写注释。** 只有五类允许存活：公开 API 的契约注释、指向 Issue/ADR 的外部决策链接、外部依赖/系统强制的非显然行为、经查证的 lint/类型抑制、License 头。禁止复述代码、叙述过程、为自家写法辩解的注释；能靠命名、类型、测试或重构消除的，一律改代码而不是加注释。文档（`docs/`、`README`、ADR）照常写清契约与失败行为。文件结尾保留且仅保留一个换行。
 7. 面向用户的回复用中文；代码标识符、命令、路径保持原文。
 
 ## 新建插件项目 checklist

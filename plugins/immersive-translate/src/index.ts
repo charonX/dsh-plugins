@@ -1,10 +1,3 @@
-/**
- * Plugin entry: reader preferences, the model-backed translation engine, and
- * the HTTP route the Web Client calls.
- *
- * @module dsh-immersive-translate
- */
-
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
@@ -43,11 +36,6 @@ export type {
 export const name = 'immersive-translate'
 export const inject = ['webServer']
 
-/**
- * Register the translation engine and its HTTP route.
- * @param ctx - plugin context; `ctx.webServer` must be available.
- * @param config - validated plugin configuration.
- */
 export function apply(ctx: Context, config: ConfigShape = {}): void {
   const dshHome = resolveDshHome()
   const dataHome = join(dshHome, 'immersive-translate')

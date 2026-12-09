@@ -15,7 +15,8 @@ import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import TokenMeterPlugin from '@deepseek-ai/dsh-token-meter'
 import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
-import { afterEach, describe, expect, it } from 'vitest'
+import { installTestToolRegistry } from './tool-registry-boot.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExternalResumeRejectedError, type ExternalAgentAdapter, type ExternalAsyncEvent, type ExternalTurnEvent } from '../src/adapters/base.ts'
 import type { ExternalAgentId } from '../src/types.ts'
 import { ExternalSessionStore } from '../src/session-store.ts'
@@ -128,6 +129,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-1', 'agy')
@@ -236,6 +238,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-2', 'claude-code')
@@ -318,6 +321,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     const seenPrompts: string[] = []
@@ -388,6 +392,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const fakeRef: ImageAttachmentRef = {
       attachmentId: AttachmentId('sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
@@ -547,6 +552,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-seq-1', 'agy')
@@ -627,6 +633,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-bg-1', 'agy')
@@ -767,6 +774,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-v4-1', 'agy')
@@ -784,7 +792,6 @@ describe('external turn driver', () => {
         permissionModes: [],
       }),
       runTurn: async (_subprocess, request) => {
-        // Scenario 1: parallel tools A & B in same step, plus text_delta while A/B remain open before late results settle
         await request.onEvent({ type: 'thinking_delta', delta: 'Inspecting workspace' })
         await request.onEvent({ type: 'tool_start', callId: 'call-par-1', name: 'read_file', arguments: '{"path":"a.ts"}' })
         await request.onEvent({ type: 'tool_start', callId: 'call-par-2', name: 'read_file', arguments: '{"path":"b.ts"}' })
@@ -792,7 +799,6 @@ describe('external turn driver', () => {
         await request.onEvent({ type: 'tool_result', callId: 'call-par-1', content: 'contents-a', isError: false })
         await request.onEvent({ type: 'tool_result', callId: 'call-par-2', content: 'contents-b', isError: false })
 
-        // Scenario 2: parallel tool_start while a backgrounded call result settles alongside it, plus duplicate start guard
         await request.onEvent({ type: 'text_delta', delta: 'Checking question next' })
         await request.onEvent({ type: 'tool_start', callId: 'call-ask-1', name: 'Run ask_question', arguments: '{}' })
         await request.onEvent({ type: 'tool_start', callId: 'call-ask-1', name: 'Run ask_question', arguments: '{}' })
@@ -801,7 +807,6 @@ describe('external turn driver', () => {
         // Tool result arrives later in the same turn (after narrative step split!)
         await request.onEvent({ type: 'tool_result', callId: 'call-ask-1', content: 'User answered Yes', isError: false })
 
-        // Scenario 3: synthetic task_started followed by text_delta then task_completed later in same turn
         await request.onEvent({ type: 'task_started', taskId: 'sub-9', description: 'Run audit' })
         await request.onEvent({ type: 'text_delta', delta: 'Subagent running in parallel.' })
         await request.onEvent({ type: 'task_completed', taskId: 'sub-9', status: 'completed', summary: 'Audit clean' })
@@ -860,6 +865,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-preset-1', 'agy')
@@ -955,6 +961,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-err-1', 'agy')
@@ -1026,6 +1033,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-abort-1', 'agy')
@@ -1102,6 +1110,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-fc-1', 'claude-code')
@@ -1174,7 +1183,6 @@ describe('external turn driver', () => {
     }, { global: true })
     ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
 
-    // 1. Fail-Closed when terminalConfirmed is false
     const fcHandle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-fc-1'),
       meta: { cwd: dir },
@@ -1193,7 +1201,6 @@ describe('external turn driver', () => {
     const fcTurnEnd = fcEvents.findLast(e => e.type === 'turn/end')
     expect(fcTurnEnd?.type === 'turn/end' ? fcTurnEnd.data.reason.kind : undefined).toBe('error')
 
-    // 2. Pre-tool narration followed by tool call and empty finalText must NOT create an empty Step 2 assistant/message
     agyMode = 'empty-after-tool'
     const nar1Handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-nar-1'),
@@ -1211,7 +1218,6 @@ describe('external turn driver', () => {
     const nar1Msgs = nar1Events.filter((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
     expect(nar1Msgs).toHaveLength(1)
 
-    // 3. Pre-tool narration must NOT block finalText when no post-tool text_delta was streamed
     agyMode = 'final-after-tool'
     const nar2Handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-nar-2'),
@@ -1246,6 +1252,7 @@ describe('external turn driver', () => {
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
     await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-heal-1', 'agy', { externalSessionId: 'dead-ext-1' })
@@ -1294,7 +1301,6 @@ describe('external turn driver', () => {
     const events: SessionEvent[] = []
     ctx.on('session/event', (s, e) => { if (s.id === 'sess-heal-1') events.push(e) }, { global: true })
 
-    // 1. ResumeRejected clears dead-ext-1, retries once with undefined, and commits fresh-ext-2
     const healHandle = await ctx.agents.create({
       sessionId: brandString<SessionId>('sess-heal-1'),
       meta: { cwd: dir },
@@ -1315,7 +1321,6 @@ describe('external turn driver', () => {
     expect(store.get('sess-heal-1')?.externalSessionId).toBe('fresh-ext-2')
     assertV4ToolStepLifecycle(events)
 
-    // 2. Transient error keeps healthy-ext-9 intact and does NOT retry
     mode = 'transient'
     seenResumeArgs.length = 0
     const trHandle = await ctx.agents.create({
@@ -1334,5 +1339,562 @@ describe('external turn driver', () => {
     expect(store.get('sess-transient-1')?.externalSessionId).toBe('healthy-ext-9')
     expect(errors).toHaveLength(1)
     expect(String(errors[0])).toContain('HTTP 503')
+  })
+
+  it('reconciles mid-turn promoted non-background tools and clears finished tasks when a turn ends or fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-settle-tasks-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-settle-1', 'agy')
+    store.setAgent('sess-settle-err', 'agy')
+
+    let mode: 'mixed-turn' | 'error-turn' | 'turn2-error-after-bg-done' = 'mixed-turn'
+    const asyncListeners = new Set<(event: ExternalAsyncEvent) => void>()
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      subscribeBackground: (_sid, listener) => {
+        asyncListeners.add(listener)
+        return () => { asyncListeners.delete(listener) }
+      },
+      runTurn: async (_subprocess, request) => {
+        if (mode === 'mixed-turn') {
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'read-1',
+            name: 'File skills/do/SKILL.md',
+            toolName: 'read_file',
+            kind: 'read',
+            arguments: '{"Path":"skills/do/SKILL.md"}',
+          })
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'manage-1',
+            name: 'Run manage_task',
+            toolName: 'manage_task',
+            kind: 'other',
+            arguments: '{"Action":"status"}',
+          })
+          await request.onEvent({ type: 'thinking_delta', delta: 'Continuing next step...' })
+          await request.onEvent({
+            type: 'tool_start',
+            callId: 'bg-cmd-keep',
+            name: 'pnpm test',
+            toolName: 'run_command',
+            kind: 'execute',
+            arguments: '{"CommandLine":"pnpm test","WaitMsBeforeAsync":500}',
+          })
+          await request.onEvent({ type: 'text_delta', delta: 'Command continues in background.' })
+          return {
+            externalSessionId: 'agy-settle-1',
+            finalText: 'Command continues in background.',
+            pendingToolCallIds: ['bg-cmd-keep'],
+            terminalConfirmed: true,
+          }
+        }
+        if (mode === 'turn2-error-after-bg-done') {
+          throw new Error('Turn 2 failed before drain')
+        }
+        await request.onEvent({
+          type: 'tool_start',
+          callId: 'err-cmd-1',
+          name: 'pnpm build',
+          toolName: 'run_command',
+          kind: 'execute',
+          arguments: '{"CommandLine":"pnpm build","WaitMsBeforeAsync":500}',
+        })
+        await request.onEvent({ type: 'thinking_delta', delta: 'Waiting before crash...' })
+        throw new Error('ACP crashed mid-turn')
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const eventsBySession = new Map<string, SessionEvent[]>()
+    ctx.on('session/event', (session, event) => {
+      const list = eventsBySession.get(session.id) ?? []
+      list.push(event)
+      eventsBySession.set(session.id, list)
+    }, { global: true })
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-settle-1'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Run mixed tools' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toEqual([])
+    const tasksAfterTurn = store.getTasks('sess-settle-1')
+    const runningTasks = tasksAfterTurn.filter(t => t.status === 'running')
+    expect(runningTasks.map(t => t.taskId)).toEqual(['bg-cmd-keep'])
+    expect(tasksAfterTurn.some(t => t.taskId === 'read-1' && t.status === 'running')).toBe(false)
+    expect(tasksAfterTurn.some(t => t.taskId === 'manage-1' && t.status === 'running')).toBe(false)
+    assertV4ToolStepLifecycle(eventsBySession.get('sess-settle-1') ?? [])
+
+    // Background task completes between turns, then Turn 2 throws before consuming it: backgroundActive must clear.
+    for (const l of asyncListeners) {
+      l({ type: 'tool_result', callId: 'bg-cmd-keep', content: 'ok', isError: false })
+    }
+    expect(store.getTasks('sess-settle-1').find(t => t.taskId === 'bg-cmd-keep')?.status).toBe('completed')
+    mode = 'turn2-error-after-bg-done'
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Next turn fails' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+    expect(store.isBackgroundActive('sess-settle-1')).toBe(false)
+    expect(store.getTasks('sess-settle-1')).toEqual([])
+    expect(errors).toHaveLength(1)
+
+    // Non-aborted turn error must not leave tools promoted mid-turn stuck as running.
+    mode = 'error-turn'
+    store.setBackgroundActive('sess-settle-err', true)
+    const errHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-settle-err'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => errHandle.dispose())
+
+    errHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Crash mid-turn' }],
+      source: { kind: 'user' },
+    }))
+    await errHandle.agent.whenIdle()
+
+    expect(errors).toHaveLength(2)
+    expect(store.getTasks('sess-settle-err').filter(t => t.status === 'running')).toEqual([])
+    assertV4ToolStepLifecycle(eventsBySession.get('sess-settle-err') ?? [])
+  })
+
+  it('normalizes file:// links across streamed deltas and fallbackText so DSH Markdown renders clickable file buttons', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-file-links-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-links-stream', 'agy')
+    store.setAgent('sess-links-fallback', 'agy')
+
+    let mode: 'stream' | 'fallback' = 'stream'
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        if (mode === 'stream') {
+          const chunks = [
+            'See [align-card.md](fi',
+            'le:///Users/zhanglei/home-repos/scratch/align-card.md) and ',
+            '[claude.ts](file://localhost/Users/zhanglei/home-repos/src/claude.ts#L683-L684).',
+          ]
+          for (const delta of chunks) {
+            await request.onEvent({ type: 'text_delta', delta })
+          }
+          return { finalText: chunks.join(''), terminalConfirmed: true }
+        }
+        return {
+          finalText: 'Fallback [notes.md](file:///Users/zhanglei/notes.md:12) and `[keep](file:///Users/zhanglei/raw.md)`',
+          terminalConfirmed: true,
+        }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const eventsBySession = new Map<string, SessionEvent[]>()
+    ctx.on('session/event', (session, event) => {
+      const list = eventsBySession.get(session.id) ?? []
+      list.push(event)
+      eventsBySession.set(session.id, list)
+    }, { global: true })
+
+    const streamFrames: AssistantStreamFrame[] = []
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (agent.id === 'sess-links-stream') streamFrames.push(frame)
+    }, { global: true })
+
+    const h1 = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-links-stream'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => h1.dispose())
+    h1.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'stream links' }], source: { kind: 'user' } }))
+    await h1.agent.whenIdle()
+
+    const streamEvents = eventsBySession.get('sess-links-stream') ?? []
+    assertV4ToolStepLifecycle(streamEvents)
+    const assistantMsg = streamEvents.find((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const renderedText = assistantMsg?.data.message.content.filter(b => b.type === 'text').map(b => b.text).join('') ?? ''
+
+    expect(renderedText).toBe(
+      'See [align-card.md](/Users/zhanglei/home-repos/scratch/align-card.md) and '
+      + '[claude.ts](/Users/zhanglei/home-repos/src/claude.ts#L683-L684).',
+    )
+    const liveStreamedText = streamFrames
+      .filter((f): f is Extract<AssistantStreamFrame, { type: 'chunk' }> & { chunk: { type: 'text-delta'; text: string } } =>
+        f.type === 'chunk' && f.chunk.type === 'text-delta')
+      .map(f => f.chunk.text)
+      .join('')
+    expect(liveStreamedText).toBe(renderedText)
+
+    mode = 'fallback'
+    const h2 = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-links-fallback'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => h2.dispose())
+    h2.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'fallback links' }], source: { kind: 'user' } }))
+    await h2.agent.whenIdle()
+
+    const fallbackEvents = eventsBySession.get('sess-links-fallback') ?? []
+    assertV4ToolStepLifecycle(fallbackEvents)
+    const fallbackMsg = fallbackEvents.find((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const fallbackRendered = fallbackMsg?.data.message.content.filter(b => b.type === 'text').map(b => b.text).join('') ?? ''
+    expect(fallbackRendered).toBe(
+      'Fallback [notes.md](/Users/zhanglei/notes.md:12) and `[keep](file:///Users/zhanglei/raw.md)`',
+    )
+  })
+})
+
+describe('external turn driver recovery paths', () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0).reverse()) {
+      await fn()
+    }
+  })
+
+  async function setup(): Promise<{ ctx: Context; dir: string; events: SessionEvent[]; errors: unknown[] }> {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-recovery-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await installTestToolRegistry(ctx)
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => {
+      events.push(event)
+    }, { global: true })
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => {
+      errors.push(error)
+    }, { global: true })
+    return { ctx, dir, events, errors }
+  }
+
+  function fakeAdapter(runTurn: ExternalAgentAdapter['runTurn']): ExternalAgentAdapter {
+    return {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn,
+    }
+  }
+
+  it('settles the remaining pending tools when a tool/result append throws', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-1', 'agy')
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'a-1', name: 'read_file', arguments: '{}' })
+            await request.onEvent({ type: 'tool_start', callId: 'a-2', name: 'read_file', arguments: '{}' })
+            throw new Error('adapter crashed mid-tool')
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-1'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      const attempted: string[] = []
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'tool/result') {
+          const callId = (data as { message?: { toolCallId?: string } }).message?.toolCallId
+          if (callId !== undefined) attempted.push(callId)
+          if (callId === 'a-1') throw new Error('append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Run two tools' }],
+        source: { kind: 'user' },
+      }))
+      await handle.agent.whenIdle()
+
+      expect(errors).toHaveLength(1)
+      expect(String(errors[0])).toContain('adapter crashed mid-tool')
+      expect(attempted).toEqual(['a-1', 'a-2'])
+      expect(events.filter(e => e.type === 'tool/result').map(e => e.data.message.toolCallId)).toEqual(['a-2'])
+      expect(warn.mock.calls.some(call => String(call[0]).includes('failed tool/result'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('closes the open step once and still rethrows when step/end append fails', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-2', 'agy')
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'b-1', name: 'read_file', arguments: '{}' })
+            throw new Error('adapter crashed after tool start')
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-2'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      let stepEndAttempts = 0
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'step/end') {
+          stepEndAttempts += 1
+          throw new Error('step/end append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Crash with an open step' }],
+        source: { kind: 'user' },
+      }))
+      await handle.agent.whenIdle()
+
+      expect(stepEndAttempts).toBe(1)
+      expect(errors).toHaveLength(1)
+      expect(String(errors[0])).toContain('adapter crashed after tool start')
+      expect(events.filter(e => e.type === 'turn/end')).toHaveLength(1)
+      expect(warn.mock.calls.some(call => String(call[0]).includes('step/end after error'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('drops pre-tool narration for both synthetic subagent cards and direct tool starts', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-recover-3', 'agy')
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+        ['agy', fakeAdapter(async (_subprocess, request) => {
+          await request.onEvent({ type: 'text_delta', delta: 'Let me look around first.' })
+          await request.onEvent({
+            type: 'task_started',
+            taskId: 'task-1',
+            description: 'Explore the repo',
+            subagentType: 'Explore',
+            isBackgrounded: false,
+          })
+          await request.onEvent({ type: 'text_delta', delta: 'Final answer.' })
+          await request.onEvent({ type: 'task_completed', taskId: 'task-1', status: 'completed', summary: 'done' })
+          return { finalText: 'Final answer.', terminalConfirmed: true }
+        })],
+      ]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-recover-3'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Inspect and answer' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toEqual([])
+    assertV4ToolStepLifecycle(events)
+    const messages = events.filter((e): e is Extract<SessionEvent, { type: 'assistant/message' }> => e.type === 'assistant/message')
+    const finalTexts = (messages.at(-1)?.data.message.content ?? [])
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+    expect(finalTexts).toEqual(['Final answer.'])
+  })
+
+  it('keeps flushing interrupted tool results when one append throws', async () => {
+    const { ctx, dir, events } = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+      store.setAgent('sess-recover-4', 'agy')
+      let resolveStarted!: () => void
+      const startedPromise = new Promise<void>((resolve) => { resolveStarted = resolve })
+      cleanups.push(installExternalTurnDriver({
+        ctx,
+        adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+          ['agy', fakeAdapter(async (_subprocess, request) => {
+            await request.onEvent({ type: 'tool_start', callId: 'c-1', name: 'read_file', arguments: '{}' })
+            await request.onEvent({ type: 'tool_start', callId: 'c-2', name: 'read_file', arguments: '{}' })
+            resolveStarted()
+            await new Promise<void>((_resolve, reject) => {
+              request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+            })
+            return { finalText: '' }
+          })],
+        ]),
+        store,
+        getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+        getPermissionPolicy: () => 'allow',
+        resolvePresetForSession: () => null,
+      }))
+
+      const handle = await ctx.agents.create({
+        sessionId: brandString<SessionId>('sess-recover-4'),
+        meta: { cwd: dir },
+        agentOptions: { provider: 'ext-agy', model: 'default' },
+      })
+      cleanups.push(() => handle.dispose())
+
+      const session = handle.agent.session
+      const originalAppend = session.append.bind(session)
+      const attempted: string[] = []
+      session.append = ((type: string, data: unknown, ...opts: unknown[]) => {
+        if (type === 'tool/result') {
+          const callId = (data as { message?: { toolCallId?: string } }).message?.toolCallId
+          if (callId !== undefined) attempted.push(callId)
+          if (callId === 'c-1') throw new Error('append failed')
+        }
+        return (originalAppend as (...args: unknown[]) => unknown)(type, data, ...opts)
+      }) as unknown as typeof session.append
+
+      handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'Abort with two open tools' }],
+        source: { kind: 'user' },
+      }))
+      await startedPromise
+      handle.agent.cancel({ kind: 'user' })
+      await handle.agent.whenIdle()
+
+      expect(attempted).toEqual(['c-1', 'c-2'])
+      const results = events.filter(e => e.type === 'tool/result')
+      expect(results.map(e => e.data.message.toolCallId)).toEqual(['c-2'])
+      expect(results[0]?.type === 'tool/result' ? results[0].data.error?.code : undefined).toBe('interrupted')
+      expect(warn.mock.calls.some(call => String(call[0]).includes('interrupted tool/result'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

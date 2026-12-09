@@ -1,15 +1,3 @@
-/**
- * Frame-wide translate control: the floating button plus its small panel.
- *
- * The panel is the manual entry point; it proves the Host engine end to end
- * without touching any other plugin's DOM. It shows only what the reader acts
- * on - the text, the action, and the answer - because a caption for every
- * internal decision (which route, whether thinking was off) turned a two-field
- * form into a diagnostics dump.
- *
- * @module dsh-immersive-translate/client/FloatingButton
- */
-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
@@ -23,33 +11,23 @@ import { DEFAULT_SUBMIT_KEY, DEFAULT_TARGET_LANGUAGE, TARGET_LANGUAGES, language
 import { isTranslateShortcut } from '../shared/keys.ts'
 import { isAbortError, type PageTranslator } from './pageTranslator.ts'
 
-/** Localized `t` for the plugin namespace. */
 export type Translate = TranslateNS<'immersive-translate'>
 
-/** Props every surface of this plugin receives. */
 export interface TranslateProps {
-  /** Localized `t` function of the plugin namespace. */
   readonly t: Translate
 }
 
-/** Props of the floating panel, which also drives page-wide translation. */
 export interface PanelProps extends TranslateProps {
   /** Page-wide translator; one per page, owned by the browser half. */
   readonly page: PageTranslator
 }
 
-/** Failure text for an arbitrary throw. */
 function describe(error: unknown, t: Translate): string {
   if (isAbortError(error)) return ''
   if (error instanceof ApiFailure) return `${error.code}: ${error.message}`
   return error instanceof Error ? error.message : t('loadFailed')
 }
 
-/**
- * Render the floating translate control.
- * @param props - the overlay's owner props plus the injected `t`.
- * @returns the button and, while open, its panel.
- */
 export function FloatingButton({ t, page }: PropsRuntime<'shell.overlay'> & PanelProps): ReactElement {
   const [open, setOpen] = useState(false)
   const [showAuditModal, setShowAuditModal] = useState(false)

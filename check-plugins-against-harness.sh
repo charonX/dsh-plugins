@@ -15,13 +15,15 @@
 #   ./check-plugins-against-harness.sh --skip-build   # 不自动重建 harness
 #   ./check-plugins-against-harness.sh --skip-hygiene # 跳过静态仓库卫生检查
 #   ./check-plugins-against-harness.sh --keep         # 保留临时工作目录便于排查
+#   HARNESS_DIR=/path/to/deepseek-harness ./check-plugins-against-harness.sh
+#                                                     # checkout 不在默认位置时显式指定
 #
 # 退出码：0 全部通过；1 有仓库失败或前置条件不满足。
 
 set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-harness="$root/deepseek-harness"
+harness="${HARNESS_DIR:-$root/deepseek-harness}"
 skip_build=0
 skip_hygiene=0
 keep=0
@@ -39,8 +41,10 @@ done
 
 if [ ! -d "$harness" ]; then
   echo "missing harness checkout: $harness" >&2
+  echo "the checkout must contain packages/client/ui-slots; set HARNESS_DIR=/path/to/deepseek-harness to point elsewhere" >&2
   exit 1
 fi
+harness=$(cd "$harness" && pwd -P)
 
 if [ ${#plugins[@]} -eq 0 ]; then
   for dir in "$root"/plugins/*/; do
@@ -52,10 +56,13 @@ if [ ${#plugins[@]} -eq 0 ]; then
 fi
 
 # ---- 前置条件：harness 必须已构建，且构建产物不比源码旧 ---------------------
-marker="$harness/packages/client/ui-slots/lib/types/index.d.ts"
+ui_slots="$harness/packages/client/ui-slots"
+declared=$(node -e 'try { process.stdout.write(require(process.argv[1]).types || "") } catch {}' "$ui_slots/package.json" 2>/dev/null)
+marker="$ui_slots/${declared#./}"
+[ -n "$declared" ] || marker="$ui_slots/lib/types/index.d.ts"
 if [ ! -f "$marker" ]; then
-  echo "harness is not built (missing $marker)." >&2
-  echo "run: (cd deepseek-harness && pnpm run build)" >&2
+  echo "harness is not built (missing $marker, the types entry ui-slots declares)." >&2
+  echo "run: (cd \"$harness\" && pnpm run build)" >&2
   exit 1
 fi
 

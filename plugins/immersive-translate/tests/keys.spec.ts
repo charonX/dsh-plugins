@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isTranslateShortcut, type SubmitKeyInput } from '../src/shared/keys.ts'
 
-/** A plain Enter press inside the translate box. */
 const enter: SubmitKeyInput = {
   key: 'Enter',
   shiftKey: false,

@@ -1,17 +1,7 @@
-/**
- * Reader preferences: one small JSON file the plugin owns.
- *
- * The settings UI writes only these fields; provider credentials and model
- * configuration stay in the Host's own provider settings.
- *
- * @module dsh-immersive-translate/prefs
- */
-
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { submitKeyOf, type TranslatePrefs } from './shared/api.js'
 
-/** Minimal logger shape the plugin needs from `ctx.logger`. */
 export interface Logger {
   warn: (message: string) => void
   info?: (message: string) => void
@@ -21,11 +11,6 @@ export interface Logger {
 export class PrefsStore {
   private current: TranslatePrefs
 
-  /**
-   * @param path - JSON file path; its directory is created on first write.
-   * @param logger - warning sink for unreadable or unwritable state.
-   * @param defaults - preferences used when the file is absent or invalid.
-   */
   constructor(
     private readonly path: string,
     private readonly logger: Logger,
@@ -41,11 +26,6 @@ export class PrefsStore {
     return this.current
   }
 
-  /**
-   * Merge one patch, persist it, and return the accepted preferences.
-   * @param patch - fields to replace; `undefined` leaves a field untouched.
-   * @returns the stored preferences.
-   */
   update(patch: Partial<TranslatePrefs>): TranslatePrefs {
     const next = normalize({ ...this.current, ...patch }, this.defaults)
     this.current = next
@@ -77,12 +57,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * Accept only well-shaped fields, falling back to the deployment defaults.
- * @param value - parsed file content or a merged patch.
- * @param defaults - values used for every absent or invalid field.
- * @returns a complete preference set.
- */
 export function normalize(value: unknown, defaults: TranslatePrefs): TranslatePrefs {
   if (typeof value !== 'object' || value === null) return defaults
   const source = value as Record<string, unknown>

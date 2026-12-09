@@ -1,7 +1,3 @@
-/**
- * Shared domain types for @charonx/dsh-external-agents.
- */
-
 export type ExternalAgentId = 'agy' | 'claude-code' | 'pi' | 'codex' | 'cursor'
 export type SessionAgentId = 'native' | ExternalAgentId
 
@@ -44,7 +40,6 @@ export interface AgentModelOption {
   readonly name: string
 }
 
-/** One selectable reasoning effort the agent CLI accepts. */
 export interface AgentReasoningEffort {
   readonly id: string
   readonly name: string
@@ -115,15 +110,33 @@ export interface ExternalAgentSettings {
   readonly customModels?: readonly AgentModelOption[]
 }
 
+export interface HostToolOption {
+  readonly name: string
+  readonly description: string
+  readonly isDefault: boolean
+  /** Effective state after applying persisted overrides to the default. */
+  readonly enabled: boolean
+}
+
+/** Explicit user override per host tool name; a complete replacement of the persisted map. */
+export type HostToolOverrides = Readonly<Record<string, boolean>>
+
+export interface HostToolsSnapshot {
+  readonly tools: readonly HostToolOption[]
+}
+
 export interface ExternalAgentsConfigSnapshot {
   readonly defaultAgent: SessionAgentId
   readonly agents: Partial<Record<ExternalAgentId, ExternalAgentSettings>>
+  readonly hostTools: HostToolOverrides
 }
 
 export interface UpdateExternalAgentsConfigInput {
   readonly defaultAgent?: SessionAgentId
   readonly agentId?: ExternalAgentId
   readonly settings?: ExternalAgentSettings
+  /** Replaces the persisted override map; omit to leave host-tool settings untouched. */
+  readonly hostTools?: HostToolOverrides
 }
 
 export interface AgentDescriptor {
@@ -134,6 +147,7 @@ export interface AgentDescriptor {
   readonly executablePath?: string
   readonly version?: string
   readonly reason?: string
+  readonly probeError?: string
   readonly provider?: string
   readonly presetId?: string
   readonly defaultModel?: string

@@ -35,6 +35,7 @@ jobs:
         run: |
           node scripts/check-repo-hygiene.mjs
           node --test scripts/release-targets.test.mjs
+          node --test scripts/check-detect-compat-mirror.test.mjs
 
       - name: Test and build releaseable plugins
         run: |

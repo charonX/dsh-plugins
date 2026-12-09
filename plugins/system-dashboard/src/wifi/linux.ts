@@ -1,10 +1,3 @@
-/**
- * Linux Wi-Fi driver using NetworkManager (`nmcli`) with `iw` / `ip` / `rfkill` fallbacks.
- * Runs commands with `LC_ALL=C` to ensure locale-independent output.
- *
- * @module @charonx/dsh-system-dashboard/wifi/linux
- */
-
 import { execFile } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import os from 'node:os'
@@ -201,7 +194,6 @@ export class LinuxWifiDriver implements WifiDriver {
       const dev = parseNmcliWifiDevice(out)
       if (dev) return dev
     } catch {
-      // fallback to sysfs
     }
     try {
       const entries = await readdir('/sys/class/net')
@@ -210,11 +202,9 @@ export class LinuxWifiDriver implements WifiDriver {
           await readdir(`/sys/class/net/${name}/wireless`)
           return name
         } catch {
-          // not wireless
         }
       }
     } catch {
-      // ignore
     }
     return null
   }
@@ -235,7 +225,6 @@ export class LinuxWifiDriver implements WifiDriver {
       await runLinuxCmd('nmcli', ['radio', 'wifi', on ? 'on' : 'off'], 8000)
       return
     } catch {
-      // Fallback to rfkill or ip link
     }
     try {
       await runLinuxCmd('rfkill', [on ? 'unblock' : 'block', 'wifi'], 5000)
@@ -247,12 +236,10 @@ export class LinuxWifiDriver implements WifiDriver {
 
   async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
     if (!this.isSupported) return { ok: false, error: 'Unsupported platform' }
-    // First try activating saved NetworkManager connection profile by name
     try {
       await runLinuxCmd('nmcli', ['connection', 'up', 'id', ssid], 15000)
       return { ok: true }
     } catch {
-      // Fallback: direct device wifi connect
     }
     try {
       await runLinuxCmd('nmcli', ['device', 'wifi', 'connect', ssid, 'ifname', iface], 15000)

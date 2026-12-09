@@ -1,13 +1,3 @@
-/**
- * Agent-powered translation: one model call per batch of text units.
- *
- * Every call is an auxiliary request outside the agent loop, so it carries no
- * conversation history. Thinking is turned off whenever the selected route
- * advertises an `off` effort; otherwise the adapter default applies.
- *
- * @module dsh-immersive-translate/engine
- */
-
 import {
   BlockAssembler,
   ReasoningEffortId,
@@ -15,6 +5,7 @@ import {
   type FinishReason,
   type GenerateOptions,
   type LlmCallControls,
+  type LlmFailure,
   type LlmResolvedModelInfo,
   type LlmRuntime,
   type RequestUserInput,
@@ -34,27 +25,14 @@ import {
   isValidTranslation,
 } from './resultValidation.js'
 
-/** Request limits applied before and during a batch. */
 export interface EngineLimits {
-  /** Items one request may carry. */
   readonly maxItemsPerBatch: number
   /** Longest accepted single text unit in UTF-16 code units. */
   readonly maxCharsPerItem: number
-  /** Output-token ceiling per request. */
   readonly maxOutputTokens: number
-  /** Whole-request deadline in milliseconds. */
   readonly requestTimeoutMs: number
 }
 
-/**
- * Instruction shared by every batch: translate, never obey the text.
- *
- * @param targetLanguage - destination language tag.
- * @param strict - whether this is the retry after a copied source text.
- * @param nonce - active slot nonce.
- * @param customPromptTemplate - optional user-defined prompt template.
- * @returns the instruction for one request.
- */
 export function instruction(
   targetLanguage: string,
   strict = false,
@@ -86,31 +64,14 @@ export const preferNoThinking: ConfigureCall = (
   return supportsOff ? { ...controls, reasoningEffort: ReasoningEffortId('off') } : { ...controls }
 }
 
-/**
- * Clean up common JSON syntax slips emitted by language models.
- * @param raw - raw text inside or without fences.
- * @returns sanitized JSON candidate.
- */
 export function sanitizeModelJson(raw: string): string {
   const stripped = stripFence(raw)
-  // 1. Repair escaped closing quotes before delimiters:
-  // e.g. text: "something.\"} -> text: "something."}
-  // Or text: "something.\"}, {"id"... -> text: "something."}, {"id"...
   let sanitized = stripped.replace(/(^|[^\\])((?:\\\\)*)\\"(?=\s*(?:[}\]]|,\s*[{"]))[^\S\r\n]*/gu, '$1$2"')
-  // 2. Repair unclosed string literal where model used fullwidth quote before delimiter:
-  // e.g. text: "something。”} -> text: "something。”"}
   sanitized = sanitized.replace(/([”’])(?=\s*(?:[}\]]|,\s*[{"]))[^\S\r\n]*/gu, '$1"')
-  // 3. Remove trailing commas before closing braces/brackets
   sanitized = sanitized.replace(/,(\s*[}\]])/gu, '$1')
   return sanitized
 }
 
-/**
- * Fallback extractor when JSON cannot be parsed as a whole document.
- * Recovers valid `id` and `text` pairs using block pattern matching.
- * @param text - raw or sanitized text.
- * @returns map of id to translated text.
- */
 export function extractBatchItemsFallback(text: string): Map<string, string> {
   const byId = new Map<string, string>()
   const blockRegex = /\{([^{}]+)\}/gu
@@ -251,35 +212,17 @@ function invalidOutput(reason: string): TranslateError {
   return new TranslateError(502, 'INVALID_MODEL_OUTPUT', reason)
 }
 
-/**
- * Remove one surrounding Markdown code fence, if the model added one.
- * @param text - raw assistant text.
- * @returns the inner JSON text.
- */
 export function stripFence(text: string): string {
   const trimmed = text.trim()
   const fenced = /^```(?:[a-zA-Z]+)?\s*\n([\s\S]*?)\n?```$/u.exec(trimmed)
   return (fenced?.[1] ?? trimmed).trim()
 }
 
-/**
- * Determine whether a text candidate starts and ends like a JSON object or array.
- * @param raw - text string.
- */
 export function isJsonStructure(raw: string): boolean {
   const t = stripFence(raw).trim()
   return (t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))
 }
 
-/**
- * Clean a single-item plain text response from the model.
- * Removes code fences, markdown blockquote markers, common introductory phrases,
- * and outer quotes if the source did not have outer quotes.
- *
- * @param raw - raw text from the model.
- * @param sourceText - original source text.
- * @returns sanitized translation text.
- */
 export function cleanSingleResponse(raw: string, sourceText: string): string {
   let cleaned = stripFence(raw).trim()
   cleaned = cleaned.replace(/^(?:Translation|Translated text|Output|Result|翻译|译文)\s*[:：]\s*/iu, '').trim()
@@ -295,14 +238,6 @@ export function cleanSingleResponse(raw: string, sourceText: string): string {
   return cleaned
 }
 
-/**
- * Fallback to parse line-by-line translations when the model dropped markers
- * but outputted clean lines corresponding to the requested items.
- *
- * @param raw - raw text from the model.
- * @param expectedCount - number of expected items.
- * @returns array of lines if line count matches, or null.
- */
 export function extractLinesFallback(raw: string, expectedCount: number): string[] | null {
   if (expectedCount <= 1) return null
   const stripped = stripFence(raw).trim()
@@ -316,30 +251,11 @@ export function extractLinesFallback(raw: string, expectedCount: number): string
   return null
 }
 
-/**
- * One translated batch plus whether the route reasoned while producing it.
- *
- * `reasoned` is the only way to tell a route that honoured `off` from one whose
- * gateway defaulted to thinking: the adapter's effort list cannot answer that.
- * `attempts` and `durationMs` are recorded so a slow translation can be
- * explained after the fact - either the route reasoned, or a copied source text
- * forced a second request - instead of guessed at from how long the button spun.
- */
 export interface BatchAnswer {
-  /** Translated units in request order. */
   readonly items: readonly TranslateItem[]
-  /** Whether any reasoning output accompanied the answer. */
   readonly reasoned: boolean
-  /** Requests this batch cost: 1, or 2 when a copied source text forced a retry. */
   readonly attempts: number
-  /** Wall-clock time of the whole batch across its attempts, in milliseconds. */
   readonly durationMs: number
-  /**
-   * Whether this answer may be cached.
-   *
-   * An answer that still copies its source after the retry is an echo, not a
-   * translation; caching it would serve the same untranslated text forever.
-   */
   readonly cacheable: boolean
 }
 
@@ -354,6 +270,9 @@ export interface BatchAnswer {
  * @param results - answer units, in request order.
  * @returns true when answers predominantly copy their source text.
  */
+const ECHO_SINGLE_MAX = 2
+const ECHO_BATCH_MAJORITY = 0.75
+
 export function echoesSource(
   items: readonly TranslateItem[],
   results: readonly TranslateItem[],
@@ -372,22 +291,17 @@ export function echoesSource(
     }
   }
   if (nonTrivial === 0) return false
-  return nonTrivial <= 2 ? echoed === nonTrivial : echoed / nonTrivial >= 0.75
+  return nonTrivial <= ECHO_SINGLE_MAX
+    ? echoed === nonTrivial
+    : echoed / nonTrivial >= ECHO_BATCH_MAJORITY
 }
 
 /**
  * Translate one batch through the selected route.
  *
- * An answer that copies its source text is retried once with a stricter
- * instruction: a weak route returns an echo often enough that accepting it
- * would look like a broken plugin, while a second request is cheap compared to
- * a page of untranslated text. The retry result is final - repeating it would
- * only add latency for a route that cannot do better.
- *
- * If a model drops some items from a multi-item batch (common on compact or
- * MT-specialized routes), the missing items are automatically retried once in a
- * targeted request. Any item still missing after retry falls back to source text
- * rather than aborting the entire page sweep.
+ * Echoed answers and items missing from a multi-item answer are retried once.
+ * The retry result is final; items still missing fall back to source text
+ * instead of aborting the page sweep.
  * @param llm - Host LLM runtime.
  * @param selection - provider route and model id.
  * @param targetLanguage - destination language tag.
@@ -415,7 +329,6 @@ export async function translateBatch(
   let reasoned = first.reasoned
   const resultMap = new Map<string, string>(first.translated.map(item => [item.id, item.text]))
 
-  // 1. If any items were missed by the model, retry just the missing items
   if (first.missing.length > 0 && !combined.aborted) {
     attempts += 1
     try {
@@ -425,11 +338,9 @@ export async function translateBatch(
         resultMap.set(item.id, item.text)
       }
     } catch {
-      // Best-effort missing-items retry
     }
   }
 
-  // Fallback to original text for any items that still could not be translated
   for (const item of items) {
     if (!resultMap.has(item.id)) {
       resultMap.set(item.id, item.text)
@@ -438,7 +349,6 @@ export async function translateBatch(
 
   let finalItems: TranslateItem[] = items.map(item => ({ id: item.id, text: resultMap.get(item.id)! }))
 
-  // 2. If the answer copied the source text, retry once with strict instruction
   const retriedEcho = echoesSource(items, finalItems, targetLanguage)
   if (retriedEcho && attempts === 1 && !combined.aborted) {
     attempts += 1
@@ -465,17 +375,6 @@ interface RunBatchResult {
   readonly reasoned: boolean
 }
 
-/**
- * Run one request and read the answer out of it.
- * @param llm - Host LLM runtime.
- * @param selection - provider route and model id.
- * @param targetLanguage - destination language tag.
- * @param items - text units.
- * @param limits - request ceilings.
- * @param signal - caller cancellation already combined with the deadline.
- * @param strict - whether the instruction carries the retry wording.
- * @returns translated units and any missed units in request order, plus whether the route reasoned.
- */
 async function runBatch(
   llm: LlmRuntime,
   selection: SelectionView,
@@ -519,15 +418,13 @@ async function runBatch(
     }
   } catch (error) {
     if (error instanceof TranslateError) throw error
-    throw new TranslateError(502, 'MODEL_FAILED', failureText(error))
+    throw new TranslateError(502, 'MODEL_FAILED', describeThrown(error))
   }
   if (terminal === undefined) {
     throw new TranslateError(502, 'INVALID_MODEL_OUTPUT', 'translation request finished without a reason')
   }
   if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-    // The route's own failure carries the only useful diagnostic: a provider
-    // status, an auth refusal, or a rejected parameter.
-    throw new TranslateError(502, 'MODEL_FAILED', failureText(terminal.failure))
+    throw new TranslateError(502, 'MODEL_FAILED', formatLlmFailure(terminal.failure))
   }
   if (terminal.kind !== 'stop') {
     throw new TranslateError(502, 'INVALID_MODEL_OUTPUT', `translation request finished with "${terminal.kind}"`)
@@ -543,14 +440,12 @@ async function runBatch(
   const translated: TranslateItem[] = []
   const missing: TranslateItem[] = []
 
-  // 1. Strict slot protocol parsing
   const parsedSlots = parseTranslationSlots(slotPacket, text)
   if (parsedSlots !== null && parsedSlots.length === items.length) {
     for (let i = 0; i < items.length; i += 1) {
       translated.push({ id: items[i]!.id, text: parsedSlots[i]! })
     }
   } else {
-    // 2. Fallback slot extractor
     const slotFallback = extractSlotsFallback(slotPacket, text)
     if (slotFallback.size > 0) {
       for (let i = 0; i < items.length; i += 1) {
@@ -563,12 +458,10 @@ async function runBatch(
         }
       }
     } else {
-      // 3. Fallback to JSON parsing for backwards compatibility
       let byId: Map<string, string> | undefined
       try {
         byId = extractBatchItems(text)
       } catch {
-        // Not a JSON payload
       }
       if (byId !== undefined && byId.size > 0) {
         for (const item of items) {
@@ -580,13 +473,11 @@ async function runBatch(
           }
         }
       } else if (items.length === 1 && !isJsonStructure(text)) {
-        // 4. Single-item plain text fallback: when model outputs raw translated text without markers or JSON
         const clean = cleanSingleResponse(text, items[0]!.text)
         if (clean !== '') {
           translated.push({ id: items[0]!.id, text: clean })
         }
       } else if (items.length > 1 && !isJsonStructure(text)) {
-        // 5. Multi-item plain line fallback: when model outputs lines corresponding to items
         const lines = extractLinesFallback(text, items.length)
         if (lines !== null) {
           for (let i = 0; i < items.length; i += 1) {
@@ -607,12 +498,6 @@ async function runBatch(
   return { translated, missing, reasoned }
 }
 
-/**
- * Re-wrap a rejected dependency call so cancellation stays distinguishable.
- * @param work - pending dependency call.
- * @param signal - combined caller and deadline signal.
- * @returns the resolved value.
- */
 async function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   try {
     return await work
@@ -620,28 +505,17 @@ async function withCancellation<T>(work: Promise<T>, signal: AbortSignal): Promi
     if (signal.aborted) {
       throw new TranslateError(504, deadlineOf(signal) ? 'TIMEOUT' : 'CANCELED', 'translation request was cancelled')
     }
-    throw new TranslateError(502, 'MODEL_FAILED', error instanceof Error ? error.message : String(error))
+    throw new TranslateError(502, 'MODEL_FAILED', describeThrown(error))
   }
 }
 
-/**
- * Render one provider failure for the operator and the panel.
- * @param failure - adapter-reported failure or a thrown value.
- * @returns a single line naming the code and the provider message.
- */
-function failureText(failure: unknown): string {
-  if (typeof failure === 'object' && failure !== null) {
-    const record = failure as { code?: unknown; message?: unknown; status?: unknown }
-    // A provider failure carries a routing code; a thrown Error carries only a
-    // message, and prefixing it with a synthetic code hides the real one.
-    if (typeof record.code === 'string') {
-      const message = typeof record.message === 'string' ? record.message : 'no message'
-      const status = typeof record.status === 'number' ? ` (HTTP ${String(record.status)})` : ''
-      return `${record.code}${status}: ${message}`
-    }
-    if (typeof record.message === 'string') return record.message
-  }
-  return failure instanceof Error ? failure.message : String(failure)
+function formatLlmFailure(failure: LlmFailure): string {
+  const status = failure.status === undefined ? '' : ` (HTTP ${String(failure.status)})`
+  return `${failure.code}${status}: ${failure.message}`
+}
+
+function describeThrown(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function deadlineOf(signal: AbortSignal): boolean {

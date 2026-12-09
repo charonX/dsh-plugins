@@ -1,11 +1,3 @@
-/**
- * macOS Wi-Fi driver and pure CLI output parsers.
- * Uses `execFile` exclusively with argument arrays to prevent shell injection
- * on SSIDs containing spaces, quotes, or unicode characters.
- *
- * @module @charonx/dsh-system-dashboard/wifi/darwin
- */
-
 import { execFile } from 'node:child_process'
 import os from 'node:os'
 import { promisify } from 'node:util'
@@ -120,7 +112,6 @@ export function parseIpconfigSummary(output: string): IpconfigWifiSummary {
   const routerMatch = /^\s*Router\s*:\s*([0-9.]+)\s*$/im.exec(output)
   const routerIp = routerMatch?.[1]?.trim() ?? null
 
-  // Extract first non-link-local IPv4 inside IPv4 Addresses array
   let ipv4: string | null = null
   const ipv4Section = /IPv4\s*:\s*<array>([\s\S]*?)^\s*\}/m.exec(output)
   const searchRegion = ipv4Section?.[1] ?? output
@@ -177,7 +168,6 @@ export function parseSystemProfilerWifi(output: string, iface?: string): SystemP
     ? null
     : statusVal === 'connected'
 
-  // Restrict radio metrics to Current Network Information block if present
   const currentIdx = section.indexOf('Current Network Information:')
   const otherIdx = section.indexOf('Other Local Wi-Fi Networks:')
   const currentBlock = currentIdx !== -1
@@ -319,7 +309,6 @@ export class DarwinWifiDriver implements WifiDriver {
       summary.security !== null
     )
 
-    // Radio details from system_profiler (cached 15s unless explicitly requested)
     let radio: SystemProfilerWifiInfo | undefined
     const now = Date.now()
     if (

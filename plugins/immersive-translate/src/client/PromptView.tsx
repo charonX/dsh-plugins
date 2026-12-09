@@ -1,10 +1,3 @@
-/**
- * Prompt configuration UI: view the current translation prompt template,
- * customize instructions, review template variables, and preview rendering.
- *
- * @module dsh-immersive-translate/client/PromptView
- */
-
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import type { TranslatePrefs } from '../shared/api.ts'
 import { DEFAULT_PROMPT_TEMPLATE, renderPrompt } from '../shared/prompt.ts'
@@ -130,7 +123,6 @@ export function PromptView({
         </div>
       )}
 
-      {/* Template Editor */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontWeight: 500, color: COLORS.text, fontSize: 13 }}>{t('promptTemplateLabel')}</span>
@@ -154,7 +146,6 @@ export function PromptView({
         />
       </div>
 
-      {/* Available Variables */}
       <div style={{
         display: 'flex',
         flexDirection: 'column',
@@ -174,7 +165,6 @@ export function PromptView({
         </div>
       </div>
 
-      {/* Live Preview */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontWeight: 500, color: COLORS.secondary, fontSize: 12 }}>{t('promptPreviewTitle')}</span>
         <div style={{

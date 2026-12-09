@@ -1,7 +1,3 @@
-/**
- * Lightweight read-only Git and worktree inspection for the active session cwd.
- * Detects linked worktrees created externally (e.g. by skills or CLI agents).
- */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
@@ -127,7 +123,6 @@ export function countPorcelainZEntries(raw: string): number {
   return count
 }
 
-/** Inspect Git repository, linked worktree posture, and dirty file count for `cwd`. */
 export async function inspectWorkspaceGitStatus(
   cwd: string,
   subprocess?: SubprocessRuntime,

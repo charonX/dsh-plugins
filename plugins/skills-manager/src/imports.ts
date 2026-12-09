@@ -1,19 +1,3 @@
-/**
- * Import of globally installed skills into the managed library.
- *
- * Importing copies the skill into an `imported-<origin>` source and records its
- * provenance. The library stays the single source of truth: the original
- * directory is never linked to, so another tool cannot change or delete a
- * managed copy behind the manager's back.
- *
- * Conflicts are decided by catalog name plus the sha256 of SKILL.md: the same
- * name with the same content is skipped, the same name with different content is
- * refused unless the conflicting copy is itself an earlier import and the caller
- * explicitly asks to overwrite it.
- *
- * @module dsh-skills-manager/imports
- */
-
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { SkillManagerError } from './errors.js'
@@ -24,31 +8,19 @@ import type { ImportOutcome, ImportRequest, ImportResponse } from './shared/api.
 
 /** One provenance row, keyed by `source/skillName`. */
 export interface ImportRecord {
-  /** Original SKILL.md path. */
   readonly originPath: string
-  /** Registry key of the origin root. */
   readonly originKey: string
-  /** Hash at import time. */
   readonly contentHash: string
-  /** ISO timestamp. */
   readonly importedAt: string
 }
 
 /** Provenance storage, written atomically next to the other state files. */
 export class ImportStore {
-  /**
-   * @param path - absolute JSON file path.
-   * @param logger - receives warnings for an unreadable file.
-   */
   constructor(
     readonly path: string,
     private readonly logger: WarnLogger,
   ) {}
 
-  /**
-   * Read every recorded import.
-   * @returns provenance keyed by `source/skillName`.
-   */
   read(): Record<string, ImportRecord> {
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
@@ -63,37 +35,18 @@ export class ImportStore {
     }
   }
 
-  /**
-   * Keys already owned by an import.
-   * @returns the provenance keys.
-   */
   keys(): Set<string> {
     return new Set(Object.keys(this.read()))
   }
 
-  /**
-   * Whether a source holds at least one imported skill.
-   * @param source - source slug.
-   * @returns true when the source was created by an import.
-   */
   ownsSource(source: string): boolean {
     return Object.keys(this.read()).some((key) => key.startsWith(`${source}/`))
   }
 
-  /**
-   * Record one import.
-   * @param source - imported source slug.
-   * @param skillName - skill directory name.
-   * @param record - provenance row.
-   */
   set(source: string, skillName: string, record: ImportRecord): void {
     this.write({ ...this.read(), [`${source}/${skillName}`]: record })
   }
 
-  /**
-   * Drop the provenance of a removed source.
-   * @param source - source slug.
-   */
   dropSource(source: string): void {
     const entries = this.read()
     let changed = false
@@ -118,19 +71,13 @@ export class ImportStore {
   }
 }
 
-/** Inputs for {@link importSkills}. */
 export interface ImportOptions {
-  /** Absolute library root. */
   readonly libraryDir: string
-  /** Provenance store. */
   readonly store: ImportStore
-  /** Configured extra scan roots. */
   readonly extraRoots: readonly string[]
-  /** Receives warnings. */
   readonly logger: WarnLogger
 }
 
-/** One candidate resolved from a requested path. */
 interface Candidate {
   readonly path: string
   readonly originKey: string
@@ -252,8 +199,6 @@ function resolveCandidate(path: string, options: ImportOptions): Candidate {
   }
   const text = readFileSync(skillPath, 'utf8')
   const parsed = parseSkillMarkdown(text)
-  // The scan reports SKILL.md paths for directory bundles; either shape is
-  // accepted here so callers can pass a scan row verbatim.
   const bundleDir = isDirectory || basename(skillPath) === 'SKILL.md' ? dirname(skillPath) : undefined
   const dirName = bundleDir === undefined ? basename(path, '.md') : basename(bundleDir)
   return {

@@ -1,7 +1,3 @@
-/**
- * Context window lookup and conservative token estimation fallbacks for
- * external agent backends that do not advertise explicit window sizes or usage.
- */
 import type { ExternalAgentId } from './types.ts'
 
 const ONE_MILLION = 1_000_000
@@ -9,9 +5,6 @@ const FOUR_HUNDRED_K = 400_000
 const TWO_HUNDRED_K = 200_000
 const ONE_TWENTY_EIGHT_K = 128_000
 
-/**
- * Parse compact context sizes such as `1.0M`, `1M`, `192K`, or `128000`.
- */
 export function parseContextSizeString(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined
   const trimmed = raw.trim()

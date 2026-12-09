@@ -1,9 +1,3 @@
-/**
- * DSH `<Menu>`-backed select control for System Dashboard settings.
- *
- * @module @charonx/dsh-system-dashboard/client/DshSelect
- */
-
 import { useState, type ReactElement } from 'react'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { COLORS } from './tokens.ts'
@@ -62,7 +56,6 @@ function ensureStyles(): void {
   document.head.appendChild(el)
 }
 
-/** Render a DSH `<Menu portal>` dropdown matching System Dashboard form inputs. */
 export function DshSelect({ value, options, onChange, ariaLabel }: DshSelectProps): ReactElement {
   ensureStyles()
   const [open, setOpen] = useState(false)

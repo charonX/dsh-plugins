@@ -233,11 +233,33 @@ describe('git sources', () => {
       expect(readFileSync(tree.path('library', slug, 'skills', 'beta', 'SKILL.md'), 'utf8'))
         .toContain('name: beta')
 
-      // A local copy has no upstream to pull from.
       writeSkill(tree.path('local'), skillFields('local'))
       const localSlug = await installLocalSource(newJob(), options, tree.path('local'), false)
       await expect(updateGitSource(newJob(), options, tree.path('library', localSlug)))
         .rejects.toMatchObject({ code: 'SKILL_UPDATE_UNSUPPORTED' })
+    } finally {
+      tree.cleanup()
+    }
+  })
+
+  it('rejects a transport rewritten after cloning, before pulling', async () => {
+    const tree = tempTree()
+    try {
+      initRepo(tree.path('remote'))
+      writeSkill(tree.path('remote', 'skills', 'alpha'), skillFields('alpha'))
+      commitAll(tree.path('remote'), 'first')
+      const options = { libraryDir: tree.path('library'), allowFileProtocol: true }
+      const slug = await installGitSource(newJob(), options, `file://${tree.path('remote')}`)
+      const clone = tree.path('library', slug)
+      const head = git(clone, ['rev-parse', 'HEAD'])
+
+      git(clone, ['remote', 'set-url', 'origin', 'ftp://example.com/evil.git'])
+      writeSkill(tree.path('remote', 'skills', 'beta'), skillFields('beta'))
+      commitAll(tree.path('remote'), 'second')
+
+      await expect(updateGitSource(newJob(), options, clone))
+        .rejects.toMatchObject({ code: 'SKILL_SOURCE_INVALID' })
+      expect(git(clone, ['rev-parse', 'HEAD'])).toBe(head)
     } finally {
       tree.cleanup()
     }
@@ -276,7 +298,6 @@ describe('git sources', () => {
       const options = { libraryDir: tree.path('library'), allowFileProtocol: true }
       const slug = await installGitSource(newJob(), options, `file://${tree.path('remote')}`)
 
-      // Rewrite the clone's history so the pull cannot fast-forward.
       writeSkill(tree.path('remote'), skillFields('conflict'))
       commitAll(tree.path('remote'), 'second')
       const clone = tree.path('library', slug)

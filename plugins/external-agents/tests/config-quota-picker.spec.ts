@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -61,6 +61,62 @@ describe('ExternalAgentConfigStore & ExternalQuotaStore', () => {
       { id: 'user-model', name: 'User Model' },
       { id: 'seed-model', name: 'Seed Override' },
     ])
+  })
+
+  it('persists host tool passthrough overrides and ignores malformed entries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-cfg-tools-'))
+    dirs.push(dir)
+    const configPath = join(dir, 'config.json')
+
+    const store1 = new ExternalAgentConfigStore(configPath)
+    expect(store1.getSnapshot().hostTools).toEqual({})
+    store1.update({ hostTools: { schedule_create: false, extra_review_tool: true } })
+    expect(store1.getSnapshot().hostTools).toEqual({ schedule_create: false, extra_review_tool: true })
+
+    const store2 = new ExternalAgentConfigStore(configPath)
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_create: false, extra_review_tool: true })
+
+    store2.update({ hostTools: { schedule_view: false } })
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_view: false })
+
+    store2.update({ defaultAgent: 'agy' })
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_view: false })
+    expect(store2.getDefaultAgent()).toBe('agy')
+  })
+
+  it('drops malformed host tool overrides instead of persisting them', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-cfg-tools-invalid-'))
+    dirs.push(dir)
+    const configPath = join(dir, 'config.json')
+
+    const store1 = new ExternalAgentConfigStore(configPath)
+    store1.update({
+      hostTools: {
+        schedule_create: false,
+        not_a_boolean: 'yes',
+        null_value: null,
+        array_value: [true],
+        '': true,
+      } as unknown as Record<string, boolean>,
+    })
+    expect(store1.getSnapshot().hostTools).toEqual({ schedule_create: false })
+
+    const store2 = new ExternalAgentConfigStore(configPath)
+    expect(store2.getSnapshot().hostTools).toEqual({ schedule_create: false })
+  })
+
+  it('starts clean when the config file is corrupt or declares an unknown version', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-cfg-corrupt-'))
+    dirs.push(dir)
+    const configPath = join(dir, 'config.json')
+
+    writeFileSync(configPath, '{ this is not json', 'utf8')
+    const corrupt = new ExternalAgentConfigStore(configPath)
+    expect(corrupt.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {} })
+
+    writeFileSync(configPath, JSON.stringify({ version: 2, hostTools: { schedule_create: false } }), 'utf8')
+    const unknownVersion = new ExternalAgentConfigStore(configPath)
+    expect(unknownVersion.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {} })
   })
 
   it('parses agy -p "/usage" --output-format json output accurately and persists quota snapshots', () => {

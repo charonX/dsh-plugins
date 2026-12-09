@@ -1,11 +1,3 @@
-/**
- * External agent CLI probe catalog and quota cache.
- *
- * External agents no longer register fake `ext-*` LLM providers in `ctx.llm`;
- * this catalog serves `ExternalAgentsService` (for composer switcher, custom
- * single-popover model/effort picker, settings page, and `dsh-manager` flow
- * slash-command enrichment).
- */
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import {
   EXTERNAL_AGENT_IDS,
@@ -191,7 +183,6 @@ export class ExternalAgentCatalog {
         return
       }
       if (!probe.available) {
-        // Keep previously observed passive quota on transient unavailable? No, report unavailable only if none cached.
         if (this.quotaStore?.get(agentId) === undefined) {
           this.quotaStore?.set(agentId, fallbackQuotaFor(agentId, probe))
         }
@@ -205,7 +196,6 @@ export class ExternalAgentCatalog {
           observedAt: new Date().toISOString(),
           note: 'Quota probe failed',
         }))
-        // For passive CLIs, do not overwrite a previously captured `ok` snapshot with `unavailable`.
         if (quota.source === 'passive_stream' && quota.status !== 'ok' && this.quotaStore?.get(agentId)?.status === 'ok') {
           this.notify(agentId)
           return
@@ -241,6 +231,7 @@ export class ExternalAgentCatalog {
         ...(probe.executablePath === undefined ? {} : { executablePath: probe.executablePath }),
         ...(probe.version === undefined ? {} : { version: probe.version }),
         ...(probe.reason === undefined ? {} : { reason: probe.reason }),
+        ...(probe.probeError === undefined ? {} : { probeError: probe.probeError }),
         defaultModel: probe.defaultModel,
         models: probe.models,
         ...(probe.reasoning === undefined ? {} : { reasoning: probe.reasoning }),

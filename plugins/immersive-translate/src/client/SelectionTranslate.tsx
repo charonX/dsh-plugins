@@ -1,29 +1,11 @@
-/**
- * Selection menu entry: translate the text the reader selected in a conversation.
- *
- * The action is admitted by a text interaction (`uiConversation.interactions`)
- * and rendered through the keyed `conversation.chat.text-interaction` seat, so it
- * appears beside the Host's own selection actions instead of a floating button of
- * this plugin's own invention. The request reuses the normal translate route; no
- * `targetLanguage` is sent, so the Host applies the reader's preference.
- *
- * @module dsh-immersive-translate/client/SelectionTranslate
- */
-
 import { useCallback, useState, type ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { ApiFailure, translate } from './api.ts'
 import { COLORS, quietButtonStyle } from './tokens.ts'
 import type { TranslateProps } from './FloatingButton.tsx'
 
-/** What the reader sees while the selection translation runs. */
 type Phase = 'idle' | 'busy' | 'answered'
 
-/**
- * Render the selection translate action and its small result card.
- * @param props - area-local text interaction props plus the injected `t`.
- * @returns the action, or null for a gesture this plugin does not serve.
- */
 export function SelectionTranslate({
   trigger,
   readText,

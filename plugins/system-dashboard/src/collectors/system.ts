@@ -1,11 +1,3 @@
-/**
- * System telemetry collector: CPU (os.cpus delta + loadavg), Memory (macOS vm_stat / swapusage
- * with node:os fallback), Network (netstat -ibn / /proc/net/dev + os.networkInterfaces), and
- * bounded rolling history for live charts.
- *
- * @module @charonx/dsh-system-dashboard/collectors/system
- */
-
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -38,9 +30,6 @@ export interface NetCounterSample {
   readonly txErrors: number
 }
 
-/**
- * Compute overall and per-core CPU percentages from two `os.cpus()` snapshots.
- */
 export function computeCpuDelta(
   prev: readonly CpuTimesSample[],
   curr: readonly CpuTimesSample[],
@@ -103,9 +92,6 @@ export function computeCpuDelta(
   }
 }
 
-/**
- * Parse macOS `vm_stat` output into byte-level memory breakdown.
- */
 export function parseDarwinVmStat(output: string, totalBytes: number): MemorySnapshot | undefined {
   const pageMatch = /page size of (\d+) bytes/i.exec(output)
   const pageSize = pageMatch?.[1] ? Number(pageMatch[1]) : 4096
@@ -126,7 +112,6 @@ export function parseDarwinVmStat(output: string, totalBytes: number): MemorySna
   const compressorPages = readPages('Pages occupied by compressor')
   const fileBackedPages = readPages('File-backed pages')
 
-  // Guard against completely malformed output
   if (freePages === 0 && activePages === 0 && wiredPages === 0) {
     return undefined
   }
@@ -202,7 +187,6 @@ export function parseNetstatIbn(output: string): NetCounterSample[] {
 
     if (!Number.isFinite(ibytes) || !Number.isFinite(obytes)) continue
 
-    // If duplicate interface names appear, keep the entry with larger byte total
     const prev = rows.get(name)
     if (!prev || ibytes + obytes > prev.rxBytes + prev.txBytes) {
       rows.set(name, {
@@ -217,9 +201,6 @@ export function parseNetstatIbn(output: string): NetCounterSample[] {
   return [...rows.values()]
 }
 
-/**
- * Parse Linux `/proc/net/dev` output for cross-platform support.
- */
 export function parseProcNetDev(output: string): NetCounterSample[] {
   const result: NetCounterSample[] = []
   for (const rawLine of output.split(/\r?\n/)) {
@@ -244,9 +225,6 @@ export function parseProcNetDev(output: string): NetCounterSample[] {
   return result
 }
 
-/**
- * Parse Linux `/proc/meminfo` output into byte-level memory breakdown.
- */
 export function parseLinuxMemInfo(output: string): MemorySnapshot | undefined {
   const fields = new Map<string, number>()
   for (const line of output.split(/\r?\n/)) {
@@ -288,9 +266,6 @@ export function parseLinuxMemInfo(output: string): MemorySnapshot | undefined {
   }
 }
 
-/**
- * Parse Linux `/etc/os-release` PRETTY_NAME.
- */
 export function parseLinuxOsRelease(output: string): string | undefined {
   const match = /^PRETTY_NAME=(?:"([^"]+)"|'([^']+)'|(\S+))/m.exec(output)
   const val = match?.[1] ?? match?.[2] ?? match?.[3]
@@ -405,7 +380,6 @@ export class SystemCollector {
   private async collectOnce(): Promise<SystemSnapshot> {
     const now = Date.now()
 
-    // 1. CPU
     const cpus = os.cpus()
     const currCpu: CpuTimesSample[] = cpus.map(c => ({ ...c.times }))
     const cpuDelta = computeCpuDelta(this.prevCpu, currCpu)
@@ -427,16 +401,12 @@ export class SystemCollector {
       perCore: cpuDelta.perCore,
     }
 
-    // 2. Memory
     const memory = await this.readMemory()
 
-    // 3. Network
     const network = await this.readNetwork(now)
 
-    // 4. OS version (cached after first read)
     const osVersion = await this.readOsVersion()
 
-    // 5. History
     const point: SystemMetricPoint = {
       timestamp: now,
       cpuPct: cpu.usagePct,
@@ -478,7 +448,6 @@ export class SystemCollector {
           return this.cachedOsVersion
         }
       } catch {
-        // ignore
       }
     } else if (platform === 'linux') {
       try {
@@ -489,7 +458,6 @@ export class SystemCollector {
           return this.cachedOsVersion
         }
       } catch {
-        // ignore
       }
     } else if (platform === 'win32') {
       try {
@@ -497,7 +465,6 @@ export class SystemCollector {
         this.cachedOsVersion = ver ? `${ver} (${os.release()})` : `Windows ${os.release()}`
         return this.cachedOsVersion
       } catch {
-        // ignore
       }
     }
     return undefined
@@ -518,7 +485,6 @@ export class SystemCollector {
           return swap ? { ...parsed, ...swap } : parsed
         }
       } catch {
-        // fallback below
       }
     } else if (platform === 'linux') {
       try {
@@ -526,7 +492,6 @@ export class SystemCollector {
         const parsed = parseLinuxMemInfo(content)
         if (parsed) return parsed
       } catch {
-        // fallback below
       }
     }
 
@@ -619,7 +584,6 @@ export class SystemCollector {
         txBytesPerSec = Math.max(0, Math.round((counter.txBytes - prev.txBytes) / elapsedSec))
       }
 
-      // Skip totally inert virtual interfaces with no IP and zero traffic
       if (addresses.length === 0 && rxBytes === 0 && txBytes === 0) continue
 
       interfaces.push({
@@ -643,13 +607,11 @@ export class SystemCollector {
       }
     }
 
-    // Update previous counter snapshot
     const nextPrev = new Map<string, NetCounterSample>()
     for (const c of counters) nextPrev.set(c.name, c)
     this.prevNetCounters = nextPrev
     this.prevNetTimeMs = nowMs
 
-    // Sort active non-internal interfaces with traffic/IPs first
     interfaces.sort((a, b) => {
       if (a.internal !== b.internal) return a.internal ? 1 : -1
       const rateDiff = (b.rxBytesPerSec + b.txBytesPerSec) - (a.rxBytesPerSec + a.txBytesPerSec)

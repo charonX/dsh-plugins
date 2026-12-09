@@ -1,52 +1,21 @@
-/**
- * Thin DOM adapter for whole-page translation.
- *
- * Everything decidable without a document lives in `shared/page.ts`; this module
- * only walks the DOM, reads block text, and writes the two attributes the
- * plugin's stylesheet renders.
- *
- * Block detection used to be a tag whitelist (`p`, `li`, headings, cells...),
- * which silently reported "nothing to translate" on any surface built from
- * `div`s - the skills page and the plugin market are both like that. The rule is
- * now a *leaf block*: an element that lays out as a block, carries text, and has
- * no block-level descendant carrying text. That is what the reader sees as one
- * paragraph, whatever tags the author chose.
- *
- * @module dsh-immersive-translate/client/pageDom
- */
-
 import { SKIP_SELECTOR, blockText, isInlineDisplay } from '../shared/page.ts'
 
-/** Attribute carrying the translated text; rendered by `::after`. */
 export const TRANSLATION_ATTRIBUTE = 'data-dsh-tr'
 
-/** Attribute carrying the source text a translation was produced from. */
 export const SOURCE_ATTRIBUTE = 'data-dsh-tr-src'
 
-/** Attribute carrying placeholder text while translation is pending or in flight. */
 export const PLACEHOLDER_ATTRIBUTE = 'data-dsh-tr-placeholder'
 
-/** Attribute indicating the translation state ('active' | 'pending'). */
 export const STATUS_ATTRIBUTE = 'data-dsh-tr-status'
 
-/** Attribute marking a DOM element created and owned by the translation engine. */
 export const OWNED_ATTRIBUTE = 'data-dsh-tr-owned'
 
-/** CSS class applied to real subtitle DOM nodes. */
 export const SUBTITLE_CLASS = 'dsh-translate-sub'
 
-/** CSS class applied to real placeholder DOM nodes. */
 export const PLACEHOLDER_CLASS = 'dsh-translate-placeholder'
 
-/** Stylesheet element id, so a second install replaces instead of duplicating. */
 const STYLE_ELEMENT_ID = 'dsh-immersive-translate-page'
 
-/**
- * Stylesheet rendering real subtitle elements and placeholders.
- *
- * Distinct secondary styling with a brand accent bar, normalized font weight
- * and size, and explicit `user-select: text` so users can highlight and copy translations.
- */
 const STYLE_TEXT = [
   '@keyframes dsh-tr-pulse {',
   '  0%, 100% { opacity: 0.45; }',
@@ -95,33 +64,15 @@ const STYLE_TEXT = [
   '}',
 ].join('\n')
 
-/** One block that still needs a translation. */
 export interface PendingBlock {
-  /** The element owning the block's text. */
   readonly element: HTMLElement
-  /** Collapsed source text. */
   readonly text: string
 }
 
-/**
- * The element whole-page translation is applied to.
- * @returns the document body, or null before there is one.
- */
 export function pageRoot(): HTMLElement | null {
   return typeof document === 'undefined' ? null : document.body
 }
 
-/**
- * Collect the blocks that need a translation right now.
- *
- * One reverse pass computes each element's text (skipped subtrees excluded) and
- * marks the containers that hold a deeper block; a second pass turns the
- * remaining leaves into pending work. Reverse document order means a child is
- * known before its parent, so the scan stays linear instead of re-walking each
- * subtree.
- * @param root - subtree to scan.
- * @returns pending blocks in document order.
- */
 export function pendingBlocks(root: ParentNode): PendingBlock[] {
   const doc = root instanceof Document ? root : root.ownerDocument
   const view = doc?.defaultView
@@ -156,7 +107,6 @@ export function pendingBlocks(root: ParentNode): PendingBlock[] {
     return result
   }
   const displayOf = (element: Element): string => styleOf(element).display
-  /** Whether this element lays out as a block that could own text. */
   const isBlock = (element: Element): boolean => {
     if (isSkipped(element)) return false
     const display = displayOf(element)
@@ -175,7 +125,6 @@ export function pendingBlocks(root: ParentNode): PendingBlock[] {
       if (node.nodeType === Node.TEXT_NODE) {
         raw += node.nodeValue ?? ''
       } else {
-        // Children were classified already; a skipped child contributed ''.
         raw += texts.get(node as Element) ?? ''
       }
       raw += ' '
@@ -199,7 +148,6 @@ export function pendingBlocks(root: ParentNode): PendingBlock[] {
     if (text === '') continue
     const src = element.getAttribute(SOURCE_ATTRIBUTE)
     if (src !== null) {
-      // Unchanged since it was translated (or verified identical): nothing to do.
       if (src === text) continue
       clearBlock(element)
     } else if (element.getAttribute(PLACEHOLDER_ATTRIBUTE) !== null) {
@@ -210,11 +158,6 @@ export function pendingBlocks(root: ParentNode): PendingBlock[] {
   return pending
 }
 
-/**
- * Find any child subtitle or placeholder node owned by this plugin.
- * @param element - block container.
- * @returns the owned element, or null if none exists.
- */
 export function findOwnedSub(element: Element): HTMLElement | null {
   for (let i = 0; i < element.children.length; i += 1) {
     const child = element.children[i]
@@ -225,12 +168,6 @@ export function findOwnedSub(element: Element): HTMLElement | null {
   return null
 }
 
-/**
- * Determine whether an element is inside or near the visible viewport.
- * @param el - target element.
- * @param marginPx - viewport boundary margin in pixels (default 400px).
- * @returns true if the element intersects the viewport + margin box.
- */
 export function isElementInViewport(el: Element, marginPx = 400): boolean {
   if (typeof window === 'undefined' || !el || typeof el.getBoundingClientRect !== 'function') {
     return true
@@ -246,16 +183,8 @@ export function isElementInViewport(el: Element, marginPx = 400): boolean {
   )
 }
 
-/** Status of an in-progress block placeholder. */
 export type PlaceholderStatus = 'pending' | 'active'
 
-/**
- * Mark one element with a placeholder state ('pending' or 'active').
- * Inserts or updates a real DOM node `<span class="dsh-translate-placeholder" data-dsh-tr-owned="true" translate="no">`.
- * @param element - target DOM element.
- * @param status - 'pending' for queued, 'active' for in-flight translation.
- * @param text - localized placeholder label.
- */
 export function setPlaceholder(element: HTMLElement, status: PlaceholderStatus, text: string): void {
   element.setAttribute(PLACEHOLDER_ATTRIBUTE, text)
   element.setAttribute(STATUS_ATTRIBUTE, status)
@@ -272,10 +201,6 @@ export function setPlaceholder(element: HTMLElement, status: PlaceholderStatus, 
   sub.textContent = text
 }
 
-/**
- * Remove placeholder attributes and placeholder DOM node from one element.
- * @param element - target DOM element.
- */
 export function clearPlaceholder(element: Element): void {
   element.removeAttribute(PLACEHOLDER_ATTRIBUTE)
   element.removeAttribute(STATUS_ATTRIBUTE)
@@ -285,10 +210,6 @@ export function clearPlaceholder(element: Element): void {
   }
 }
 
-/**
- * Remove placeholder attributes and nodes from every element under root.
- * @param root - subtree root.
- */
 export function clearPlaceholders(root: ParentNode): void {
   for (const element of root.querySelectorAll(`[${PLACEHOLDER_ATTRIBUTE}]`)) {
     clearPlaceholder(element)
@@ -298,13 +219,6 @@ export function clearPlaceholders(root: ParentNode): void {
   }
 }
 
-/**
- * Write one translation onto its block.
- * Inserts or updates a real DOM subtitle node `<span class="dsh-translate-sub" data-dsh-tr-owned="true" translate="no">`
- * with selectable text.
- * @param block - the pending block the answer belongs to.
- * @param translated - translated text from the Host.
- */
 export function applyTranslation(block: PendingBlock, translated: string): void {
   clearPlaceholder(block.element)
   const cleanTr = translated.trim()
@@ -331,10 +245,6 @@ export function applyTranslation(block: PendingBlock, translated: string): void 
   sub.textContent = translated
 }
 
-/**
- * Remove every translation and subtitle node under a subtree.
- * @param root - subtree to clear; usually the whole document.
- */
 export function clearTranslations(root: ParentNode): void {
   for (const element of root.querySelectorAll(`[${TRANSLATION_ATTRIBUTE}], [${PLACEHOLDER_ATTRIBUTE}]`)) {
     clearBlock(element)
@@ -344,10 +254,6 @@ export function clearTranslations(root: ParentNode): void {
   }
 }
 
-/**
- * Inject the stylesheet that renders translations.
- * @returns an idempotent disposer removing the stylesheet.
- */
 export function installPageStyles(): () => void {
   const existing = document.getElementById(STYLE_ELEMENT_ID)
   if (existing !== null) return () => { existing.remove() }

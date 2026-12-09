@@ -1,8 +1,3 @@
-/**
- * Session Panel Environment row displaying the current Git branch, linked
- * worktree posture (including worktrees created by external CLI skills), and
- * active worktrees in the repository.
- */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   HoverCard,
@@ -13,7 +8,7 @@ import {
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {} from '@deepseek-ai/dsh-working-directory/types'
+import type {} from '@deepseek-ai/dsh-working-directory'
 import type { WorkspaceGitStatus } from '../types.ts'
 import type { ExternalAgentsLocaleKey } from './locales.ts'
 
@@ -61,7 +56,6 @@ export function WorktreeEnvironmentRow({
       const next = await fetchWorkspaceStatus(String(sessionId))
       if (mountedRef.current) setStatus(next)
     } catch {
-      // Keep previous reading if transient probe fails.
     } finally {
       if (mountedRef.current) setRefreshing(false)
     }
@@ -71,7 +65,6 @@ export function WorktreeEnvironmentRow({
     void loadStatus()
   }, [loadStatus, workingDirectory])
 
-  // Refresh after a turn finishes so worktrees created by an external skill/CLI appear immediately.
   useEffect(() => {
     if (prevRunningRef.current && !running) {
       void loadStatus()

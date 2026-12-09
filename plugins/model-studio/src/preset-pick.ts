@@ -1,16 +1,4 @@
-/**
- * Build-time selection: turn one models.dev provider entry into a preset.
- *
- * Everything here is pure and runs at generation time only — the browser half
- * receives the finished preset. The rules implemented here are the design's
- * R1–R7 (docs/DESIGN.md §4.2): which shapes justify declaring a thinking
- * format, when auto-detection already knows better, which models may travel
- * with a route, and what the reasoning ladder looks like.
- *
- * @module dsh-model-studio/preset-pick
- */
-
-import { switchFormatOf, profileOf, type ReasoningOption, type ReasoningProfile } from './dialect.ts'
+import { switchFormatOf, profileOf, type ReasoningOption, type ReasoningProfile, type ThinkingFormat } from './dialect.ts'
 import type { Preset, PresetCompat, PresetModel } from './shared/preset.ts'
 
 /** One `reasoning_options` entry as models.dev publishes it. */
@@ -21,7 +9,6 @@ export interface ModelsDevReasoningOption {
   readonly max?: number
 }
 
-/** One model entry as models.dev publishes it. */
 export interface ModelsDevModel {
   readonly id: string
   readonly name?: string
@@ -33,7 +20,6 @@ export interface ModelsDevModel {
   readonly modalities?: { readonly input?: readonly string[] }
 }
 
-/** One provider entry as models.dev publishes it. */
 export interface ModelsDevProvider {
   readonly id: string
   readonly name?: string
@@ -44,14 +30,15 @@ export interface ModelsDevProvider {
   readonly models?: Readonly<Record<string, ModelsDevModel>>
 }
 
-/** Providers that serve the chat-completions wire shape this plugin can configure. */
 const OPENAI_COMPATIBLE_NPM: readonly string[] = ['@ai-sdk/openai-compatible', '@ai-sdk/openai']
 
 /**
  * Endpoint fragments pi-ai's `detectCompat()` already recognises. A preset for
  * one of these must not declare a thinking format: pi-ai's own answer is more
  * informed than a shape guess. Source: `pi-ai/dist/api/openai-completions.js`
- * `detectCompat()`; update both together.
+ * `detectCompat()`. This list is mirrored by the contract gate
+ * `scripts/check-detect-compat-mirror.mjs` (run by `pnpm check:hygiene`), which
+ * fails when the upstream fragment set changes.
  */
 const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'deepseek.com',
@@ -101,10 +88,8 @@ const LEVELS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 
 /** Route ids are used as settings keys, so they stay inside a conservative slug set. */
 const ROUTE_ID = /^[a-z0-9][a-z0-9._-]*$/
 
-/** Credential references must name an environment-style identifier. */
 const CREDENTIAL_REF = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/** Whether `detectCompat()` owns this endpoint's dialect. */
 export function isDetectedEndpoint(baseURL: string): boolean {
   const normalized = baseURL.toLowerCase()
   return DETECTED_ENDPOINT_FRAGMENTS.some(fragment => normalized.includes(fragment))
@@ -124,7 +109,6 @@ export function isOpenAiCompatible(provider: ModelsDevProvider): boolean {
   return npm === OPENAI_COMPATIBLE_NPM[1] && /\/v1\/?$/u.test(provider.api.trim())
 }
 
-/** How a model's documented reasoning control is expressed. */
 type ControlClass = 'switch' | 'effort' | 'none'
 
 /**
@@ -140,7 +124,23 @@ export function controlClass(profile: ReasoningProfile): ControlClass {
   return 'none'
 }
 
-/** One candidate model plus the facts selection needs. */
+/** Tie-break order for the route-level class: a switch route must win a tie so `off` stays declarable. */
+const CONTROL_DOMINANCE: readonly ControlClass[] = ['switch', 'effort']
+
+/**
+ * Route-level control class that most selected models document.
+ * @param counts - documented class counts.
+ * @returns the dominant class, or `none` when no model declares reasoning.
+ */
+function dominantClass(counts: ReadonlyMap<ControlClass, number>): ControlClass {
+  const best = [...counts]
+    .filter(([, count]) => count > 0)
+    .sort(([leftKind, leftCount], [rightKind, rightCount]) =>
+      rightCount - leftCount
+      || CONTROL_DOMINANCE.indexOf(leftKind) - CONTROL_DOMINANCE.indexOf(rightKind))[0]
+  return best?.[0] ?? 'none'
+}
+
 interface Candidate {
   readonly model: ModelsDevModel
   readonly profile: ReasoningProfile
@@ -183,17 +183,7 @@ export function pickModels(provider: ModelsDevProvider): ModelsDevModel[] {
   const reasoning = ranked.filter(candidate => candidate.kind !== 'none')
   const counts = new Map<ControlClass, number>()
   for (const candidate of reasoning) counts.set(candidate.kind, (counts.get(candidate.kind) ?? 0) + 1)
-  let dominant: ControlClass = 'none'
-  let best = 0
-  for (const kind of ['switch', 'effort'] as const) {
-    const count = counts.get(kind) ?? 0
-    // `switch` wins ties: a budget/toggle gateway that also documents effort
-    // levels still needs a declared format for `off` to mean anything.
-    if (count > best) {
-      dominant = kind
-      best = count
-    }
-  }
+  const dominant = dominantClass(counts)
   const eligible = dominant === 'none' ? ranked : ranked.filter(candidate => candidate.kind === dominant)
   return eligible.slice(0, 3).map(candidate => candidate.model)
 }
@@ -212,9 +202,16 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
   for (const level of LEVELS) {
     if (documented.has(level)) efforts[level] = level
   }
-  // A switch-only model still needs one level to name its "on" state.
   if (Object.keys(efforts).length === 1) efforts['high'] = 'high'
   return efforts
+}
+
+export function declaredThinkingFormat(
+  profile: ReasoningProfile,
+  detected: boolean,
+): ThinkingFormat | undefined {
+  if (detected || controlClass(profile) !== 'switch') return undefined
+  return switchFormatOf(profile)
 }
 
 /**
@@ -227,16 +224,8 @@ export function effortsOf(profile: ReasoningProfile): Record<string, string | nu
  * @returns the compat block a preset writes, without the role switch.
  */
 export function compatOf(profile: ReasoningProfile, detected: boolean): PresetCompat {
-  const compat: { -readonly [K in keyof PresetCompat]: PresetCompat[K] } = {}
-  // Only a switch-shaped dialect carries a wire spelling for `off`; an effort
-  // dialect would leave `off` sending nothing, which is the exact failure this
-  // plugin exists to fix.
-  const format = switchFormatOf(profile)
-  if (!detected && controlClass(profile) === 'switch' && format !== undefined) compat.thinkingFormat = format
-  // The budget capability is deliberately NOT decided here: it is documented per
-  // model, and a route-level flag would send the field to every model on the
-  // route. {@link presetModelOf} attaches it to the models that take one.
-  return compat
+  const thinkingFormat = declaredThinkingFormat(profile, detected)
+  return thinkingFormat === undefined ? {} : { thinkingFormat }
 }
 
 /** Input modalities inside the adapter's vocabulary. */

@@ -9,6 +9,7 @@ import type {
   ExternalAgentId,
   ExternalAgentSettings,
   ExternalAgentsConfigSnapshot,
+  HostToolOption,
   SessionAgentId,
 } from '../types.ts'
 import type { ExternalAgentsLocaleKey } from './locales.ts'
@@ -19,10 +20,12 @@ export interface ExternalAgentsSettingsInjected {
   readonly fetchCatalog: () => Promise<readonly AgentDescriptor[]>
   readonly refreshQuota: (agentId?: ExternalAgentId) => Promise<readonly AgentDescriptor[]>
   readonly fetchConfig: () => Promise<ExternalAgentsConfigSnapshot>
+  readonly fetchHostTools: () => Promise<readonly HostToolOption[]>
   readonly updateConfig: (input: {
     readonly defaultAgent?: SessionAgentId
     readonly agentId?: ExternalAgentId
     readonly settings?: ExternalAgentSettings
+    readonly hostTools?: Readonly<Record<string, boolean>>
   }) => Promise<ExternalAgentsConfigSnapshot>
 }
 
@@ -140,7 +143,7 @@ function QuotaSection({
   )
 }
 
-function AgentConfigCard({
+export function AgentConfigCard({
   agent,
   settings,
   refreshing,
@@ -165,7 +168,6 @@ function AgentConfigCard({
     setCustomDraft(formatCustomModelsText(settings.customModels))
   }, [settings.customModels])
 
-  const extId = agent.id as ExternalAgentId
   const efforts = agent.reasoning?.efforts ?? []
   const models = useMemo(() => {
     if (agent.models.length > 0) return agent.models
@@ -173,7 +175,7 @@ function AgentConfigCard({
   }, [agent.models, t])
 
   return (
-    <article className={css.card}>
+    <article className={css.card} data-external-agent={agent.id}>
       <div className={css.cardHeader}>
         <div className={css.cardTitleGroup}>
           <h3 className={css.cardTitle}>{agent.label}</h3>
@@ -200,6 +202,9 @@ function AgentConfigCard({
         )}
         {!agent.available && (
           <span className={css.fieldHint}>{t('settingsNotInstalledHint', { command: agent.command })}</span>
+        )}
+        {agent.probeError !== undefined && (
+          <span className={css.errorText}>{t('settingsProbeFailedHint', { message: agent.probeError })}</span>
         )}
       </div>
 
@@ -274,9 +279,6 @@ function AgentConfigCard({
           </button>
         </div>
       </div>
-
-      {/* Keep reference to extId to verify per-card identity in DOM inspections. */}
-      <span data-external-agent={extId} hidden />
     </article>
   )
 }
@@ -285,19 +287,40 @@ export function ExternalAgentsSettingsIcon({ size }: PropsRuntime<'settings.sect
   return <IconAgentPresetOutlineRegular size={size} />
 }
 
+function draftFromHostTools(tools: readonly HostToolOption[]): Record<string, boolean> {
+  const draft: Record<string, boolean> = {}
+  for (const tool of tools) draft[tool.name] = tool.enabled
+  return draft
+}
+
 export function ExternalAgentsSettings({
   fetchCatalog,
   refreshQuota,
   fetchConfig,
+  fetchHostTools,
   updateConfig,
   t,
 }: ExternalAgentsSettingsProps) {
   const [agents, setAgents] = useState<readonly AgentDescriptor[]>([])
-  const [config, setConfig] = useState<ExternalAgentsConfigSnapshot>({ defaultAgent: 'native', agents: {} })
+  const [config, setConfig] = useState<ExternalAgentsConfigSnapshot>({ defaultAgent: 'native', agents: {}, hostTools: {} })
+  const [hostTools, setHostTools] = useState<readonly HostToolOption[]>([])
+  const [hostToolDraft, setHostToolDraft] = useState<Record<string, boolean>>({})
   const [refreshingTarget, setRefreshingTarget] = useState<'all' | ExternalAgentId | null>(null)
   const [savingTarget, setSavingTarget] = useState<string | null>(null)
   const [savedTarget, setSavedTarget] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [hostToolsError, setHostToolsError] = useState<string | null>(null)
+
+  const loadHostTools = useCallback(async () => {
+    try {
+      const tools = await fetchHostTools()
+      setHostTools(tools)
+      setHostToolDraft(draftFromHostTools(tools))
+      setHostToolsError(null)
+    } catch (err) {
+      setHostToolsError(t('settingsHostToolsLoadError', { message: err instanceof Error ? err.message : String(err) }))
+    }
+  }, [fetchHostTools, t])
 
   const loadAll = useCallback(async () => {
     try {
@@ -308,7 +331,8 @@ export function ExternalAgentsSettings({
     } catch (err) {
       setError(t('settingsLoadError', { message: err instanceof Error ? err.message : String(err) }))
     }
-  }, [fetchCatalog, fetchConfig, t])
+    await loadHostTools()
+  }, [fetchCatalog, fetchConfig, loadHostTools, t])
 
   useEffect(() => {
     void loadAll()
@@ -354,6 +378,27 @@ export function ExternalAgentsSettings({
       const catalogItems = await fetchCatalog().catch(() => agents)
       setAgents(catalogItems)
       markSaved(agentId)
+    }).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : String(err))
+    }).finally(() => {
+      setSavingTarget(null)
+    })
+  }
+
+  const handleSaveHostTools = (): void => {
+    setSavingTarget('hostTools')
+    setError(null)
+    const overrides: Record<string, boolean> = {}
+    for (const tool of hostTools) {
+      const draft = hostToolDraft[tool.name]
+      if (draft !== undefined && draft !== tool.isDefault) overrides[tool.name] = draft
+    }
+    void updateConfig({ hostTools: overrides }).then(async (next) => {
+      setConfig(next)
+      const tools = await fetchHostTools().catch(() => hostTools)
+      setHostTools(tools)
+      setHostToolDraft(draftFromHostTools(tools))
+      markSaved('hostTools')
     }).catch((err: unknown) => {
       setError(err instanceof Error ? err.message : String(err))
     }).finally(() => {
@@ -408,6 +453,61 @@ export function ExternalAgentsSettings({
             </select>
           </div>
         </div>
+      </div>
+
+      <div className={css.card}>
+        <div className={css.cardHeader}>
+          <div className={css.cardTitleGroup}>
+            <h3 className={css.cardTitle}>{t('settingsHostToolsTitle')}</h3>
+            <span className={css.badge}>{t('settingsHostToolsCount', { count: hostTools.length })}</span>
+          </div>
+          <div className={css.hostToolsActions}>
+            {savedTarget === 'hostTools' && <span className={css.saveStatus}>{t('settingsSaved')}</span>}
+            <button
+              type="button"
+              className={`${css.button} ${css.buttonSmall}`}
+              disabled={savingTarget === 'hostTools' || hostTools.length === 0}
+              onClick={handleSaveHostTools}
+            >
+              {savingTarget === 'hostTools' ? t('settingsHostToolsSaving') : t('settingsHostToolsSave')}
+            </button>
+          </div>
+        </div>
+        <p className={css.fieldHint}>{t('settingsHostToolsHint')}</p>
+        {hostToolsError !== null && <p className={css.errorText} role="alert">{hostToolsError}</p>}
+        {hostToolsError !== null
+          ? null
+          : hostTools.length === 0
+            ? <span className={css.fieldHint}>{t('settingsHostToolsEmpty')}</span>
+            : (
+              <ul className={css.hostToolList}>
+                {hostTools.map(tool => (
+                  <li key={tool.name} className={css.hostToolItem}>
+                    <label className={css.hostToolLabel}>
+                      <input
+                        type="checkbox"
+                        className={css.checkbox}
+                        checked={hostToolDraft[tool.name] ?? tool.enabled}
+                        disabled={savingTarget === 'hostTools'}
+                        onChange={(event) => {
+                          const checked = event.target.checked
+                          setHostToolDraft(prev => ({ ...prev, [tool.name]: checked }))
+                        }}
+                      />
+                      <span className={css.hostToolCopy}>
+                        <span className={css.hostToolName}>
+                          {tool.name}
+                          {tool.isDefault && <span className={css.badge}>{t('settingsHostToolsDefaultBadge')}</span>}
+                        </span>
+                        {tool.description !== '' && (
+                          <span className={css.hostToolDescription}>{tool.description}</span>
+                        )}
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
       </div>
 
       {externalAgents.map((agent) => {

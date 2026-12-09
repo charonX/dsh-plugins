@@ -1,11 +1,3 @@
-/**
- * Windows Wi-Fi driver using `netsh wlan` and PowerShell NetAdapter/NetIP cmdlets.
- * Supports multiple wireless adapters, English and Simplified Chinese `netsh` output,
- * and UTF-8 encoding for non-ASCII adapter/SSID names.
- *
- * @module @charonx/dsh-system-dashboard/wifi/windows
- */
-
 import { execFile } from 'node:child_process'
 import os from 'node:os'
 import { promisify } from 'node:util'
@@ -139,9 +131,6 @@ export function parseNetshWlanInterfacesList(output: string): NetshInterfacesInf
   return blocks
 }
 
-/**
- * Pick the best matching interface block from `netsh wlan show interfaces`.
- */
 export function selectBestNetshInterface(
   blocks: readonly NetshInterfacesInfo[],
   preferredName?: string | null,
@@ -280,7 +269,6 @@ export function parseWindowsWifiAdaptersList(jsonText: string): WindowsNetAdapte
       })
     }
 
-    // Score adapters: connected physical > powered-on physical > disabled physical > virtual
     const score = (a: WindowsNetAdapterInfo): number => {
       let s = 0
       if (!isVirtualWifiDescription(a.description, a.name)) s += 100
@@ -401,14 +389,34 @@ async function runWinPowerShell(script: string, timeout = 5000): Promise<string>
   return stdout
 }
 
+/**
+ * Decode `netsh` bytes that follow the Windows console code page, not the process locale.
+ *
+ * UTF-8 wins when the bytes are valid UTF-8; otherwise the text is a legacy code
+ * page (CP936 on zh-CN, CP437 on en-US), where GBK covers the CJK range and latin1
+ * keeps undecodable bytes readable instead of throwing.
+ * @param bytes - raw process output.
+ * @returns decoded text.
+ */
+export function decodeConsoleOutput(bytes: Uint8Array): string {
+  for (const encoding of ['utf-8', 'gbk']) {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    } catch {
+      continue
+    }
+  }
+  return new TextDecoder('latin1').decode(bytes)
+}
+
 async function runNetsh(args: readonly string[], timeout = 5000): Promise<string> {
-  // Run netsh via PowerShell with UTF-8 OutputEncoding so non-ASCII SSIDs never garble in CP936/CP437
+  // netsh prints in the console code page; PowerShell with UTF-8 OutputEncoding keeps non-ASCII SSIDs intact.
   const escaped = args.map(a => `'${escapePowerShellSingleQuote(a)}'`).join(' ')
   try {
     return await runWinPowerShell(`& netsh.exe ${escaped}`, timeout)
   } catch {
-    const { stdout } = await execFileAsync('netsh', [...args], { timeout })
-    return stdout
+    const { stdout } = await execFileAsync('netsh', [...args], { timeout, encoding: 'buffer' }) as unknown as { stdout: Buffer }
+    return decodeConsoleOutput(stdout)
   }
 }
 
@@ -428,7 +436,6 @@ export class WindowsWifiDriver implements WifiDriver {
       }
     }
 
-    // 1. Check `netsh wlan show interfaces` first because it directly exposes connected WLAN interfaces
     try {
       const out = await runNetsh(['wlan', 'show', 'interfaces'])
       const blocks = parseNetshWlanInterfacesList(out)
@@ -440,10 +447,8 @@ export class WindowsWifiDriver implements WifiDriver {
         }
       }
     } catch {
-      // ignore
     }
 
-    // 2. Also inspect PowerShell Get-NetAdapter (picks up disabled or secondary Wi-Fi adapters)
     try {
       const out = await runWinPowerShell(
         "Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'Wi-Fi|Wireless|WLAN|802\\.11' -or $_.Name -match 'Wi-Fi|WLAN' } | ForEach-Object { [pscustomobject]@{ Name = $_.Name; InterfaceDescription = $_.InterfaceDescription; Status = \"$($_.Status)\"; AdminStatus = \"$($_.AdminStatus)\"; MediaConnectionState = \"$($_.MediaConnectionState)\" } } | ConvertTo-Json -Compress",
@@ -458,7 +463,6 @@ export class WindowsWifiDriver implements WifiDriver {
         for (const a of adapters) push(a.name)
       }
     } catch {
-      // ignore
     }
 
     return ordered
@@ -476,7 +480,6 @@ export class WindowsWifiDriver implements WifiDriver {
       const profiles = parseNetshWlanProfiles(out)
       if (profiles.length > 0) return profiles
     } catch {
-      // fallback without interface filter
     }
     try {
       const out = await runNetsh(['wlan', 'show', 'profiles'])
@@ -489,7 +492,6 @@ export class WindowsWifiDriver implements WifiDriver {
   async setPower(iface: string, on: boolean): Promise<void> {
     if (!this.isSupported) throw new Error('Windows Wi-Fi control requires Windows')
 
-    // 1. Primary: WinRT Radio API (toggles Wi-Fi software radio without requiring Administrator UAC)
     let winRtError: unknown
     try {
       await runWinPowerShellEncoded(buildWinRtWifiRadioScript(on, iface), 10000)
@@ -498,16 +500,13 @@ export class WindowsWifiDriver implements WifiDriver {
       winRtError = err
     }
 
-    // 2. Fallback: netsh interface admin state (requires Administrator privileges)
     const state = on ? 'enabled' : 'disabled'
     try {
       await runNetsh(['interface', 'set', 'interface', `name=${iface}`, `admin=${state}`], 8000)
       return
     } catch {
-      // fallback to PowerShell NetAdapter cmdlet
     }
 
-    // 3. Fallback: PowerShell Disable/Enable-NetAdapter (requires Administrator privileges)
     const cmdlet = on ? 'Enable-NetAdapter' : 'Disable-NetAdapter'
     try {
       await runWinPowerShell(`${cmdlet} -Name '${escapePowerShellSingleQuote(iface)}' -Confirm:$false`, 8000)
@@ -578,7 +577,6 @@ export class WindowsWifiDriver implements WifiDriver {
     const wlan = exactBlock ?? parseNetshWlanInterfaces(netshOut, iface)
     const effectiveIface = wlan.interfaceName ?? iface
 
-    // If `netsh` matched a different interface name than `iface` (e.g. caller passed stale name), re-read its IP
     let ip = parseWindowsIpConfig(ipJson)
     if (effectiveIface.toLowerCase() !== iface.toLowerCase()) {
       const qEffective = escapePowerShellSingleQuote(effectiveIface)
@@ -590,7 +588,6 @@ export class WindowsWifiDriver implements WifiDriver {
 
     const adapter = parseWindowsAdapterStatus(adapterJson)
 
-    // Never report `power: 'off'` when `netsh` directly confirms the WLAN interface is connected and radio is not off
     let power: WifiPowerState
     if (wlan.radioOff) {
       power = 'off'

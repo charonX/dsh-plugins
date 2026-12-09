@@ -1,13 +1,3 @@
-/**
- * Model catalog reads and selection resolution.
- *
- * The catalog is the Host's own provider directory: this plugin never adds or
- * edits providers, it only lists what the Host already serves and says which
- * routes can turn thinking off.
- *
- * @module dsh-immersive-translate/models
- */
-
 import type { LlmModelInfo, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type {
   ModelView,
@@ -18,18 +8,6 @@ import type {
   TranslatePrefs,
 } from './shared/api.js'
 
-/**
- * List every advertised provider and its models.
- *
- * Only what the selector draws is read: the catalog is two adapter calls per
- * provider (`listProviders`, `listModels`). The reasoning metadata is deliberately
- * not resolved here - selection is the engine's business (`preferNoThinking`
- * reads it at call time) and resolving it per model made `/api/state` wait on a
- * round trip for every model the reader would never pick.
- * @param llm - Host LLM runtime.
- * @param signal - optional cancellation for adapter-owned catalog lookups.
- * @returns provider groups in registration order, each with at least one model.
- */
 export async function listCatalog(llm: LlmRuntime, signal?: AbortSignal): Promise<ProviderGroupView[]> {
   const groups: ProviderGroupView[] = []
   for (const provider of llm.listProviders()) {
@@ -50,17 +28,6 @@ export async function listCatalog(llm: LlmRuntime, signal?: AbortSignal): Promis
   return groups
 }
 
-/**
- * Pick the effective route from the three inputs the Host can supply.
- *
- * Precedence: an explicit override wins, then the Session's own recorded
- * selection, then the Host default for sessions without one.
- * @param override - preferences naming a route explicitly, when the reader
- *   turned following off.
- * @param sessionSelection - the bound Session's recorded selection, if any.
- * @param defaultSelection - the Host default selection, if any.
- * @returns the winning selection together with the rule that produced it.
- */
 export function resolveSelection(
   override: SelectionView | undefined,
   sessionSelection: SelectionView | undefined,
@@ -77,22 +44,12 @@ export function resolveSelection(
   return { source: null, selection: null }
 }
 
-/**
- * Read the route the reader pinned, when following is off.
- * @param prefs - stored preferences.
- * @returns the pinned route, or undefined when following the Host default.
- */
 export function overrideOf(prefs: TranslatePrefs): SelectionView | undefined {
   if (prefs.followDefaultModel) return undefined
   if (prefs.provider === undefined || prefs.model === undefined) return undefined
   return { provider: prefs.provider, model: prefs.model }
 }
 
-/**
- * Narrow an arbitrary projection value into a selection.
- * @param value - `modelSelection` projection value read from a Session.
- * @returns the newest recorded selection, or undefined.
- */
 export function selectionOfProjection(value: unknown): SelectionView | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const state = value as Record<string, unknown>

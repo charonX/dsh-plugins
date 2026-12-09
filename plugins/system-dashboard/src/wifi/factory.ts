@@ -1,9 +1,3 @@
-/**
- * Platform factory for selecting the active OS Wi-Fi driver.
- *
- * @module @charonx/dsh-system-dashboard/wifi/factory
- */
-
 import os from 'node:os'
 import { DarwinWifiDriver } from './darwin.js'
 import { LinuxWifiDriver } from './linux.js'
