@@ -214,3 +214,54 @@ describe('AC-1c configurable main session (mainSessionId)', () => {
     }
   })
 })
+
+describe('AC-1d pinning through the remote entry point', () => {
+  it('pins an existing session, survives a reload, rejects unknown ids, and unpins back to the synthesized anchor', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const projectRoot = join(fixture.homeRepoRoot, 'repos', 'pinned-project')
+      mkdirSync(projectRoot, { recursive: true })
+      await (await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>('session-pinned'),
+        meta: { cwd: projectRoot },
+      })).dispose()
+
+      const handle = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+      })
+      const initial = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      expect(initial.pinned).toBe(false)
+
+      const pinned = await fixture.ctx.dshManagerSteward.setMainSession({ sessionId: 'session-pinned' })
+      expect(pinned.main?.sessionId).toBe('session-pinned')
+      expect(pinned.main?.cwd).toBe(projectRoot)
+      expect(pinned.main?.pinned).toBe(true)
+      expect(fixture.workspaceAttachments).toContainEqual({
+        workspacePath: projectRoot,
+        sessionId: 'session-pinned',
+      })
+
+      await expect(
+        fixture.ctx.dshManagerSteward.setMainSession({ sessionId: 'session-missing' }),
+      ).rejects.toThrow(/does not exist/)
+      expect((await fixture.ctx.dshManagerSteward.status()).main?.sessionId).toBe('session-pinned')
+      await handle.dispose()
+
+      const reloaded = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+      })
+      const afterReload = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      expect(afterReload.sessionId).toBe('session-pinned')
+      expect(afterReload.pinned).toBe(true)
+
+      const cleared = await fixture.ctx.dshManagerSteward.setMainSession({ sessionId: null })
+      expect(cleared.main?.pinned).toBe(false)
+      expect(cleared.main?.cwd).toBe(fixture.homeRepoRoot)
+      expect(cleared.main?.sessionId).not.toBe('session-pinned')
+      console.log(`PASS AC-1d main-session-pin-rpc pinned=${String(pinned.main?.sessionId)}`)
+      await reloaded.dispose()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+})

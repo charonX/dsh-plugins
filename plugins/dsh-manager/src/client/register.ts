@@ -38,6 +38,14 @@ export function registerUi(ctx: ClientContext): void {
       const result = await dsh.ensureMainSession()
       return result.ok ? result.value : undefined
     },
+    listSessions: async () => {
+      const result = await dsh.listSessions()
+      return result.ok ? result.value.sessions : []
+    },
+    setMainSession: async (sessionId) => {
+      const result = await dsh.setMainSession({ sessionId })
+      return result.ok
+    },
     openSession,
   }
 

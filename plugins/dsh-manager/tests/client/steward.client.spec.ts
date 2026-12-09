@@ -13,6 +13,7 @@ function statusOf(overrides: Partial<StewardStatusView> = {}): StewardStatusView
       sessionId: 'steward-main-1',
       cwd: '/tmp/home-repos',
       createdAt: 1_700_000_000_000,
+      pinned: true,
       status: 'idle',
     },
     dispatches: [
@@ -53,12 +54,23 @@ describe('minimal StewardPage client slot', () => {
         main: { kind: 'keyed', scope: 'root' },
         'sidebar.panellist': { kind: 'list', scope: 'root' },
       })
+      const listSessions = vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          sessions: [
+            { sessionId: 'session-knowledge', title: 'Knowledge notes', cwd: '/tmp/kb', createdAt: 2, workspacePath: '/tmp/kb' },
+          ],
+        },
+      })
+      const setMainSession = vi.fn().mockResolvedValue({ ok: true, value: { main: statusOf().main } })
       runtime.remote.provideNamespaces({
         dshManager: {
           status: vi.fn().mockResolvedValue({ ok: true, value: statusOf() }),
           ensureMainSession: vi.fn().mockResolvedValue({ ok: true, value: statusOf().main }),
           listDispatches: vi.fn().mockResolvedValue({ ok: true, value: { dispatches: statusOf().dispatches } }),
           readCoreMemory: vi.fn().mockResolvedValue({ ok: true, value: statusOf().memory }),
+          listSessions,
+          setMainSession,
         },
       })
       await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace'], apply: registerUi })
@@ -81,6 +93,28 @@ describe('minimal StewardPage client slot', () => {
       const openDispatchBtn = view.view.getByRole('button', { name: 'Open Session' })
       fireEvent.click(openDispatchBtn)
       expect(openSession).toHaveBeenCalledWith('steward-task-1')
+
+      await vi.waitFor(() => {
+        expect(listSessions).toHaveBeenCalled()
+      })
+      const select = view.container.querySelector<HTMLSelectElement>('#dsh-steward-pin-select')
+      expect(select).not.toBeNull()
+      await vi.waitFor(() => {
+        expect(select?.options.length).toBe(2)
+      })
+      fireEvent.change(select as HTMLSelectElement, { target: { value: 'session-knowledge' } })
+      fireEvent.click(view.view.getByRole('button', { name: 'Set as Steward' }))
+      await vi.waitFor(() => {
+        expect(setMainSession).toHaveBeenCalledWith({ sessionId: 'session-knowledge' })
+      })
+
+      await vi.waitFor(() => {
+        expect((select as HTMLSelectElement).disabled).toBe(false)
+      })
+      fireEvent.click(view.view.getByRole('button', { name: 'Back to automatic anchor' }))
+      await vi.waitFor(() => {
+        expect(setMainSession).toHaveBeenCalledWith({ sessionId: null })
+      })
     } finally {
       await runtime.dispose()
     }

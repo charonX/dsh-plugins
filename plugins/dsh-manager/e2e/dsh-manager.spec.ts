@@ -54,6 +54,9 @@ test('minimalist Steward single page renders cleanly with zero console errors an
   await expect(page.locator('#dsh-steward-dispatches-card')).toBeVisible()
   await expect(page.locator('#dsh-steward-memory-card')).toBeVisible()
   await expect(page.locator('#dsh-steward-open-main')).toBeVisible()
+  await expect(page.locator('#dsh-steward-pin-select')).toBeVisible()
+  await expect(page.locator('#dsh-steward-pin-apply')).toBeDisabled()
+  await expect(page.locator('#dsh-steward-pin-reload')).toBeEnabled()
 
   await expect(page.locator('#dsh-manager-tab-board')).toHaveCount(0)
   await expect(page.locator('#dsh-manager-tab-team')).toHaveCount(0)

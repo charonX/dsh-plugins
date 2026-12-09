@@ -14,12 +14,41 @@ import {
   StewardMemoryStore,
 } from './memory.ts'
 import { createReportBackTool, createSessionBridgeTools, SessionBridge } from './session-bridge.ts'
-import type { CoreMemoryView, DispatchView, MainSessionView, StewardStatusView } from './wire-types.ts'
+import { getOptionalService } from './optional-service.ts'
+import type {
+  CoreMemoryView,
+  DispatchView,
+  MainSessionView,
+  SessionCandidateView,
+  StewardStatusView,
+} from './wire-types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     dshManagerSteward: DshManagerSteward
   }
+}
+
+interface SessionPersistenceLike {
+  list(): Promise<readonly {
+    readonly header: {
+      readonly id: string
+      readonly cwd?: string
+      readonly createdAt: number
+      readonly origin?: string
+    }
+  }[]>
+}
+
+interface ProjectionCacheLike {
+  cachedSnapshot(
+    header: unknown,
+    keys?: readonly string[],
+  ): { readonly values?: { readonly title?: { readonly title?: unknown } } } | undefined
+}
+
+interface WorkspaceListLike {
+  list(): readonly { readonly path: string; readonly sessionIds: readonly string[] }[]
 }
 
 export interface StewardConfig {
@@ -172,8 +201,52 @@ export class DshManagerSteward extends TypertRemoteService {
       sessionId: record.sessionId,
       cwd: record.cwd,
       createdAt: record.createdAt,
+      pinned: record.pinned,
       status: 'offline',
     }
+  }
+
+  @Remote
+  async listSessions(): Promise<{ readonly sessions: readonly SessionCandidateView[] }> {
+    return { sessions: await this.sessionCandidates() }
+  }
+
+  @Remote
+  async setMainSession(input: { readonly sessionId?: string | null }): Promise<{ readonly main?: MainSessionView }> {
+    if (this.mainManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const requested = input?.sessionId?.trim() ?? ''
+    if (requested === '') await this.mainManager.clearPin()
+    else await this.mainManager.pinTo(requested)
+    const main = this.mainManager.view()
+    return main === undefined ? {} : { main }
+  }
+
+  private async sessionCandidates(): Promise<readonly SessionCandidateView[]> {
+    const persistence = getOptionalService<SessionPersistenceLike>(this.ctx, 'sessionPersistence')
+    if (persistence === undefined) return []
+    const snapshots = await persistence.list()
+    const workspaceBySession = new Map<string, string>()
+    for (const workspace of getOptionalService<WorkspaceListLike>(this.ctx, 'workspaceRegistry')?.list?.() ?? []) {
+      for (const sessionId of workspace.sessionIds) workspaceBySession.set(sessionId, workspace.path)
+    }
+    const cache = getOptionalService<ProjectionCacheLike>(this.ctx, 'sessionProjectionCache')
+    const rows: SessionCandidateView[] = []
+    for (const { header } of snapshots) {
+      if (header.origin === 'subagent') continue
+      const title = cache?.cachedSnapshot?.(header, ['title'])?.values?.title?.title
+      const workspacePath = workspaceBySession.get(header.id)
+      rows.push({
+        sessionId: header.id,
+        ...(typeof title === 'string' && title !== '' ? { title } : {}),
+        cwd: header.cwd ?? '',
+        createdAt: header.createdAt,
+        ...(workspacePath === undefined ? {} : { workspacePath }),
+      })
+    }
+    rows.sort((left, right) => right.createdAt - left.createdAt)
+    return rows.slice(0, 100)
   }
 
   @Remote
