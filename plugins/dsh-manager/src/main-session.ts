@@ -23,6 +23,17 @@ interface SessionTitleServiceLike {
   rename?: (session: Session, title: string) => unknown
 }
 
+interface WorkspaceLike {
+  readonly path?: string
+  attachSession?(sessionId: SessionId): Promise<void>
+}
+
+interface WorkspaceRegistryLike {
+  resolveByPath?(path: string): Promise<WorkspaceLike | undefined>
+  create?(path: string, title?: string): Promise<WorkspaceLike>
+  list?(): readonly WorkspaceLike[]
+}
+
 export function resolveAgentModelOptions(
   ctx: Context,
   override?: { readonly provider?: string | undefined; readonly model?: string | undefined },
@@ -58,6 +69,31 @@ function isSessionNotFoundError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   if (error.name === 'SessionPersistenceNotFoundError') return true
   return /\bnot found\b/i.test(error.message)
+}
+
+/**
+ * Best-effort: make the main Session a member of the Workspace whose directory
+ * is its cwd, so workspace-scoped consumers (IM session binding, sidebar
+ * grouping) can see it. A Session created through `agents.create` is never
+ * attached on its own, and `attachSession` rejects a cwd that differs from the
+ * Workspace path, so an unregistered cwd first gets a Workspace of its own.
+ */
+async function attachSessionToWorkspace(ctx: Context, sessionId: string, cwd: string): Promise<void> {
+  const registry = getOptionalService<WorkspaceRegistryLike>(ctx, 'workspaceRegistry')
+  if (registry === undefined) return
+  try {
+    let workspace = registry.resolveByPath === undefined ? undefined : await registry.resolveByPath(cwd)
+    if (workspace === undefined && registry.list !== undefined) {
+      workspace = registry.list().find(item => item.path === cwd)
+    }
+    if (workspace === undefined && registry.create !== undefined) {
+      workspace = await registry.create(cwd)
+    }
+    await workspace?.attachSession?.(brandString<SessionId>(sessionId))
+  } catch (error) {
+    const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+    logger?.warn?.(`dsh-manager: could not attach main session ${sessionId} to workspace '${cwd}': ${String(error)}`)
+  }
 }
 
 export class MainSessionManager {
@@ -130,12 +166,20 @@ export class MainSessionManager {
     if (agents === undefined) {
       throw new Error('dsh-manager: agents service is unavailable')
     }
-    const existing = this.getRecord()
     const agentOptions = resolveAgentModelOptions(this.ctx)
+    const existing = this.getRecord()
+    if (existing !== undefined && existing.cwd !== this.homeRepoRoot) {
+      const reanchored = await this.reanchor(agents, existing, agentOptions)
+      await attachSessionToWorkspace(this.ctx, reanchored.sessionId, reanchored.cwd)
+      return reanchored
+    }
     if (existing !== undefined) {
       const targetId = brandString<SessionId>(existing.sessionId)
       const alreadyLive = agents.get(targetId)
-      if (alreadyLive !== undefined) return existing
+      if (alreadyLive !== undefined) {
+        await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
+        return existing
+      }
       try {
         const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
         if (this.disposed) {
@@ -143,6 +187,7 @@ export class MainSessionManager {
           throw new Error('dsh-manager: steward service is disposed')
         }
         this.trackHandle(resumed)
+        await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
         return existing
       } catch (error) {
         if (!isSessionNotFoundError(error)) throw error
@@ -158,6 +203,7 @@ export class MainSessionManager {
       }
       applySessionTitle(this.ctx, recreated.agent.session, MAIN_SESSION_TITLE)
       this.trackHandle(recreated)
+      await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
       return existing
     }
 
@@ -182,6 +228,51 @@ export class MainSessionManager {
       updatedAt: now,
     }
     await this.domain.table('main').put(MAIN_RECORD_KEY, record)
+    await attachSessionToWorkspace(this.ctx, sessionId, record.cwd)
+    return record
+  }
+
+  /**
+   * Re-anchor the single main Session when the configured workspace root moves.
+   * The previous Session is left in persistence (still openable), only the
+   * anchor record and therefore the main Session identity change.
+   */
+  private async reanchor(
+    agents: Context['agents'],
+    existing: MainSessionRecord,
+    agentOptions: AgentOptions,
+  ): Promise<MainSessionRecord> {
+    const tracked = this.liveHandle
+    if (tracked !== undefined && tracked.agent.id === existing.sessionId) {
+      this.liveHandle = undefined
+      await tracked.dispose().catch(() => {})
+    }
+    const sessionId = brandString<SessionId>(`steward-main-${randomUUID()}`)
+    const created = await agents.create({
+      sessionId,
+      agentOptions,
+      meta: { cwd: this.homeRepoRoot },
+    })
+    if (this.disposed) {
+      await created.dispose().catch(() => {})
+      throw new Error('dsh-manager: steward service is disposed')
+    }
+    applySessionTitle(this.ctx, created.agent.session, MAIN_SESSION_TITLE)
+    this.trackHandle(created)
+    const now = Date.now()
+    const record: MainSessionRecord = {
+      id: MAIN_RECORD_ID,
+      sessionId,
+      cwd: this.homeRepoRoot,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await this.domain.table('main').put(MAIN_RECORD_KEY, record)
+    const logger = (this.ctx as unknown as { logger?: { info?: (message: string) => void } }).logger
+    logger?.info?.(
+      `dsh-manager: re-anchored Steward Main from '${existing.cwd}' (${existing.sessionId}) `
+      + `to '${record.cwd}' (${record.sessionId})`,
+    )
     return record
   }
 

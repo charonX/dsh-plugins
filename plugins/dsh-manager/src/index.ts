@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -24,15 +24,22 @@ declare module '@deepseek-ai/cordis' {
 
 export interface StewardConfig {
   homeRepoRoot?: string
+  memoryRoot?: string
   memoryBudgetBytes?: number
   requireCoreMemoryApproval?: boolean
 }
 
 export const StewardConfig: z<StewardConfig> = z.object({
   homeRepoRoot: z.string(),
+  memoryRoot: z.string(),
   memoryBudgetBytes: z.natural(),
   requireCoreMemoryApproval: z.boolean(),
 })
+
+function configuredPath(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim()
+  return resolve(trimmed === undefined || trimmed === '' ? fallback : trimmed)
+}
 
 export class DshManagerSteward extends TypertRemoteService {
   static inject = ['storageDomain']
@@ -41,13 +48,15 @@ export class DshManagerSteward extends TypertRemoteService {
 
   private domain?: Domain<typeof stewardDomain>
   private homeRepoRoot: string
+  private memoryRoot: string
   private mainManager?: MainSessionManager
   private memoryStore?: StewardMemoryStore
   private bridge?: SessionBridge
 
   constructor(ctx: Context, private readonly config: StewardConfig) {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
-    this.homeRepoRoot = resolve(config.homeRepoRoot ?? process.cwd())
+    this.homeRepoRoot = configuredPath(config.homeRepoRoot, process.cwd())
+    this.memoryRoot = configuredPath(config.memoryRoot, join(this.homeRepoRoot, 'memory'))
   }
 
   protected async [Service.init](): Promise<void> {
@@ -57,7 +66,7 @@ export class DshManagerSteward extends TypertRemoteService {
 
     const mainManager = new MainSessionManager(this.ctx, domain, this.homeRepoRoot)
     const memoryStore = new StewardMemoryStore(
-      this.homeRepoRoot,
+      this.memoryRoot,
       this.config.memoryBudgetBytes ?? DEFAULT_MEMORY_BUDGET_BYTES,
       this.config.requireCoreMemoryApproval ?? true,
     )
@@ -138,7 +147,7 @@ export class DshManagerSteward extends TypertRemoteService {
       ...(main === undefined ? {} : { main }),
       dispatches: this.bridge?.listViews() ?? [],
       memory: this.memoryStore?.readCoreView() ?? {
-        path: `${this.homeRepoRoot}/memory/MEMORY.md`,
+        path: join(this.memoryRoot, 'MEMORY.md'),
         content: '',
         bytes: 0,
         truncated: false,

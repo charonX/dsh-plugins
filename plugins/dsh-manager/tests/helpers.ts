@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -29,6 +29,9 @@ export interface HarnessFixture {
   readonly createdSessions: string[]
   readonly resumedSessions: string[]
   readonly deliveredImTexts: Array<{ sessionId: string; text: string }>
+  readonly workspaces: Map<string, { readonly path: string; attachSession(sessionId: string): Promise<void> }>
+  readonly workspaceAttachments: Array<{ workspacePath: string; sessionId: string }>
+  readonly createdWorkspaces: string[]
   approvalOutcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
   readonly approvalRequests: Array<{ toolName: string; reason?: string }>
   dispose(): Promise<void>
@@ -78,6 +81,9 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
   const resumedSessions: string[] = []
   const deliveredImTexts: Array<{ sessionId: string; text: string }> = []
   const approvalRequests: Array<{ toolName: string; reason?: string }> = []
+  const workspaceAttachments: Array<{ workspacePath: string; sessionId: string }> = []
+  const createdWorkspaces: string[] = []
+  const workspaces = new Map<string, { readonly path: string; attachSession(sessionId: string): Promise<void> }>()
   let approvalOutcome: HarnessFixture['approvalOutcome'] = 'allowed-once'
 
   const createDriver = async (sessionId: SessionId, cwd: string): Promise<FakeAgentDriver> => {
@@ -182,6 +188,33 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     },
   } as never)
 
+  const workspaceAt = (path: string): { readonly path: string; attachSession(sessionId: string): Promise<void> } => ({
+    path,
+    async attachSession(sessionId: string) {
+      if (workspaceAttachments.some(item => item.workspacePath === path && item.sessionId === sessionId)) return
+      const header = ctx.sessions.get(sessionId as never)?.header as { cwd?: string } | undefined
+      if (header?.cwd === undefined || resolve(header.cwd) !== resolve(path)) {
+        throw new Error(`cannot attach session '${sessionId}' to workspace '${path}': its cwd resolves to '${String(header?.cwd)}'`)
+      }
+      workspaceAttachments.push({ workspacePath: path, sessionId })
+    },
+  })
+
+  ctx.provide('workspaceRegistry' as never, {
+    async resolveByPath(path: string) {
+      return workspaces.get(path)
+    },
+    async create(path: string) {
+      if (!workspaces.has(path)) createdWorkspaces.push(path)
+      const workspace = workspaceAt(path)
+      workspaces.set(path, workspace)
+      return workspace
+    },
+    list() {
+      return [...workspaces.values()]
+    },
+  } as never)
+
   ctx.provide('dshIm' as never, {
     async deliverSessionText(sessionId: string, text: string) {
       deliveredImTexts.push({ sessionId, text })
@@ -207,6 +240,9 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     createdSessions,
     resumedSessions,
     deliveredImTexts,
+    workspaces,
+    workspaceAttachments,
+    createdWorkspaces,
     get approvalOutcome() {
       return approvalOutcome
     },

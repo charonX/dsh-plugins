@@ -92,3 +92,29 @@ describe('AC-2 home-repos memory isolation, search, and budget truncation', () =
     }
   })
 })
+
+describe('AC-2b configurable memory root', () => {
+  it('reads MEMORY.md from memoryRoot instead of the homeRepoRoot default', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const customMemory = join(fixture.homeRepoRoot, 'custom-memory')
+      mkdirSync(join(customMemory, 'topics'), { recursive: true })
+      writeFileSync(join(customMemory, 'MEMORY.md'), 'CUSTOM_MEMORY_ROOT\n', 'utf8')
+
+      const handle = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        memoryRoot: customMemory,
+      })
+      await fixture.ctx.dshManagerSteward.ensureMainSession()
+
+      const view = await fixture.ctx.dshManagerSteward.readCoreMemory()
+      expect(view.path).toBe(join(customMemory, 'MEMORY.md'))
+      expect(view.content).toContain('CUSTOM_MEMORY_ROOT')
+      expect(view.path).not.toBe(join(fixture.homeRepoRoot, 'memory', 'MEMORY.md'))
+      console.log(`PASS AC-2b memory-root-override path=${view.path}`)
+      await handle.dispose()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+})
