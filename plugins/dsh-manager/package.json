@@ -1,6 +1,6 @@
 {
   "name": "@charonx/dsh-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "description": "Minimalist Steward Hub for DeepSeek Harness: fixed main session, home-repos memory, and cross-session bridge",
