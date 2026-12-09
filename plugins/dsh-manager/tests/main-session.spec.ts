@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import DshManagerSteward from '../src/index.ts'
 import { createStewardTestHarness } from './helpers.ts'
 
@@ -98,6 +100,115 @@ describe('AC-1b main session workspace attachment', () => {
       expect(status.main?.sessionId).toBe(second.sessionId)
       console.log(`PASS AC-1b main-session-reanchor from=${first.sessionId} to=${second.sessionId}`)
       await secondHandle.dispose()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+})
+
+describe('AC-1c configurable main session (mainSessionId)', () => {
+  it('adopts an existing project session as the steward main session', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const projectRoot = join(fixture.homeRepoRoot, 'repos', 'demo')
+      mkdirSync(projectRoot, { recursive: true })
+      const pinnedId = 'session-project-conversation'
+      const handle = await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>(pinnedId),
+        meta: { cwd: projectRoot },
+      })
+      await handle.dispose()
+
+      const plugin = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        mainSessionId: pinnedId,
+      })
+      const main = await fixture.ctx.dshManagerSteward.ensureMainSession()
+
+      expect(main.sessionId).toBe(pinnedId)
+      expect(main.cwd).toBe(projectRoot)
+      expect(fixture.createdSessions).toEqual([pinnedId])
+      expect(fixture.resumedSessions).toEqual([pinnedId])
+      expect(fixture.createdWorkspaces).toEqual([projectRoot])
+      expect(fixture.workspaceAttachments).toEqual([
+        { workspacePath: projectRoot, sessionId: pinnedId },
+      ])
+      console.log(`PASS AC-1c main-session-pinned session=${pinnedId} cwd=${projectRoot}`)
+      await plugin.dispose()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('does not resume a pinned session that is already live and never closes it on unload', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const liveId = 'session-live-conversation'
+      const live = await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>(liveId),
+        meta: { cwd: fixture.homeRepoRoot },
+      })
+      const plugin = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        mainSessionId: liveId,
+      })
+      const main = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      expect(main.sessionId).toBe(liveId)
+      expect(fixture.resumedSessions).toEqual([])
+      expect(fixture.createdSessions).toEqual([liveId])
+
+      await plugin.dispose()
+      expect(fixture.drivers.has(liveId)).toBe(true)
+      await live.dispose()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('switches the anchor when mainSessionId changes and reports unknown ids', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const firstRoot = join(fixture.homeRepoRoot, 'repos', 'first')
+      const secondRoot = join(fixture.homeRepoRoot, 'repos', 'second')
+      mkdirSync(firstRoot, { recursive: true })
+      mkdirSync(secondRoot, { recursive: true })
+      await (await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>('session-first'),
+        meta: { cwd: firstRoot },
+      })).dispose()
+      await (await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>('session-second'),
+        meta: { cwd: secondRoot },
+      })).dispose()
+
+      const first = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        mainSessionId: 'session-first',
+      })
+      expect((await fixture.ctx.dshManagerSteward.ensureMainSession()).cwd).toBe(firstRoot)
+      await first.dispose()
+
+      const second = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        mainSessionId: 'session-second',
+      })
+      const switched = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      expect(switched.sessionId).toBe('session-second')
+      expect(switched.cwd).toBe(secondRoot)
+      expect(await fixture.ctx.dshManagerSteward.persistedMainCount()).toBe(1)
+      expect(fixture.workspaceAttachments).toContainEqual({
+        workspacePath: secondRoot,
+        sessionId: 'session-second',
+      })
+      await second.dispose()
+
+      const broken = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+        mainSessionId: 'session-does-not-exist',
+      })
+      await expect(fixture.ctx.dshManagerSteward.ensureMainSession()).rejects.toThrow(/does not exist/)
+      await broken.dispose()
+      console.log('PASS AC-1c main-session-pinned-switch')
     } finally {
       await fixture.dispose()
     }

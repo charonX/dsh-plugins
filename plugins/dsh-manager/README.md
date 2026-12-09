@@ -21,7 +21,8 @@ DeepSeek Harness 的**极简管家 Hub**：提供一个固定长期存在的主 
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `homeRepoRoot` | `process.cwd()` | 锚定主 Session 的工作区根目录 |
+| `homeRepoRoot` | `process.cwd()` | 主 Session 的合成锚定根目录（仅在未设置 `mainSessionId` 时决定 cwd） |
+| `mainSessionId` | 未设置 | 把一条已有会话指定为管家主 Session；锚定目录取该会话自身的 cwd，管家因此可以落在任意项目下 |
 | `memoryRoot` | `<homeRepoRoot>/memory` | 长期记忆 Markdown 目录；与主 Session 的锚定目录相互独立，Desktop 下建议显式配置 |
 | `memoryBudgetBytes` | `12288` | 注入主 Session 的 `MEMORY.md` 最大字节预算 |
 | `requireCoreMemoryApproval` | `true` | 修改 `memory/MEMORY.md` 前是否触发原生 `userApproval` |
@@ -31,10 +32,16 @@ DeepSeek Harness 的**极简管家 Hub**：提供一个固定长期存在的主 
 `agents.create` 建出的 Session 不会自动进入 Workspace 注册表，而 IM 会话绑定（`dsh-im` 的 `/session`）只接受已挂在某个 Workspace 下的 Session、或位于 IM 未分组目录的 Session。因此主 Session 在创建/复用后会做一次尽力而为的挂靠：
 
 1. 按 cwd 找已有 Workspace（`resolveByPath` / `list`），
-2. 找不到就用 `homeRepoRoot` 建一个，
+2. 找不到就用锚定目录（会话 cwd 或 `homeRepoRoot`）建一个，
 3. 再 `attachSession`。
 
-挂靠失败只记 warn，不影响主 Session 启动。`homeRepoRoot` 改动后（记录中的 cwd 与配置不一致）会**重新锚定**：用新目录建一条新的 `steward-main-<uuid>` 并更新锚定记录，旧 Session 保留在持久化里仍可打开。
+挂靠失败只记 warn，不影响主 Session 启动。
+
+## 选择主 Session
+
+- **未设置 `mainSessionId`（默认）**：插件合成 `steward-main-<uuid>`，cwd 取 `homeRepoRoot`。`homeRepoRoot` 改动后（记录中的 cwd 与配置不一致）会**重新锚定**：用新目录建一条新 Session 并更新锚定记录，旧 Session 保留在持久化里仍可打开。
+- **设置 `mainSessionId`**：直接接管这条已有会话，锚定目录取它会话头里的 cwd（可指向某个项目仓），并挂到对应 Workspace；`homeRepoRoot` 此时只作为 `memoryRoot` 的默认基准。改动该配置即切换管家会话，记录始终只有一条，旧会话同样保留。
+- 指定的会话不存在时启动会失败并记 warn，而不是悄悄另建一条；已经处于活跃状态的会话不会被插件接管所有权，插件卸载时也不会关闭它。
 
 ## 开发与验证
 

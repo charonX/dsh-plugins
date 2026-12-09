@@ -25,6 +25,7 @@ declare module '@deepseek-ai/cordis' {
 export interface StewardConfig {
   homeRepoRoot?: string
   memoryRoot?: string
+  mainSessionId?: string
   memoryBudgetBytes?: number
   requireCoreMemoryApproval?: boolean
 }
@@ -32,6 +33,7 @@ export interface StewardConfig {
 export const StewardConfig: z<StewardConfig> = z.object({
   homeRepoRoot: z.string(),
   memoryRoot: z.string(),
+  mainSessionId: z.string(),
   memoryBudgetBytes: z.natural(),
   requireCoreMemoryApproval: z.boolean(),
 })
@@ -49,6 +51,7 @@ export class DshManagerSteward extends TypertRemoteService {
   private domain?: Domain<typeof stewardDomain>
   private homeRepoRoot: string
   private memoryRoot: string
+  private mainSessionId: string | undefined
   private mainManager?: MainSessionManager
   private memoryStore?: StewardMemoryStore
   private bridge?: SessionBridge
@@ -57,6 +60,8 @@ export class DshManagerSteward extends TypertRemoteService {
     super(ctx, 'dshManagerSteward', { namespace: 'dshManager' })
     this.homeRepoRoot = configuredPath(config.homeRepoRoot, process.cwd())
     this.memoryRoot = configuredPath(config.memoryRoot, join(this.homeRepoRoot, 'memory'))
+    const pinned = config.mainSessionId?.trim()
+    this.mainSessionId = pinned === undefined || pinned === '' ? undefined : pinned
   }
 
   protected async [Service.init](): Promise<void> {
@@ -64,7 +69,7 @@ export class DshManagerSteward extends TypertRemoteService {
     this.domain = domain
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close steward domain')
 
-    const mainManager = new MainSessionManager(this.ctx, domain, this.homeRepoRoot)
+    const mainManager = new MainSessionManager(this.ctx, domain, this.homeRepoRoot, this.mainSessionId)
     const memoryStore = new StewardMemoryStore(
       this.memoryRoot,
       this.config.memoryBudgetBytes ?? DEFAULT_MEMORY_BUDGET_BYTES,
