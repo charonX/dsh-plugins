@@ -88,11 +88,11 @@ export class StewardMemoryStore {
   readonly logDir: string
 
   constructor(
-    private readonly homeRepoRoot: string,
+    private readonly memoryDirInput: string,
     private readonly budgetBytes = DEFAULT_MEMORY_BUDGET_BYTES,
     private readonly requireCoreApproval = true,
   ) {
-    this.memoryDir = resolve(homeRepoRoot, 'memory')
+    this.memoryDir = resolve(memoryDirInput)
     this.corePath = join(this.memoryDir, 'MEMORY.md')
     this.topicsDir = join(this.memoryDir, 'topics')
     this.logDir = join(this.memoryDir, 'log')
