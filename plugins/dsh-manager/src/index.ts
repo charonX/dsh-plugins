@@ -181,7 +181,10 @@ export class DshManagerSteward extends TypertRemoteService {
     })
 
     this.ctx.inject(['agents'], () => {
-      void botManager.ensureBoot().catch(() => {})
+      void botManager.ensureBoot().catch((error) => {
+        const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+        logger?.warn?.(`dsh-manager: steward boot initialization failed: ${String(error)}`)
+      })
     })
   }
 

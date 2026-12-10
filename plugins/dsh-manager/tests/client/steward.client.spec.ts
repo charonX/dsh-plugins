@@ -13,7 +13,7 @@ const DEFAULT_BOT: BotView = {
   cwd: '/tmp/home-repos',
   persona: '',
   memoryMode: 'shared',
-  memoryRoot: '/tmp/home-repos/memory',
+  memoryPath: '/tmp/home-repos/memory/MEMORY.md',
   enableDispatch: true,
   enabled: true,
   pinned: true,
@@ -35,7 +35,7 @@ const OPS_BOT: BotView = {
   cwd: '/tmp/home-repos/repos/ops',
   persona: 'Monitor services and alerts.',
   memoryMode: 'isolated',
-  memoryRoot: '/tmp/home-repos/bots/ops/memory',
+  memoryPath: '/tmp/home-repos/bots/ops/memory/MEMORY.md',
   enableDispatch: true,
   enabled: true,
   pinned: false,
@@ -95,10 +95,19 @@ const MEMORY_BY_BOT: Record<string, CoreMemoryView> = {
 }
 
 function statusOf(bots: readonly BotView[] = [DEFAULT_BOT, OPS_BOT]): StewardStatusView {
+  const mainBot = bots[0]
   return {
     homeRepoRoot: '/tmp/home-repos',
     bots: [...bots],
-    main: bots[0],
+    ...(mainBot === undefined ? {} : {
+      main: {
+        sessionId: mainBot.sessionId,
+        cwd: mainBot.cwd,
+        createdAt: mainBot.createdAt,
+        pinned: mainBot.pinned,
+        status: mainBot.status === 'disabled' ? 'offline' : mainBot.status,
+      },
+    }),
     dispatches: [...(DISPATCHES_BY_BOT.default ?? [])],
     memory: MEMORY_BY_BOT.default!,
   }
@@ -113,6 +122,7 @@ describe('Steward Bots workbench client slot', () => {
       runtime.ctx.provide('locale', locale)
       runtime.ctx.provide('uiWorkspace', { openSession })
 
+      let wxHasChat = false
       const wxRpcCalls: Array<{ method: string; payload: Record<string, unknown> }> = []
       runtime.ctx.provide('connection', {
         rpc: {
@@ -138,9 +148,7 @@ describe('Steward Bots workbench client slot', () => {
               return {
                 ok: true,
                 value: {
-                  sessions: {
-                    'p2p:ops-owner': '',
-                  },
+                  sessions: wxHasChat ? { 'p2p:ops-owner': '' } : {},
                 },
               }
             }
@@ -174,7 +182,7 @@ describe('Steward Bots workbench client slot', () => {
           cwd: '/tmp/home-repos',
           persona: '',
           memoryMode: 'isolated',
-          memoryRoot: '/tmp/home-repos/bots/qa-bot/memory',
+          memoryPath: '/tmp/home-repos/bots/qa-bot/memory/MEMORY.md',
           enableDispatch: true,
           enabled: true,
           pinned: false,
@@ -185,9 +193,15 @@ describe('Steward Bots workbench client slot', () => {
         botsState = [...botsState, created]
         return { ok: true as const, value: created }
       })
-      const updateBot = vi.fn(async (input: { botId: string; persona?: string }) => {
+      const updateBot = vi.fn(async (input: { botId: string; persona?: string; enabled?: boolean }) => {
         const target = botsState.find(b => b.id === input.botId) ?? DEFAULT_BOT
-        const updated = { ...target, ...(input.persona === undefined ? {} : { persona: input.persona }) }
+        const nextEnabled = input.enabled ?? target.enabled
+        const updated: BotView = {
+          ...target,
+          ...(input.persona === undefined ? {} : { persona: input.persona }),
+          enabled: nextEnabled,
+          status: nextEnabled ? 'idle' : 'disabled',
+        }
         botsState = botsState.map(b => (b.id === updated.id ? updated : b))
         return { ok: true as const, value: updated }
       })
@@ -291,6 +305,10 @@ describe('Steward Bots workbench client slot', () => {
       })
 
       const bindWxBtn = view.container.querySelector<HTMLButtonElement>('#dsh-bot-wx-bind')!
+      // F-04: Initially Weixin bot has no chats -> bind button disabled; after chat appears & reload, bind button enables
+      expect(bindWxBtn.disabled).toBe(true)
+      wxHasChat = true
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('#dsh-steward-pin-reload')!)
       await vi.waitFor(() => {
         expect(bindWxBtn.disabled).toBe(false)
       })
@@ -298,6 +316,21 @@ describe('Steward Bots workbench client slot', () => {
       await vi.waitFor(() => {
         expect(wxRpcCalls.some(c => c.method === 'bot.workspace.set' && c.payload.workspace === '/tmp/home-repos/repos/ops')).toBe(true)
         expect(wxRpcCalls.some(c => c.method === 'bot.session-binding.set' && c.payload.sessionId === 'steward-bot-ops-1')).toBe(true)
+      })
+
+      // F-06: Toggle Bot enabled state (disable -> re-enable)
+      const toggleBtn = view.container.querySelector<HTMLButtonElement>('#dsh-bot-toggle-enabled')!
+      await vi.waitFor(() => expect(toggleBtn.disabled).toBe(false))
+      fireEvent.click(toggleBtn)
+      await vi.waitFor(() => {
+        expect(updateBot).toHaveBeenCalledWith({ botId: 'ops', enabled: false })
+        expect(view.container.querySelector<HTMLButtonElement>('#dsh-steward-open-main')!.disabled).toBe(true)
+      })
+      await vi.waitFor(() => expect(toggleBtn.disabled).toBe(false))
+      fireEvent.click(toggleBtn)
+      await vi.waitFor(() => {
+        expect(updateBot).toHaveBeenCalledWith({ botId: 'ops', enabled: true })
+        expect(view.container.querySelector<HTMLButtonElement>('#dsh-steward-open-main')!.disabled).toBe(false)
       })
 
       const personaInput = view.container.querySelector<HTMLTextAreaElement>('#dsh-bot-config-persona')!
@@ -336,6 +369,66 @@ describe('Steward Bots workbench client slot', () => {
       await vi.waitFor(() => {
         expect(deleteBot).toHaveBeenCalledWith({ botId: 'qa-bot' })
       })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  test('ignores out-of-order stale bot detail responses when switching rapidly between Bots', async () => {
+    const runtime = await SlotTestRuntime.create()
+    try {
+      const locale = new LocaleRuntime(runtime.ctx)
+      runtime.ctx.provide('locale', locale)
+      runtime.ctx.slots.installLocale(locale)
+      await runtime.declare({
+        main: { kind: 'keyed', scope: 'root' },
+        'sidebar.panellist': { kind: 'list', scope: 'root' },
+      })
+
+      let resolveSlowMemory!: (v: { ok: true; value: CoreMemoryView }) => void
+      let slowMode = false
+      runtime.remote.provideNamespaces({
+        dshManager: {
+          status: vi.fn().mockResolvedValue({ ok: true, value: statusOf() }),
+          createBot: vi.fn(),
+          updateBot: vi.fn(),
+          deleteBot: vi.fn(),
+          ensureBotSession: vi.fn(),
+          setBotSession: vi.fn(),
+          listDispatches: vi.fn(async ({ botId }: { botId?: string } = {}) => ({
+            ok: true as const,
+            value: { dispatches: [...(DISPATCHES_BY_BOT[botId ?? 'default'] ?? [])] },
+          })),
+          readCoreMemory: vi.fn((args?: { botId?: string }) => {
+            const id = args?.botId ?? 'default'
+            if (slowMode && id === 'default') {
+              return new Promise(resolve => { resolveSlowMemory = resolve })
+            }
+            return Promise.resolve({ ok: true as const, value: MEMORY_BY_BOT[id] ?? MEMORY_BY_BOT.default! })
+          }),
+          listSessions: vi.fn().mockResolvedValue({ ok: true, value: { sessions: [] } }),
+        },
+      })
+
+      await runtime.mount({ inject: UI_INJECT, apply: registerUi })
+      const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
+      await vi.waitFor(() => {
+        expect(view.container.textContent).toContain('Use worktree for heavy code changes.')
+      })
+
+      slowMode = true
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-bot-id="ops"]')!)
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-bot-id="default"]')!)
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-bot-id="ops"]')!)
+
+      await vi.waitFor(() => {
+        expect(view.container.textContent).toContain('Alert on 5xx spikes.')
+      })
+
+      resolveSlowMemory({ ok: true, value: MEMORY_BY_BOT.default! })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(view.container.textContent).toContain('Alert on 5xx spikes.')
+      expect(view.container.textContent).not.toContain('Use worktree for heavy code changes.')
     } finally {
       await runtime.dispose()
     }

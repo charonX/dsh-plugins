@@ -17,6 +17,7 @@ export interface FakeAgentDriver {
   readonly followups: string[]
   readonly steers: string[]
   readonly injects: string[]
+  readonly modelSelections: Array<{ readonly provider: string; readonly model: string; readonly reasoningEffort?: string }>
   cancelled: number
   emitStatus(status: 'idle' | 'running', assistantReply?: string): void
 }
@@ -119,6 +120,7 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
       followups: [],
       steers: [],
       injects: [],
+      modelSelections: [],
       cancelled: 0,
       agent: undefined as unknown as Agent,
       emitStatus(status, assistantReply) {
@@ -146,6 +148,14 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
       ctx,
       get status() {
         return driver.status
+      },
+      model: {
+        current() {
+          return driver.modelSelections[driver.modelSelections.length - 1]
+        },
+        select(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }) {
+          driver.modelSelections.push({ ...selection })
+        },
       },
       followup(message: { readonly content: readonly { readonly text?: string }[] }) {
         const text = message.content.map(block => block.text ?? '').join('')

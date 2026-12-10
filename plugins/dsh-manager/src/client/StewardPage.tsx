@@ -151,6 +151,9 @@ export function StewardPage({
   selectedBotIdRef.current = selectedBotId
   const selectedWxBotIdRef = useRef(selectedWxBotId)
   selectedWxBotIdRef.current = selectedWxBotId
+  const selectedWxConversationRef = useRef(selectedWxConversation)
+  selectedWxConversationRef.current = selectedWxConversation
+  const detailsSeqRef = useRef(0)
   const prevActiveBotIdRef = useRef<string | undefined>(undefined)
 
   const bots = status?.bots ?? []
@@ -160,10 +163,12 @@ export function StewardPage({
   )
 
   const loadBotDetails = useCallback(async (botId: string) => {
+    const seq = ++detailsSeqRef.current
     const [dispatches, memory] = await Promise.all([
       listDispatches(botId),
       readCoreMemory(botId),
     ])
+    if (selectedBotIdRef.current !== botId || detailsSeqRef.current !== seq) return
     setBotDispatches(dispatches)
     setBotMemory(memory)
   }, [listDispatches, readCoreMemory])
@@ -197,11 +202,28 @@ export function StewardPage({
     setCatalog(nextCatalog)
     setWeixin(nextWeixin)
     const currentWxId = selectedWxBotIdRef.current
-    if (nextWeixin.bots.length > 0 && !nextWeixin.bots.some(b => b.botId === currentWxId)) {
-      const firstWx = nextWeixin.bots[0]!
-      selectedWxBotIdRef.current = firstWx.botId
-      setSelectedWxBotId(firstWx.botId)
-      setSelectedWxConversation(firstWx.conversations[0]?.conversationKey ?? '')
+    const targetWx = nextWeixin.bots.find(b => b.botId === currentWxId) ?? nextWeixin.bots[0]
+    if (targetWx === undefined) {
+      if (currentWxId !== '') {
+        selectedWxBotIdRef.current = ''
+        setSelectedWxBotId('')
+      }
+      if (selectedWxConversationRef.current !== '') {
+        selectedWxConversationRef.current = ''
+        setSelectedWxConversation('')
+      }
+      return
+    }
+    if (targetWx.botId !== currentWxId) {
+      selectedWxBotIdRef.current = targetWx.botId
+      setSelectedWxBotId(targetWx.botId)
+    }
+    const currentChat = selectedWxConversationRef.current
+    const stillValid = currentChat !== '' && targetWx.conversations.some(c => c.conversationKey === currentChat)
+    if (!stillValid) {
+      const nextChat = targetWx.conversations[0]?.conversationKey ?? ''
+      selectedWxConversationRef.current = nextChat
+      setSelectedWxConversation(nextChat)
     }
   }, [listSessions, readModelCatalog, readWeixinState])
 

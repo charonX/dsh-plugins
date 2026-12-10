@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.client.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "src/client/**/*.ts",
+    "src/client/**/*.tsx",
+    "tests/client/**/*.spec.ts",
+    "tests/client/**/*.spec.tsx",
+    "src/wire-types.ts",
+    "src/remote.ts",
+    "src/client/css-modules.d.ts"
+  ]
+}

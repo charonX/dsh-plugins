@@ -81,6 +81,36 @@ export function resolveAgentModelOptions(
   return result
 }
 
+function applyModelSelectionToAgent(
+  ctx: Context,
+  agent: Agent | undefined,
+  override: BotModelOverride | undefined,
+): void {
+  if (agent === undefined) return
+  const opts = resolveAgentModelOptions(ctx, override)
+  if (!opts.provider || !opts.model) return
+  const modelSvc = (agent as unknown as {
+    model?: {
+      current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined
+      select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void
+    }
+  }).model
+  if (modelSvc?.select === undefined) return
+  const cur = modelSvc.current?.()
+  if (
+    cur?.provider === opts.provider
+    && cur?.model === opts.model
+    && cur?.reasoningEffort === opts.reasoningEffort
+  ) {
+    return
+  }
+  modelSvc.select({
+    provider: opts.provider,
+    model: opts.model,
+    ...(opts.reasoningEffort === undefined ? {} : { reasoningEffort: opts.reasoningEffort }),
+  })
+}
+
 export function applySessionTitle(ctx: Context, session: Session | undefined, title: string): void {
   if (session === undefined) return
   const titleSvc = getOptionalService<SessionTitleServiceLike>(ctx, 'sessionTitle')
@@ -419,18 +449,27 @@ export class BotManager {
       const targetId = brandString<SessionId>(existing.sessionId)
       const alreadyLive = agents.get(targetId)
       if (alreadyLive !== undefined) {
+        if (existing.modelOverride !== undefined) {
+          applyModelSelectionToAgent(this.ctx, alreadyLive, existing.modelOverride)
+        }
         await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
         return existing
       }
       try {
         const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
-        if (this.disposed) {
+        const latest = this.getRecord(existing.id)
+        if (this.disposed || latest === undefined || !latest.enabled) {
           await resumed.dispose().catch(() => {})
-          throw new Error('dsh-manager: steward service is disposed')
+          throw new Error(this.disposed
+            ? 'dsh-manager: steward service is disposed'
+            : `dsh-manager: bot '${existing.id}' is unavailable after resume`)
+        }
+        if (latest.modelOverride !== undefined) {
+          applyModelSelectionToAgent(this.ctx, resumed.agent, latest.modelOverride)
         }
         this.trackHandle(existing.id, resumed)
         await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
-        return existing
+        return latest
       } catch (error) {
         if (!isSessionNotFoundError(error)) throw error
       }
@@ -439,14 +478,17 @@ export class BotManager {
         agentOptions,
         meta: { cwd: existing.cwd },
       })
-      if (this.disposed) {
+      const latestAfterCreate = this.getRecord(existing.id)
+      if (this.disposed || latestAfterCreate === undefined || !latestAfterCreate.enabled) {
         await recreated.dispose().catch(() => {})
-        throw new Error('dsh-manager: steward service is disposed')
+        throw new Error(this.disposed
+          ? 'dsh-manager: steward service is disposed'
+          : `dsh-manager: bot '${existing.id}' is unavailable after create`)
       }
-      applySessionTitle(this.ctx, recreated.agent.session, sessionTitleForBot(existing))
+      applySessionTitle(this.ctx, recreated.agent.session, sessionTitleForBot(latestAfterCreate))
       this.trackHandle(existing.id, recreated)
       await attachSessionToWorkspace(this.ctx, existing.sessionId, existing.cwd)
-      return existing
+      return latestAfterCreate
     }
 
     const sessionId = synthesizeSessionIdForBot(existing.id)
@@ -459,10 +501,9 @@ export class BotManager {
       await created.dispose().catch(() => {})
       throw new Error('dsh-manager: steward service is disposed')
     }
-    applySessionTitle(this.ctx, created.agent.session, sessionTitleForBot(existing))
-    this.trackHandle(existing.id, created)
     const updated = await this.serialize(async () => {
-      const latest = this.getRecord(existing.id) ?? existing
+      const latest = this.getRecord(existing.id)
+      if (latest === undefined || !latest.enabled) return undefined
       const next: BotRecord = {
         ...latest,
         sessionId,
@@ -472,6 +513,12 @@ export class BotManager {
       await this.domain.table('bots').put(existing.id as BotKey, next)
       return next
     })
+    if (updated === undefined) {
+      await created.dispose().catch(() => {})
+      throw new Error(`dsh-manager: bot '${existing.id}' was deleted or disabled during initialization`)
+    }
+    applySessionTitle(this.ctx, created.agent.session, sessionTitleForBot(updated))
+    this.trackHandle(existing.id, created)
     await attachSessionToWorkspace(this.ctx, updated.sessionId, updated.cwd)
     return updated
   }
@@ -493,16 +540,16 @@ export class BotManager {
     this.assertSessionNotBoundElsewhere(existing.id, pinnedId)
     const targetId = brandString<SessionId>(pinnedId)
     const live = agents.get(targetId)
+    let resumedHandle: AgentHandle | undefined
     let cwd = live?.session.header.cwd
     if (live === undefined) {
       try {
-        const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        resumedHandle = await agents.resume({ resumeSessionId: targetId, agentOptions })
         if (this.disposed) {
-          await resumed.dispose().catch(() => {})
+          await resumedHandle.dispose().catch(() => {})
           throw new Error('dsh-manager: steward service is disposed')
         }
-        this.trackHandle(existing.id, resumed)
-        cwd = resumed.agent.session.header.cwd
+        cwd = resumedHandle.agent.session.header.cwd
       } catch (error) {
         if (!isSessionNotFoundError(error)) throw error
         const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
@@ -510,37 +557,54 @@ export class BotManager {
         return undefined
       }
     }
-    if (existing.sessionId === pinnedId) {
-      if (existing.pinned && (cwd === undefined || cwd === existing.cwd)) return existing
-      return await this.serialize(async () => {
-        const latest = this.getRecord(existing.id) ?? existing
+    const disposePendingResume = async () => {
+      if (resumedHandle !== undefined) {
+        await resumedHandle.dispose().catch(() => {})
+      }
+    }
+    if (existing.sessionId !== pinnedId && cwd === undefined) {
+      await disposePendingResume()
+      const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+      logger?.warn?.(`dsh-manager: pinned session '${pinnedId}' has no stored cwd to anchor against`)
+      return undefined
+    }
+
+    let committed: BotRecord | undefined
+    try {
+      committed = await this.serialize(async () => {
+        const latest = this.getRecord(existing.id)
+        if (latest === undefined) {
+          throw new Error(`dsh-manager: unknown bot '${existing.id}'`)
+        }
+        this.assertSessionNotBoundElsewhere(existing.id, pinnedId)
+        if (latest.sessionId === pinnedId && latest.pinned && (cwd === undefined || cwd === latest.cwd)) {
+          return latest
+        }
         const next: BotRecord = {
           ...latest,
-          pinned: true,
+          sessionId: pinnedId,
           ...(cwd === undefined ? {} : { cwd }),
+          pinned: true,
           updatedAt: Date.now(),
         }
         await this.domain.table('bots').put(existing.id as BotKey, next)
         return next
       })
+    } catch (error) {
+      await disposePendingResume()
+      throw error
     }
-    if (cwd === undefined) {
-      const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
-      logger?.warn?.(`dsh-manager: pinned session '${pinnedId}' has no stored cwd to anchor against`)
-      return undefined
+
+    if (existing.sessionId !== '' && existing.sessionId !== pinnedId) {
+      await this.disposeTrackedHandle(existing.id, existing.sessionId)
     }
-    return await this.serialize(async () => {
-      const latest = this.getRecord(existing.id) ?? existing
-      const next: BotRecord = {
-        ...latest,
-        sessionId: pinnedId,
-        cwd,
-        pinned: true,
-        updatedAt: Date.now(),
-      }
-      await this.domain.table('bots').put(existing.id as BotKey, next)
-      return next
-    })
+    if (committed.modelOverride !== undefined) {
+      applyModelSelectionToAgent(this.ctx, resumedHandle?.agent ?? live, committed.modelOverride)
+    }
+    if (resumedHandle !== undefined) {
+      this.trackHandle(existing.id, resumedHandle)
+    }
+    return committed
   }
 
   private async reanchorAtCwd(
@@ -560,10 +624,9 @@ export class BotManager {
       await created.dispose().catch(() => {})
       throw new Error('dsh-manager: steward service is disposed')
     }
-    applySessionTitle(this.ctx, created.agent.session, sessionTitleForBot(existing))
-    this.trackHandle(existing.id, created)
-    return await this.serialize(async () => {
-      const latest = this.getRecord(existing.id) ?? existing
+    const updated = await this.serialize(async () => {
+      const latest = this.getRecord(existing.id)
+      if (latest === undefined || !latest.enabled) return undefined
       const next: BotRecord = {
         ...latest,
         sessionId,
@@ -574,6 +637,13 @@ export class BotManager {
       await this.domain.table('bots').put(existing.id as BotKey, next)
       return next
     })
+    if (updated === undefined) {
+      await created.dispose().catch(() => {})
+      throw new Error(`dsh-manager: bot '${existing.id}' was deleted or disabled during re-anchor`)
+    }
+    applySessionTitle(this.ctx, created.agent.session, sessionTitleForBot(updated))
+    this.trackHandle(existing.id, created)
+    return updated
   }
 
   async pinBotSession(botId: string, sessionId: string): Promise<BotRecord> {
@@ -677,7 +747,10 @@ export class BotManager {
     }
 
     const updated = await this.serialize(async () => {
-      const latest = this.getRecord(params.botId) ?? existing
+      const latest = this.getRecord(params.botId)
+      if (latest === undefined) {
+        throw new Error(`dsh-manager: unknown bot '${params.botId}'`)
+      }
       const modelOverride = params.modelOverride === undefined
         ? latest.modelOverride
         : (params.modelOverride === null ? undefined : params.modelOverride)
@@ -700,8 +773,13 @@ export class BotManager {
       return next
     })
 
-    if (updated.enabled && (cwdChanged || (!existing.enabled && nextEnabled)) && getOptionalService<Context['agents']>(this.ctx, 'agents') !== undefined) {
+    const agents = getOptionalService<Context['agents']>(this.ctx, 'agents')
+    if (updated.enabled && (cwdChanged || (!existing.enabled && nextEnabled)) && agents !== undefined) {
       return await this.ensureBot(updated.id)
+    }
+    if (updated.enabled && params.modelOverride !== undefined && updated.sessionId !== '' && agents !== undefined) {
+      const live = agents.get(brandString<SessionId>(updated.sessionId))
+      applyModelSelectionToAgent(this.ctx, live, updated.modelOverride)
     }
     return updated
   }

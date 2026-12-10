@@ -87,6 +87,15 @@ test('minimalist Steward single page renders cleanly with zero console errors an
   await persistedItem.click()
   await expect(page.locator('#dsh-bot-config-persona')).toHaveValue('Handle E2E verification tasks.')
 
+  // Update config, toggle enable/disable, and verify persistence
+  await page.locator('#dsh-bot-config-persona').fill('Updated E2E persona prompt.')
+  await page.locator('#dsh-bot-config-save').click()
+  await expect(page.locator('#dsh-bot-config-persona')).toHaveValue('Updated E2E persona prompt.')
+  await page.locator('#dsh-bot-toggle-enabled').click()
+  await expect(page.locator('#dsh-steward-open-main')).toBeDisabled()
+  await page.locator('#dsh-bot-toggle-enabled').click()
+  await expect(page.locator('#dsh-steward-open-main')).toBeEnabled()
+
   // Delete temporary QA Bot cleanly (2-step confirm) and return to default bot
   await page.locator('#dsh-bot-delete').click()
   await page.locator('#dsh-bot-delete').click()

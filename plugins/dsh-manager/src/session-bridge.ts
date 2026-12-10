@@ -390,7 +390,9 @@ export class SessionBridge {
         mainAgent.inject(msg)
       }
       deliveredToMain = true
-    } catch {
+    } catch (error) {
+      const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+      logger?.warn?.(`dsh-manager: failed to relay report-back to bot '${ownerBot.id}': ${String(error)}`)
     }
 
     const ownerSessionId = this.botManager.getSessionId(ownerBot.id) ?? ownerBot.sessionId

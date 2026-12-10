@@ -197,4 +197,88 @@ describe('AC-1 & AC-4 multi-Bot CRUD, v2->v3 migration, session mutex, and model
       await fixture.dispose()
     }
   })
+
+  it('guards concurrent session pinning, concurrent delete vs ensure, pin switch handle cleanup, and live modelOverride select', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      await (await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>('shared-offline-session'),
+        meta: { cwd: fixture.homeRepoRoot },
+      })).dispose()
+
+      const plugin = await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+      })
+      const defaultBot = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      const botB = await fixture.ctx.dshManagerSteward.createBot({ id: 'beta', name: 'Beta Bot' })
+      const oldBetaSession = botB.sessionId
+
+      // F-01: Concurrent setBotSession for the same sessionId must let only one Bot win
+      const race = await Promise.allSettled([
+        fixture.ctx.dshManagerSteward.setBotSession({ botId: 'default', sessionId: 'shared-offline-session' }),
+        fixture.ctx.dshManagerSteward.setBotSession({ botId: 'beta', sessionId: 'shared-offline-session' }),
+      ])
+      const fulfilled = race.filter(r => r.status === 'fulfilled')
+      const rejected = race.filter(r => r.status === 'rejected')
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/already bound/)
+
+      // F-02b: Switching Beta away from synthesized session disposes old session handle
+      await fixture.ctx.dshManagerSteward.createBot({ id: 'gamma', name: 'Gamma Bot' })
+      const gammaSessionOld = (await fixture.ctx.dshManagerSteward.listBots()).bots.find(b => b.id === 'gamma')!.sessionId
+      await (await fixture.ctx.agents.create({
+        sessionId: brandString<SessionId>('gamma-pinned-session'),
+        meta: { cwd: fixture.homeRepoRoot },
+      })).dispose()
+      await fixture.ctx.dshManagerSteward.setBotSession({ botId: 'gamma', sessionId: 'gamma-pinned-session' })
+      expect(fixture.drivers.has(gammaSessionOld)).toBe(false)
+      void oldBetaSession
+      void defaultBot
+
+      // F-03: updateBot changing modelOverride calls agent.model.select on the live Bot session
+      await fixture.ctx.dshManagerSteward.updateBot({
+        botId: 'gamma',
+        modelOverride: {
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          reasoningEffort: 'medium',
+        },
+      })
+      const gammaDriver = fixture.drivers.get('gamma-pinned-session')!
+      expect(gammaDriver.modelSelections).toContainEqual({
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        reasoningEffort: 'medium',
+      })
+
+      // F-02a: Concurrent deleteBot while ensureBot initializes must never resurrect ghost Bot or leak handle
+      await fixture.ctx.dshManagerSteward.createBot({ id: 'ghost', name: 'Ghost Bot', enabled: false })
+      const realAgents = fixture.ctx.agents
+      const origCreate = realAgents.create.bind(realAgents)
+      let releaseCreate!: () => void
+      const createStarted = new Promise<void>((resolveStarted) => {
+        ;(realAgents as unknown as { create: typeof realAgents.create }).create = async (opts) => {
+          ;(realAgents as unknown as { create: typeof realAgents.create }).create = origCreate
+          resolveStarted()
+          await new Promise<void>(r => { releaseCreate = r })
+          return await origCreate(opts)
+        }
+      })
+      const ghostPromise = fixture.ctx.dshManagerSteward.updateBot({ botId: 'ghost', enabled: true })
+      await createStarted
+      const deleteResult = await fixture.ctx.dshManagerSteward.deleteBot({ botId: 'ghost' })
+      expect(deleteResult.deleted).toBe(true)
+      releaseCreate()
+      await expect(ghostPromise).rejects.toThrow()
+      expect((await fixture.ctx.dshManagerSteward.listBots()).bots.some(b => b.id === 'ghost')).toBe(false)
+      const ghostLive = [...fixture.drivers.keys()].filter(id => id.startsWith('steward-bot-ghost-'))
+      expect(ghostLive).toEqual([])
+
+      await plugin.dispose()
+      console.log('PASS AC-1 AC-4 concurrency-and-live-model-override')
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })
