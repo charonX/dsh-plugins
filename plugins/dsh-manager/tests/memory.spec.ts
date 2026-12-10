@@ -117,4 +117,110 @@ describe('AC-2b configurable memory root', () => {
       await fixture.dispose()
     }
   })
+
+  it('isolates Bot memory per memoryMode (isolated, shared, none) and injects custom persona', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const sharedDir = join(fixture.homeRepoRoot, 'memory')
+      mkdirSync(sharedDir, { recursive: true })
+      writeFileSync(join(sharedDir, 'MEMORY.md'), 'SHARED_MEMORY_SECRET\n', 'utf8')
+
+      await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+      })
+
+      const isoDir = join(fixture.homeRepoRoot, 'bots', 'researcher', 'memory')
+      mkdirSync(isoDir, { recursive: true })
+      writeFileSync(join(isoDir, 'MEMORY.md'), 'ISOLATED_RESEARCH_MEMORY\n', 'utf8')
+
+      const isolatedBot = await fixture.ctx.dshManagerSteward.createBot({
+        id: 'researcher',
+        name: 'Research Bot',
+        memoryMode: 'isolated',
+        persona: 'PERSONA_RESEARCH_ONLY',
+      })
+      const sharedBot = await fixture.ctx.dshManagerSteward.createBot({
+        id: 'partner',
+        name: 'Shared Partner',
+        memoryMode: 'shared',
+        persona: 'PERSONA_SHARED_PARTNER',
+      })
+      const silentBot = await fixture.ctx.dshManagerSteward.createBot({
+        id: 'silent',
+        name: 'Silent Bot',
+        memoryMode: 'none',
+        persona: 'PERSONA_NO_MEMORY',
+      })
+
+      const systemPrompt = fixture.ctx.get('systemPrompt') as {
+        assemble(ctx: { agent?: unknown; scope?: unknown }): Promise<{
+          sections: Array<{ text: string }>
+          contexts: Array<{ text: string }>
+        }>
+      }
+      const tools = fixture.ctx.get('tools') as {
+        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
+        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
+      }
+
+      const isoAgent = fixture.ctx.agents.get(brandString<SessionId>(isolatedBot.sessionId))!
+      const isoAsm = await systemPrompt.assemble({ agent: isoAgent, scope: isoAgent })
+      const isoPrompt = [...isoAsm.sections, ...isoAsm.contexts].map(item => item.text).join('\n')
+      expect(isoPrompt).toContain('Research Bot')
+      expect(isoPrompt).toContain('PERSONA_RESEARCH_ONLY')
+      expect(isoPrompt).toContain('ISOLATED_RESEARCH_MEMORY')
+      expect(isoPrompt).not.toContain('SHARED_MEMORY_SECRET')
+
+      const sharedAgent = fixture.ctx.agents.get(brandString<SessionId>(sharedBot.sessionId))!
+      const sharedAsm = await systemPrompt.assemble({ agent: sharedAgent, scope: sharedAgent })
+      const sharedPrompt = [...sharedAsm.sections, ...sharedAsm.contexts].map(item => item.text).join('\n')
+      expect(sharedPrompt).toContain('PERSONA_SHARED_PARTNER')
+      expect(sharedPrompt).toContain('SHARED_MEMORY_SECRET')
+      expect(sharedPrompt).not.toContain('ISOLATED_RESEARCH_MEMORY')
+
+      const silentAgent = fixture.ctx.agents.get(brandString<SessionId>(silentBot.sessionId))!
+      const silentAsm = await systemPrompt.assemble({ agent: silentAgent, scope: silentAgent })
+      const silentPrompt = [...silentAsm.sections, ...silentAsm.contexts].map(item => item.text).join('\n')
+      expect(silentPrompt).toContain('PERSONA_NO_MEMORY')
+      expect(silentPrompt).not.toContain('SHARED_MEMORY_SECRET')
+      expect(silentPrompt).not.toContain('ISOLATED_RESEARCH_MEMORY')
+
+      const silentTools = await tools.resolve({
+        agent: silentAgent,
+        modelSelection: { provider: 'mock', model: 'mock' },
+        signal: new AbortController().signal,
+      })
+      expect(tools.executable('steward_memory_read', silentAgent, silentTools)).toBeUndefined()
+      expect(tools.executable('steward_memory_write', silentAgent, silentTools)).toBeUndefined()
+
+      // Bot A writes to its isolated topic; Bot shared cannot find it via search
+      const isoTools = await tools.resolve({
+        agent: isoAgent,
+        modelSelection: { provider: 'mock', model: 'mock' },
+        signal: new AbortController().signal,
+      })
+      await tools.executable('steward_memory_write', isoAgent, isoTools)!.execute(
+        { target: 'topic', topic: 'papers', content: 'ISO_ONLY_TOKEN' },
+        { agent: isoAgent, signal: new AbortController().signal },
+      )
+      const sharedTools = await tools.resolve({
+        agent: sharedAgent,
+        modelSelection: { provider: 'mock', model: 'mock' },
+        signal: new AbortController().signal,
+      })
+      const sharedHits = await tools.executable('steward_memory_search', sharedAgent, sharedTools)!.execute(
+        { query: 'ISO_ONLY_TOKEN' },
+        { agent: sharedAgent, signal: new AbortController().signal },
+      ) as { matches: unknown[] }
+      expect(sharedHits.matches).toHaveLength(0)
+
+      expect((await fixture.ctx.dshManagerSteward.readCoreMemory({ botId: 'researcher' })).path).toBe(join(isoDir, 'MEMORY.md'))
+      expect((await fixture.ctx.dshManagerSteward.readCoreMemory({ botId: 'partner' })).content).toContain('SHARED_MEMORY_SECRET')
+      expect((await fixture.ctx.dshManagerSteward.readCoreMemory({ botId: 'silent' })).content).toBe('')
+
+      console.log('PASS AC-2 multi-bot-memory-isolation')
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })

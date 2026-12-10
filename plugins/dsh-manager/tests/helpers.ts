@@ -27,8 +27,21 @@ export interface HarnessFixture {
   readonly storageDir: string
   readonly drivers: Map<string, FakeAgentDriver>
   readonly createdSessions: string[]
+  readonly createdAgentOptions: Map<string, Record<string, unknown>>
   readonly resumedSessions: string[]
   readonly deliveredImTexts: Array<{ sessionId: string; text: string }>
+  readonly deliveredImSends: Array<{ botId: string; target: unknown; text: string; options?: unknown }>
+  bindImConversation(
+    sessionId: string,
+    binding: {
+      readonly channel: string
+      readonly botId: string
+      readonly conversationKey: string
+      readonly chatType?: string
+      readonly senderId?: string
+      readonly senderName?: string
+    } | null,
+  ): void
   readonly workspaces: Map<string, { readonly path: string; attachSession(sessionId: string): Promise<void> }>
   readonly workspaceAttachments: Array<{ workspacePath: string; sessionId: string }>
   readonly createdWorkspaces: string[]
@@ -77,9 +90,20 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
   await ctx.plugin(ToolsPlugin)
 
   const drivers = new Map<string, FakeAgentDriver>()
+  const persistedSessions = new Map<string, ReturnType<Context['sessions']['create']>>()
   const createdSessions: string[] = []
+  const createdAgentOptions = new Map<string, Record<string, unknown>>()
   const resumedSessions: string[] = []
   const deliveredImTexts: Array<{ sessionId: string; text: string }> = []
+  const deliveredImSends: Array<{ botId: string; target: unknown; text: string; options?: unknown }> = []
+  const imBindings = new Map<string, {
+    readonly channel: string
+    readonly botId: string
+    readonly conversationKey: string
+    readonly chatType?: string
+    readonly senderId?: string
+    readonly senderName?: string
+  }>()
   const approvalRequests: Array<{ toolName: string; reason?: string }> = []
   const workspaceAttachments: Array<{ workspacePath: string; sessionId: string }> = []
   const createdWorkspaces: string[] = []
@@ -88,6 +112,7 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
 
   const createDriver = async (sessionId: SessionId, cwd: string): Promise<FakeAgentDriver> => {
     const session = ctx.sessions.get(sessionId) ?? ctx.sessions.create(sessionId, { meta: { cwd } })
+    persistedSessions.set(sessionId, session)
     const driver: FakeAgentDriver = {
       id: sessionId,
       status: 'idle',
@@ -162,6 +187,7 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     list: () => [...drivers.values()].map(item => item.agent),
     async create(options: { readonly sessionId: SessionId; readonly meta?: { readonly cwd?: string } }) {
       createdSessions.push(options.sessionId)
+      createdAgentOptions.set(options.sessionId, options as unknown as Record<string, unknown>)
       const driver = await createDriver(options.sessionId, options.meta?.cwd ?? homeRepoRoot)
       return {
         agent: driver.agent,
@@ -178,7 +204,8 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
       }
       resumedSessions.push(options.resumeSessionId)
       const existing = drivers.get(options.resumeSessionId)
-      const driver = existing ?? await createDriver(options.resumeSessionId, homeRepoRoot)
+      const storedCwd = (ctx.sessions.get(options.resumeSessionId)?.header as { cwd?: string } | undefined)?.cwd
+      const driver = existing ?? await createDriver(options.resumeSessionId, storedCwd ?? homeRepoRoot)
       return {
         agent: driver.agent,
         async dispose() {
@@ -188,8 +215,15 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     },
   } as never)
 
-  const workspaceAt = (path: string): { readonly path: string; attachSession(sessionId: string): Promise<void> } => ({
+  const workspaceAt = (path: string): {
+    readonly path: string
+    readonly sessionIds: readonly string[]
+    attachSession(sessionId: string): Promise<void>
+  } => ({
     path,
+    get sessionIds() {
+      return workspaceAttachments.filter(item => item.workspacePath === path).map(item => item.sessionId)
+    },
     async attachSession(sessionId: string) {
       if (workspaceAttachments.some(item => item.workspacePath === path && item.sessionId === sessionId)) return
       const header = ctx.sessions.get(sessionId as never)?.header as { cwd?: string } | undefined
@@ -215,7 +249,20 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     },
   } as never)
 
+  ctx.provide('sessionPersistence' as never, {
+    async list() {
+      return [...persistedSessions.values()].map(s => ({ header: s.header }))
+    },
+  } as never)
+
   ctx.provide('dshIm' as never, {
+    async describeConversation(sessionId: string) {
+      return imBindings.get(sessionId) ?? null
+    },
+    async send(botId: string, target: unknown, text: string, options?: unknown) {
+      deliveredImSends.push({ botId, target, text, ...(options === undefined ? {} : { options }) })
+      return { sent: true }
+    },
     async deliverSessionText(sessionId: string, text: string) {
       deliveredImTexts.push({ sessionId, text })
       return { sent: true }
@@ -238,8 +285,17 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     storageDir,
     drivers,
     createdSessions,
+    createdAgentOptions,
     resumedSessions,
     deliveredImTexts,
+    deliveredImSends,
+    bindImConversation(sessionId, binding) {
+      if (binding === null) {
+        imBindings.delete(sessionId)
+      } else {
+        imBindings.set(sessionId, binding)
+      }
+    },
     workspaces,
     workspaceAttachments,
     createdWorkspaces,

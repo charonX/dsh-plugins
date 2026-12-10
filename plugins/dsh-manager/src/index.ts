@@ -1,26 +1,29 @@
 import { join, resolve } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
-import { stewardDomain } from './domain.ts'
-import { MainSessionManager } from './main-session.ts'
+import { BotManager } from './bot-manager.ts'
+import { stewardDomain, type BotRecord } from './domain.ts'
+import { describeSessionImBinding } from './im-delivery.ts'
 import {
   createMemoryTools,
   DEFAULT_MEMORY_BUDGET_BYTES,
+  MemoryRegistry,
   registerStewardMemoryPrompts,
-  StewardMemoryStore,
 } from './memory.ts'
-import { createReportBackTool, createSessionBridgeTools, SessionBridge } from './session-bridge.ts'
 import { getOptionalService } from './optional-service.ts'
-import type {
-  CoreMemoryView,
-  DispatchView,
-  MainSessionView,
-  SessionCandidateView,
-  StewardStatusView,
+import type { CreateBotInput, UpdateBotInput } from './remote.ts'
+import { createReportBackTool, createSessionBridgeTools, SessionBridge } from './session-bridge.ts'
+import {
+  DEFAULT_BOT_ID,
+  type BotView,
+  type CoreMemoryView,
+  type DispatchView,
+  type MainSessionView,
+  type SessionCandidateView,
+  type StewardStatusView,
 } from './wire-types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -81,8 +84,8 @@ export class DshManagerSteward extends TypertRemoteService {
   private homeRepoRoot: string
   private memoryRoot: string
   private mainSessionId: string | undefined
-  private mainManager?: MainSessionManager
-  private memoryStore?: StewardMemoryStore
+  private botManager?: BotManager
+  private memoryRegistry?: MemoryRegistry
   private bridge?: SessionBridge
 
   constructor(ctx: Context, private readonly config: StewardConfig) {
@@ -98,32 +101,29 @@ export class DshManagerSteward extends TypertRemoteService {
     this.domain = domain
     this.ctx.effect(() => async () => { await domain.close() }, 'dsh-manager: close steward domain')
 
-    const mainManager = new MainSessionManager(this.ctx, domain, this.homeRepoRoot, this.mainSessionId)
-    const memoryStore = new StewardMemoryStore(
+    const botManager = new BotManager(this.ctx, domain, this.homeRepoRoot, this.mainSessionId)
+    await botManager.migrateLegacyIfNeeded()
+    const memoryRegistry = new MemoryRegistry(
+      this.homeRepoRoot,
       this.memoryRoot,
       this.config.memoryBudgetBytes ?? DEFAULT_MEMORY_BUDGET_BYTES,
       this.config.requireCoreMemoryApproval ?? true,
     )
-    const bridge = new SessionBridge(this.ctx, domain, mainManager)
-    this.mainManager = mainManager
-    this.memoryStore = memoryStore
+    const bridge = new SessionBridge(this.ctx, domain, botManager)
+    this.botManager = botManager
+    this.memoryRegistry = memoryRegistry
     this.bridge = bridge
 
-    this.ctx.effect(() => () => { mainManager.dispose() }, 'dsh-manager: dispose main manager')
+    this.ctx.effect(() => () => { botManager.dispose() }, 'dsh-manager: dispose bot manager')
     bridge.installLifecycle()
 
-    const isMainSession = (agent: Agent | undefined): boolean => {
-      const mainId = mainManager.getSessionId()
-      return agent !== undefined && mainId !== undefined && agent.id === mainId
-    }
-
-    registerStewardMemoryPrompts(this.ctx, memoryStore, () => mainManager.getSessionId())
+    registerStewardMemoryPrompts(this.ctx, botManager, memoryRegistry)
 
     const homeRepoRoot = this.homeRepoRoot
     this.ctx.inject(['tools'], (toolsCtx) => {
       const mainStatusTool = defineTool({
         name: 'steward_main_status',
-        description: 'Inspect Steward Main session id, workspace root, and dispatched session summary.',
+        description: 'Inspect current Bot / Steward session id, workspace root, and dispatched session summary.',
         parameters: {},
         output: {
           schema: {
@@ -131,6 +131,9 @@ export class DshManagerSteward extends TypertRemoteService {
             additionalProperties: false,
             properties: {
               homeRepoRoot: { type: 'string', required: true },
+              botId: { type: 'string' },
+              botName: { type: 'string' },
+              cwd: { type: 'string' },
               mainSessionId: { type: 'string' },
               activeDispatches: { type: 'integer', required: true },
             },
@@ -138,30 +141,39 @@ export class DshManagerSteward extends TypertRemoteService {
           render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         isConcurrencySafe: () => true,
-        execute: async () => {
-          const dispatches = bridge.listViews()
-          const mainId = mainManager.getSessionId()
+        execute: async (_args, exec) => {
+          const callerBot = botManager.resolveBotBySession(exec.agent?.id) ?? botManager.getRecord(DEFAULT_BOT_ID)
+          const dispatches = callerBot === undefined
+            ? bridge.listViews()
+            : bridge.listViews({ botId: callerBot.id })
+          const sessionId = callerBot?.sessionId && callerBot.sessionId !== '' ? callerBot.sessionId : undefined
           return {
             homeRepoRoot,
-            ...(mainId === undefined ? {} : { mainSessionId: mainId }),
+            ...(callerBot === undefined ? {} : { botId: callerBot.id, botName: callerBot.name, cwd: callerBot.cwd }),
+            ...(sessionId === undefined ? {} : { mainSessionId: sessionId }),
             activeDispatches: dispatches.filter(item => item.status === 'running').length,
           }
         },
         presentCall: args => ({ card: 'generic', title: 'steward_main_status', rawInput: args }),
       })
       toolsCtx.effect(() => toolsCtx.tools.register(mainStatusTool), 'dsh-manager: register steward_main_status')
-      for (const tool of createMemoryTools(this.ctx, memoryStore, isMainSession)) {
+
+      const memoryTools = createMemoryTools(this.ctx, botManager, memoryRegistry)
+      for (const tool of memoryTools.tools) {
         toolsCtx.effect(() => toolsCtx.tools.register(tool, {
-          when: ({ agent }) => isMainSession(agent),
+          when: ({ agent }) => memoryTools.canUseMemory(agent),
         }), `dsh-manager: register ${tool.name}`)
       }
-      for (const tool of createSessionBridgeTools(bridge, isMainSession)) {
-        const isMainOnly = tool.name !== 'steward_session_list'
+
+      const bridgeTools = createSessionBridgeTools(bridge, botManager)
+      for (const tool of bridgeTools.tools) {
+        const isBotOnly = tool.name !== 'steward_session_list'
         toolsCtx.effect(() => toolsCtx.tools.register(
           tool,
-          isMainOnly ? { when: ({ agent }) => isMainSession(agent) } : {},
+          isBotOnly ? { when: ({ agent }) => bridgeTools.canDispatch(agent) } : {},
         ), `dsh-manager: register ${tool.name}`)
       }
+
       const reportBackTool = createReportBackTool(bridge)
       toolsCtx.effect(() => toolsCtx.tools.register(reportBackTool, {
         when: ({ agent }) => bridge.isSpawnedSession(agent.id),
@@ -169,35 +181,97 @@ export class DshManagerSteward extends TypertRemoteService {
     })
 
     this.ctx.inject(['agents'], () => {
-      void mainManager.ensure().catch(() => {})
+      void botManager.ensureBoot().catch(() => {})
     })
+  }
+
+  private async enrichBotView(record: BotRecord): Promise<BotView> {
+    const memoryPath = this.memoryRegistry?.storeForBot(record)?.corePath
+    const view = this.botManager!.viewOf(record, memoryPath)
+    const imBinding = await describeSessionImBinding(this.ctx, record.sessionId)
+    return imBinding === undefined ? view : { ...view, imBinding }
   }
 
   @Remote
   async status(): Promise<StewardStatusView> {
-    const main = this.mainManager?.view()
+    const botManager = this.botManager
+    const records = botManager?.listRecords() ?? []
+    const bots = await Promise.all(records.map(record => this.enrichBotView(record)))
+    const defaultRecord = botManager?.getRecord(DEFAULT_BOT_ID) ?? records[0]
+    const main = botManager?.mainViewOf(defaultRecord)
     return {
       homeRepoRoot: this.homeRepoRoot,
+      bots,
       ...(main === undefined ? {} : { main }),
       dispatches: this.bridge?.listViews() ?? [],
-      memory: this.memoryStore?.readCoreView() ?? {
-        path: join(this.memoryRoot, 'MEMORY.md'),
-        content: '',
-        bytes: 0,
-        truncated: false,
-        topics: [],
-        logs: [],
-      },
+      memory: await this.readCoreMemory(defaultRecord === undefined ? undefined : { botId: defaultRecord.id }),
     }
   }
 
   @Remote
-  async ensureMainSession(): Promise<MainSessionView> {
-    if (this.mainManager === undefined) {
+  async listBots(): Promise<{ readonly bots: readonly BotView[] }> {
+    if (this.botManager === undefined) {
       throw new Error('dsh-manager: service is not initialized')
     }
-    const record = await this.mainManager.ensure()
-    return this.mainManager.view() ?? {
+    const records = this.botManager.listRecords()
+    return { bots: await Promise.all(records.map(record => this.enrichBotView(record))) }
+  }
+
+  @Remote
+  async createBot(input: CreateBotInput): Promise<BotView> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const record = await this.botManager.createBot(input)
+    return await this.enrichBotView(record)
+  }
+
+  @Remote
+  async updateBot(input: UpdateBotInput): Promise<BotView> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const record = await this.botManager.updateBot(input)
+    return await this.enrichBotView(record)
+  }
+
+  @Remote
+  async deleteBot(input: { readonly botId: string }): Promise<{ readonly deleted: boolean; readonly botId: string }> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const deleted = await this.botManager.deleteBot(input.botId)
+    return { deleted, botId: input.botId }
+  }
+
+  @Remote
+  async ensureBotSession(input: { readonly botId: string }): Promise<BotView> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const record = await this.botManager.ensureBot(input.botId)
+    return await this.enrichBotView(record)
+  }
+
+  @Remote
+  async setBotSession(input: { readonly botId: string; readonly sessionId?: string | null }): Promise<{ readonly bot?: BotView }> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const requested = input?.sessionId?.trim() ?? ''
+    const record = requested === ''
+      ? await this.botManager.clearBotPin(input.botId)
+      : await this.botManager.pinBotSession(input.botId, requested)
+    return { bot: await this.enrichBotView(record) }
+  }
+
+  @Remote
+  async ensureMainSession(): Promise<MainSessionView> {
+    if (this.botManager === undefined) {
+      throw new Error('dsh-manager: service is not initialized')
+    }
+    const record = await this.botManager.ensureBot(DEFAULT_BOT_ID)
+    return this.botManager.mainViewOf(record) ?? {
       sessionId: record.sessionId,
       cwd: record.cwd,
       createdAt: record.createdAt,
@@ -213,13 +287,14 @@ export class DshManagerSteward extends TypertRemoteService {
 
   @Remote
   async setMainSession(input: { readonly sessionId?: string | null }): Promise<{ readonly main?: MainSessionView }> {
-    if (this.mainManager === undefined) {
+    if (this.botManager === undefined) {
       throw new Error('dsh-manager: service is not initialized')
     }
     const requested = input?.sessionId?.trim() ?? ''
-    if (requested === '') await this.mainManager.clearPin()
-    else await this.mainManager.pinTo(requested)
-    const main = this.mainManager.view()
+    const record = requested === ''
+      ? await this.botManager.clearBotPin(DEFAULT_BOT_ID)
+      : await this.botManager.pinBotSession(DEFAULT_BOT_ID, requested)
+    const main = this.botManager.mainViewOf(record)
     return main === undefined ? {} : { main }
   }
 
@@ -229,7 +304,7 @@ export class DshManagerSteward extends TypertRemoteService {
     const snapshots = await persistence.list()
     const workspaceBySession = new Map<string, string>()
     for (const workspace of getOptionalService<WorkspaceListLike>(this.ctx, 'workspaceRegistry')?.list?.() ?? []) {
-      for (const sessionId of workspace.sessionIds) workspaceBySession.set(sessionId, workspace.path)
+      for (const sessionId of workspace.sessionIds ?? []) workspaceBySession.set(sessionId, workspace.path)
     }
     const cache = getOptionalService<ProjectionCacheLike>(this.ctx, 'sessionProjectionCache')
     const rows: SessionCandidateView[] = []
@@ -237,12 +312,14 @@ export class DshManagerSteward extends TypertRemoteService {
       if (header.origin === 'subagent') continue
       const title = cache?.cachedSnapshot?.(header, ['title'])?.values?.title?.title
       const workspacePath = workspaceBySession.get(header.id)
+      const boundBot = this.botManager?.resolveBotBySession(header.id)
       rows.push({
         sessionId: header.id,
         ...(typeof title === 'string' && title !== '' ? { title } : {}),
         cwd: header.cwd ?? '',
         createdAt: header.createdAt,
         ...(workspacePath === undefined ? {} : { workspacePath }),
+        ...(boundBot === undefined ? {} : { boundBotId: boundBot.id }),
       })
     }
     rows.sort((left, right) => right.createdAt - left.createdAt)
@@ -250,21 +327,37 @@ export class DshManagerSteward extends TypertRemoteService {
   }
 
   @Remote
-  async listDispatches(): Promise<{ readonly dispatches: readonly DispatchView[] }> {
-    return { dispatches: this.bridge?.listViews() ?? [] }
+  async listDispatches(input?: { readonly botId?: string }): Promise<{ readonly dispatches: readonly DispatchView[] }> {
+    return { dispatches: this.bridge?.listViews(input?.botId === undefined ? {} : { botId: input.botId }) ?? [] }
   }
 
   @Remote
-  async readCoreMemory(): Promise<CoreMemoryView> {
-    if (this.memoryStore === undefined) {
-      throw new Error('dsh-manager: memory store is not initialized')
+  async readCoreMemory(input?: { readonly botId?: string }): Promise<CoreMemoryView> {
+    if (this.memoryRegistry === undefined) {
+      throw new Error('dsh-manager: memory registry is not initialized')
     }
-    return this.memoryStore.readCoreView()
+    const targetBotId = input?.botId?.trim() || DEFAULT_BOT_ID
+    const bot = this.botManager?.getRecord(targetBotId)
+    if (bot === undefined) {
+      return this.memoryRegistry.sharedStore().readCoreView()
+    }
+    const store = this.memoryRegistry.storeForBot(bot)
+    if (store === undefined) {
+      return {
+        path: '(disabled: memoryMode="none")',
+        content: '',
+        bytes: 0,
+        truncated: false,
+        topics: [],
+        logs: [],
+      }
+    }
+    return store.readCoreView()
   }
 
   async persistedMainCount(): Promise<number> {
-    if (this.mainManager === undefined) return 0
-    return await this.mainManager.persistedMainCount()
+    if (this.botManager === undefined) return 0
+    return await this.botManager.persistedBotCount()
   }
 }
 
