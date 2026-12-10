@@ -18,7 +18,7 @@ async function dismissOpenDialogs(page: Page): Promise<boolean> {
 
 async function openSteward(page: Page): Promise<void> {
   await page.goto(appEntryUrl(), { waitUntil: 'domcontentloaded' })
-  const navBtn = page.getByRole('button', { name: /管家|Steward/i }).first()
+  const navBtn = page.getByRole('button', { name: /^Bots$/i }).first()
   await expect(navBtn).toBeVisible({ timeout: 30_000 })
 
   const dialog = page.locator('dialog[open], [role="dialog"]')
@@ -102,6 +102,7 @@ test('minimalist Steward single page renders cleanly with zero console errors an
   await expect(page.locator(`[data-bot-id="${String(createdBotId)}"]`)).toHaveCount(0, { timeout: 15_000 })
 
   const bodyText = await page.locator('#dsh-steward-page').innerText()
+  expect(bodyText).not.toContain('管家')
   expect(/[\u{1F300}-\u{1FAFF}]/u.test(bodyText)).toBe(false)
 
   await page.locator('#dsh-steward-open-main').click()

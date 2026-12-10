@@ -24,7 +24,7 @@ import {
 } from './wire-types.ts'
 
 export const MAIN_SESSION_TITLE = 'Steward Main'
-export const DEFAULT_BOT_NAME = '默认管家'
+export const DEFAULT_BOT_NAME = '默认 Bot'
 
 const BOT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 

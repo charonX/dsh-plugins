@@ -263,6 +263,8 @@ describe('Steward Bots workbench client slot', () => {
       expect(view.container.querySelector('#dsh-bots-sidebar')).not.toBeNull()
       expect(view.container.textContent).toContain('Fix API timeout')
       expect(view.container.textContent).toContain('Use worktree for heavy code changes.')
+      expect(view.container.textContent).not.toContain('管家')
+      expect(locale.bind('dshManager')('app.title')).toBe('Bots')
       expect(view.container.querySelector('#dsh-bot-delete')).toBeNull()
 
       fireEvent.click(view.view.getByRole('button', { name: 'Open Main Session' }))
@@ -281,7 +283,7 @@ describe('Steward Bots workbench client slot', () => {
       expect(opsOption?.disabled).toBe(true)
 
       fireEvent.change(select, { target: { value: 'session-knowledge' } })
-      fireEvent.click(view.view.getByRole('button', { name: 'Set as Steward' }))
+      fireEvent.click(view.view.getByRole('button', { name: 'Set as Bot Session' }))
       await vi.waitFor(() => {
         expect(setBotSession).toHaveBeenCalledWith({ botId: 'default', sessionId: 'session-knowledge' })
       })

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Steward",
-    "description": "Fixed main session hub, home-repos memory store, and cross-session bridge for DeepSeek Harness."
+    "title": "Bots",
+    "description": "Multi-bot independent sessions, isolated memory, dispatched workspaces, and IM binding workbench."
   }
 }

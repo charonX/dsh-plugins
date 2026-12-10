@@ -3,7 +3,7 @@ export const NS = 'dshManager'
 export type DshManagerKey = keyof typeof zh
 
 export const zh = {
-  'app.title': '管家 / Bots',
+  'app.title': 'Bots',
   'page.subtitle': '多 Bot 独立会话、长期记忆隔离、任务派发与 IM（微信等）绑定工作台。',
   'page.refresh': '刷新状态',
   'page.loading': '正在读取 Bots 状态…',
@@ -91,7 +91,7 @@ export const zh = {
 } as const
 
 export const en: Readonly<Record<DshManagerKey, string>> = {
-  'app.title': 'Steward Bots',
+  'app.title': 'Bots',
   'page.subtitle': 'Multi-bot independent sessions, isolated memory, dispatched workspaces, and IM (Weixin) binding.',
   'page.refresh': 'Refresh',
   'page.loading': 'Loading Bots status…',
@@ -119,7 +119,7 @@ export const en: Readonly<Record<DshManagerKey, string>> = {
   'main.synthesized': 'Synthesized',
   'main.pick': 'Choose a session to adopt',
   'main.pickEmpty': 'No adoptable sessions',
-  'main.set': 'Set as Steward',
+  'main.set': 'Set as Bot Session',
   'main.reloadList': 'Reload sessions',
   'main.clearPin': 'Back to automatic anchor',
   'main.hint': 'Pinned: adopts that session cwd and workspace. Each session can belong to only one Bot.',
