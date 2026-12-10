@@ -107,7 +107,7 @@ jobs:
               pnpm run build
               pnpm run test
               npm publish --provenance --access public
-              TARBALL=$(npm pack --quiet)
+              TARBALL=$(npm pack --ignore-scripts --quiet | tail -n 1)
               TARBALL_PATH="${ROOT_DIR}/${REL_DIR}/${TARBALL}"
 
               cd "${ROOT_DIR}"
@@ -192,7 +192,7 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           TAG="${{ steps.meta.outputs.tag }}"
 
-          TARBALL=$(cd "${PKG_DIR}" && npm pack --quiet)
+          TARBALL=$(cd "${PKG_DIR}" && npm pack --ignore-scripts --quiet | tail -n 1)
           TARBALL_PATH="${PKG_DIR}/${TARBALL}"
           NOTES_FILE="release-notes.md"
           rm -f "${NOTES_FILE}"
