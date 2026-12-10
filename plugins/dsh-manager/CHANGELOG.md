@@ -1,5 +1,11 @@
 # @charonx/dsh-manager
 
+## 0.3.0
+
+### Minor Changes
+
+- Evolve Steward into a multi-Bot workbench (`Bots`): support per-Bot independent Root Sessions, `persona`, `cwd`, `modelOverride`, isolated/shared/none memory (`MEMORY.md`), Bot-scoped dispatch bridge (`steward_spawn_session`/`session_send`/`session_stop`/`report_back`), and proactive IM delivery via `dshIm.describeConversation` + `dshIm.send` with Weixin quick pairing UI.
+
 ## 0.2.0
 
 ### Minor Changes
