@@ -49,11 +49,19 @@ export const refreshQuotaInputSchema = z.object({
   agentId: externalAgentIdSchema.optional(),
 })
 
+export const scheduleAgentBindingSchema = z.object({
+  agentId: sessionAgentIdSchema,
+  model: z.string().min(1).optional(),
+  reasoningEffort: z.string().min(1).optional(),
+})
+
 export const updateExternalAgentsConfigInputSchema = z.object({
   defaultAgent: sessionAgentIdSchema.optional(),
   agentId: externalAgentIdSchema.optional(),
   settings: externalAgentSettingsSchema.optional(),
   hostTools: z.record(z.string(), z.boolean()).optional(),
+  scheduleId: z.string().min(1).optional(),
+  scheduleBinding: scheduleAgentBindingSchema.nullable().optional(),
 })
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -61,6 +69,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     getCatalog: () => Promise<RemoteResult<{ readonly agents: readonly AgentDescriptor[] }>>
     getConfig: () => Promise<RemoteResult<ExternalAgentsConfigSnapshot>>
     getHostTools: () => Promise<RemoteResult<HostToolsSnapshot>>
+    getSchedules: () => Promise<RemoteResult<import('./types.ts').SchedulesSnapshot>>
     updateConfig: (input: UpdateExternalAgentsConfigInput) => Promise<RemoteResult<ExternalAgentsConfigSnapshot>>
     refreshQuota: (input?: { readonly agentId?: ExternalAgentId }) => Promise<RemoteResult<{ readonly agents: readonly AgentDescriptor[] }>>
     getSessionState: (sessionId: string) => Promise<RemoteResult<SessionAgentState>>
@@ -111,6 +120,17 @@ export const TYPERT_REMOTE = createTypertRemoteInfo(
           typeSymbol: 'HostToolsSnapshot',
           create: () => z.any(),
           decode: value => value as HostToolsSnapshot,
+        },
+      },
+      'externalAgents/getSchedules': {
+        service: 'externalAgents',
+        invocation: { kind: 'direct' },
+        parameters: [],
+        result: {
+          mode: 'strict',
+          typeSymbol: 'SchedulesSnapshot',
+          create: () => z.any(),
+          decode: value => value as import('./types.ts').SchedulesSnapshot,
         },
       },
       'externalAgents/updateConfig': {

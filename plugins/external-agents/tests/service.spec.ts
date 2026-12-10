@@ -695,4 +695,125 @@ describe('ExternalAgentsService', () => {
     })
     expect(rejected.resumeRejected).toBe(true)
   }, 20_000)
+
+  it('lists host schedules cleanly with graceful fallback and updates per-schedule agent bindings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-svc-sched-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctxNoSchedule = new Context()
+    cleanups.push(() => ctxNoSchedule.fiber.dispose())
+    await ctxNoSchedule.plugin(SessionProjectionPlugin)
+    await ctxNoSchedule.plugin(SessionPlugin)
+    await ctxNoSchedule.plugin(LlmPlugin)
+    await ctxNoSchedule.plugin(ToolsPlugin)
+    await ctxNoSchedule.plugin(NativeToolExecutorPlugin)
+    await ctxNoSchedule.plugin(SystemPromptPlugin)
+    await ctxNoSchedule.plugin(SubprocessLocalPlugin)
+    await ctxNoSchedule.plugin(AgentRegistryPlugin)
+    await ctxNoSchedule.plugin(AgentLoopPlugin, { agents: [] })
+    await ctxNoSchedule.plugin(ExternalAgentsService, {
+      storeFile: join(dir, 'no-sched-sessions.json'),
+      configFile: join(dir, 'no-sched-config.json'),
+      quotaFile: join(dir, 'no-sched-quotas.json'),
+      registerAgentPresets: false,
+      registerSubagents: false,
+    })
+
+    expect(await ctxNoSchedule.externalAgents.getSchedules()).toEqual({
+      available: false,
+      schedules: [],
+    })
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(SessionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+
+    ctx.provide('schedule')
+    ;(ctx as unknown as { schedule: unknown }).schedule = {
+      catalog: async () => [
+        {
+          id: 'schedule-daily-review',
+          kind: 'rrule',
+          title: '晚间思考复盘',
+          prompt: 'review',
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20261208T220000\nRRULE:FREQ=DAILY',
+          scheduledAt: '2026-12-10T14:00:00.000Z',
+          target: { kind: 'new', create: { cwd: dir, agentPreset: 'standard' } },
+          involvedSessionIds: [],
+          status: 'active',
+        },
+        {
+          id: 'schedule-once-reserved',
+          kind: 'rrule',
+          title: '保留会话任务',
+          prompt: 'once',
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20261208T220000\nRRULE:FREQ=DAILY',
+          scheduledAt: '2026-12-11T14:00:00.000Z',
+          target: { kind: 'new_once', sessionId: 'session-reserved-1', create: { cwd: dir } },
+          involvedSessionIds: [],
+          status: 'paused',
+        },
+      ],
+    }
+
+    await ctx.plugin(ExternalAgentsService, {
+      storeFile: join(dir, 'sessions.json'),
+      configFile: join(dir, 'config.json'),
+      quotaFile: join(dir, 'quotas.json'),
+      registerAgentPresets: false,
+      registerSubagents: false,
+    })
+
+    const snapshot = await ctx.externalAgents.getSchedules()
+    expect(snapshot).toEqual({
+      available: true,
+      schedules: [
+        {
+          id: 'schedule-daily-review',
+          title: '晚间思考复盘',
+          status: 'active',
+          targetKind: 'new',
+          scheduledAt: '2026-12-10T14:00:00.000Z',
+        },
+        {
+          id: 'schedule-once-reserved',
+          title: '保留会话任务',
+          status: 'paused',
+          targetKind: 'new_once',
+          scheduledAt: '2026-12-11T14:00:00.000Z',
+          targetSessionId: 'session-reserved-1',
+        },
+      ],
+    })
+
+    const updated = await ctx.externalAgents.updateConfig({
+      scheduleId: 'schedule-daily-review',
+      scheduleBinding: {
+        agentId: 'agy',
+        model: 'gemini-4-hydrogen',
+        reasoningEffort: 'high',
+      },
+    })
+    expect(updated.scheduleAgents).toEqual({
+      'schedule-daily-review': {
+        agentId: 'agy',
+        model: 'gemini-4-hydrogen',
+        reasoningEffort: 'high',
+      },
+    })
+
+    const cleared = await ctx.externalAgents.updateConfig({
+      scheduleId: 'schedule-daily-review',
+      scheduleBinding: null,
+    })
+    expect(cleared.scheduleAgents).toEqual({})
+  })
 })

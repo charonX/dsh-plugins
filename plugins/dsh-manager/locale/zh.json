@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "管家",
-    "description": "固定主 Session 中枢、home-repos 长期记忆与跨独立 Session 通讯桥。"
+    "title": "Bots",
+    "description": "多 Bot 独立会话、长期记忆隔离、任务派发与 IM（微信等）绑定工作台。"
   }
 }

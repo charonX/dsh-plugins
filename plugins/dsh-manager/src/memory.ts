@@ -5,8 +5,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ApprovalOutcome, ApprovalService } from '@deepseek-ai/dsh-user-approval'
+import type { BotManager } from './bot-manager.ts'
+import type { BotRecord } from './domain.ts'
 import { getOptionalService } from './optional-service.ts'
-import type { CoreMemoryView } from './wire-types.ts'
+import { DEFAULT_BOT_ID, type CoreMemoryView } from './wire-types.ts'
 
 export const DEFAULT_MEMORY_BUDGET_BYTES = 12_288
 
@@ -26,7 +28,10 @@ interface SystemPromptServiceLike {
   }): () => void
 }
 
-export function truncateUtf8WithMarker(text: string, maxBytes: number): { readonly content: string; readonly bytes: number; readonly truncated: boolean } {
+export function truncateUtf8WithMarker(
+  text: string,
+  maxBytes: number,
+): { readonly content: string; readonly bytes: number; readonly truncated: boolean } {
   const safeMax = Math.max(0, maxBytes)
   const totalBytes = Buffer.byteLength(text, 'utf8')
   if (totalBytes <= safeMax) {
@@ -88,7 +93,7 @@ export class StewardMemoryStore {
   readonly logDir: string
 
   constructor(
-    private readonly memoryDirInput: string,
+    memoryDirInput: string,
     private readonly budgetBytes = DEFAULT_MEMORY_BUDGET_BYTES,
     private readonly requireCoreApproval = true,
   ) {
@@ -111,7 +116,11 @@ export class StewardMemoryStore {
     }
   }
 
-  readFile(input: { readonly target: 'core' | 'topic' | 'log'; readonly topic?: string; readonly month?: string }): { readonly file: string; readonly exists: boolean; readonly content: string } {
+  readFile(input: {
+    readonly target: 'core' | 'topic' | 'log'
+    readonly topic?: string
+    readonly month?: string
+  }): { readonly file: string; readonly exists: boolean; readonly content: string } {
     const targetPath = this.resolveTargetPath(input)
     const rel = targetPath.slice(this.memoryDir.length + 1)
     if (!existsSync(targetPath)) {
@@ -153,6 +162,7 @@ export class StewardMemoryStore {
       readonly topic?: string
       readonly month?: string
       readonly reason?: string
+      readonly botLabel?: string
     },
     exec: { readonly agent?: Agent; readonly callId?: unknown; readonly signal?: AbortSignal },
   ): Promise<{ readonly written: boolean; readonly file: string; readonly outcome?: ApprovalOutcome }> {
@@ -167,9 +177,10 @@ export class StewardMemoryStore {
       }
       const prev = existsSync(targetPath) ? readFileSync(targetPath, 'utf8') : ''
       const preview = writeMode === 'append' ? input.content : `${input.content.slice(0, 300)}`
+      const prefix = input.botLabel === undefined ? '' : `[Bot: ${input.botLabel}] `
       const summary = input.reason?.trim()
-        ? `${input.reason.trim()} (${prev.length} -> ${preview.length} chars preview: ${preview})`
-        : `Update home-repos/memory/MEMORY.md: ${preview}`
+        ? `${prefix}${input.reason.trim()} (${prev.length} -> ${preview.length} chars preview: ${preview})`
+        : `${prefix}Update ${this.corePath}: ${preview}`
       const outcome = await approval.request({
         agent: exec.agent,
         toolName: 'steward_memory_write',
@@ -197,7 +208,11 @@ export class StewardMemoryStore {
     return { written: true, file: rel, ...(input.target === 'core' ? { outcome: 'allowed-once' as const } : {}) }
   }
 
-  private resolveTargetPath(input: { readonly target: 'core' | 'topic' | 'log'; readonly topic?: string | undefined; readonly month?: string | undefined }): string {
+  private resolveTargetPath(input: {
+    readonly target: 'core' | 'topic' | 'log'
+    readonly topic?: string | undefined
+    readonly month?: string | undefined
+  }): string {
     if (input.target === 'core') return this.corePath
     if (input.target === 'topic') {
       if (input.topic === undefined) throw new Error('topic name is required for target="topic"')
@@ -209,47 +224,115 @@ export class StewardMemoryStore {
   }
 }
 
+export function resolveBotMemoryDir(
+  bot: Pick<BotRecord, 'id' | 'memoryMode'>,
+  homeRepoRoot: string,
+  sharedMemoryRoot: string,
+): string | undefined {
+  if (bot.memoryMode === 'none') return undefined
+  if (bot.memoryMode === 'shared') return sharedMemoryRoot
+  if (bot.id === DEFAULT_BOT_ID) return sharedMemoryRoot
+  return resolve(homeRepoRoot, 'bots', bot.id, 'memory')
+}
+
+export class MemoryRegistry {
+  private readonly stores = new Map<string, StewardMemoryStore>()
+  readonly sharedMemoryRoot: string
+
+  constructor(
+    private readonly homeRepoRoot: string,
+    sharedMemoryRoot: string,
+    private readonly budgetBytes = DEFAULT_MEMORY_BUDGET_BYTES,
+    private readonly requireCoreApproval = true,
+  ) {
+    this.sharedMemoryRoot = resolve(sharedMemoryRoot)
+  }
+
+  dirForBot(bot: Pick<BotRecord, 'id' | 'memoryMode'>): string | undefined {
+    return resolveBotMemoryDir(bot, this.homeRepoRoot, this.sharedMemoryRoot)
+  }
+
+  storeForBot(bot: Pick<BotRecord, 'id' | 'memoryMode'>): StewardMemoryStore | undefined {
+    const dir = this.dirForBot(bot)
+    if (dir === undefined) return undefined
+    let store = this.stores.get(dir)
+    if (store === undefined) {
+      store = new StewardMemoryStore(dir, this.budgetBytes, this.requireCoreApproval)
+      this.stores.set(dir, store)
+    }
+    return store
+  }
+
+  sharedStore(): StewardMemoryStore {
+    let store = this.stores.get(this.sharedMemoryRoot)
+    if (store === undefined) {
+      store = new StewardMemoryStore(this.sharedMemoryRoot, this.budgetBytes, this.requireCoreApproval)
+      this.stores.set(this.sharedMemoryRoot, store)
+    }
+    return store
+  }
+}
+
 export function registerStewardMemoryPrompts(
   ctx: Context,
-  store: StewardMemoryStore,
-  getMainSessionId: () => string | undefined,
+  botManager: BotManager,
+  memoryRegistry: MemoryRegistry,
 ): void {
   ctx.inject(['systemPrompt'], (promptCtx) => {
     const systemPrompt = promptCtx.get('systemPrompt') as SystemPromptServiceLike | undefined
     if (systemPrompt === undefined) return
+
+    const resolveActiveBot = (agent: Agent | undefined): BotRecord | undefined => {
+      const bot = botManager.resolveBotBySession(agent?.id)
+      return bot !== undefined && bot.enabled ? bot : undefined
+    }
+
     const disposeSection = systemPrompt.section({
       name: 'steward:role',
       order: 650,
       interpolate: false,
       text: (assembleCtx) => {
-        const mainId = getMainSessionId()
-        if (mainId === undefined || assembleCtx.agent?.id !== mainId) return ''
-        return [
-          'You are the persistent Steward Main Session bound to the home-repos workspace.',
-          '- Use `subagent` for lightweight research, read-only audits, and small fixes.',
-          '- Use `steward_spawn_session` to dispatch heavy coding or worktree-isolated tasks as independent Workspace Root Sessions (passing playbook paths and constraints in the prompt). Keep this main session clean of heavy code-edit churn.',
-          '- Persist durable cross-session facts in `home-repos/memory/` via `steward_memory_write` (topics/log write directly; core MEMORY.md updates require user approval).',
-        ].join('\n')
+        const bot = resolveActiveBot(assembleCtx.agent)
+        if (bot === undefined) return ''
+        const store = memoryRegistry.storeForBot(bot)
+        const lines = [
+          `You are persistent Bot "${bot.name}" (id=${bot.id}) bound to workspace '${bot.cwd}'.`,
+        ]
+        if (bot.persona.trim() !== '') {
+          lines.push(`Persona & Instructions:\n${bot.persona.trim()}`)
+        }
+        lines.push('- Use `subagent` for lightweight research, read-only audits, and small fixes.')
+        if (bot.enableDispatch) {
+          lines.push('- Use `steward_spawn_session` to dispatch heavy coding or worktree-isolated tasks as independent Workspace Root Sessions (passing playbook paths and constraints in the prompt). Keep this main session clean of heavy code-edit churn.')
+        }
+        if (store !== undefined) {
+          lines.push(`- Persist durable cross-session facts in '${store.memoryDir}' via \`steward_memory_write\` (topics/log write directly; core MEMORY.md updates require user approval).`)
+        }
+        return lines.join('\n')
       },
     })
+
     const disposeContext = systemPrompt.context({
       name: 'steward:core-memory',
       order: 150,
       required: true,
       interpolate: false,
       text: (assembleCtx) => {
-        const mainId = getMainSessionId()
-        if (mainId === undefined || assembleCtx.agent?.id !== mainId) return ''
+        const bot = resolveActiveBot(assembleCtx.agent)
+        if (bot === undefined) return ''
+        const store = memoryRegistry.storeForBot(bot)
+        if (store === undefined) return ''
         const view = store.readCoreView()
         const topicIndex = view.topics.length > 0 ? `Topics: ${view.topics.join(', ')}` : 'Topics: (none)'
         const logIndex = view.logs.length > 0 ? `Logs: ${view.logs.join(', ')}` : 'Logs: (none)'
         return [
-          '## Steward Long-Term Memory (home-repos/memory/MEMORY.md)',
+          `## Bot Long-Term Memory (${bot.name}: ${view.path})`,
           view.content.trim() === '' ? '(empty)' : view.content.trimEnd(),
           `${topicIndex} | ${logIndex}`,
         ].join('\n\n')
       },
     })
+
     promptCtx.effect(() => () => {
       disposeSection()
       disposeContext()
@@ -259,13 +342,35 @@ export function registerStewardMemoryPrompts(
 
 export function createMemoryTools(
   ctx: Context,
-  store: StewardMemoryStore,
-  isMainSession: (agent: Agent | undefined) => boolean,
-): readonly ToolDefinition[] {
-  return [
+  botManager: BotManager,
+  memoryRegistry: MemoryRegistry,
+): { readonly tools: readonly ToolDefinition[]; readonly canUseMemory: (agent: Agent | undefined) => boolean } {
+  const resolveEnabledCaller = (agent: Agent | undefined): BotRecord | undefined => {
+    const bot = botManager.resolveBotBySession(agent?.id)
+    return bot !== undefined && bot.enabled ? bot : undefined
+  }
+
+  const canUseMemory = (agent: Agent | undefined): boolean => {
+    const bot = resolveEnabledCaller(agent)
+    return bot !== undefined && memoryRegistry.storeForBot(bot) !== undefined
+  }
+
+  const requireCallerStore = (op: string, agent: Agent | undefined): { readonly bot: BotRecord; readonly store: StewardMemoryStore } => {
+    const bot = resolveEnabledCaller(agent)
+    if (bot === undefined) {
+      throw new Error(`steward_memory_${op} is restricted to Steward Main / enabled Bot sessions`)
+    }
+    const store = memoryRegistry.storeForBot(bot)
+    if (store === undefined) {
+      throw new Error(`steward_memory_${op} is disabled for bot '${bot.name}' (memoryMode="none")`)
+    }
+    return { bot, store }
+  }
+
+  const tools: readonly ToolDefinition[] = [
     defineTool({
       name: 'steward_memory_read',
-      description: 'Read Steward long-term memory from home-repos/memory/ (core MEMORY.md, a topic file, or a YYYY-MM log).',
+      description: 'Read long-term memory for the current Bot / Steward session (core MEMORY.md, a topic file, or a YYYY-MM log).',
       parameters: {
         target: { type: 'string', required: true, enum: ['core', 'topic', 'log'], description: 'Memory bucket to read.' },
         topic: { type: 'string', description: 'Topic slug when target="topic".' },
@@ -287,9 +392,7 @@ export function createMemoryTools(
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_memory_read is restricted to the Steward Main session')
-        }
+        const { store } = requireCallerStore('read', exec.agent)
         const fileRes = store.readFile({
           target: args.target as 'core' | 'topic' | 'log',
           ...(args.topic === undefined ? {} : { topic: String(args.topic) }),
@@ -306,7 +409,7 @@ export function createMemoryTools(
     }),
     defineTool({
       name: 'steward_memory_search',
-      description: 'Search across home-repos/memory/ (MEMORY.md, topics/*.md, log/*.md) by keyword.',
+      description: 'Search across the current Bot / Steward memory directory (MEMORY.md, topics/*.md, log/*.md) by keyword.',
       parameters: {
         query: { type: 'string', required: true, description: 'Case-insensitive keyword to search.' },
         limit: { type: 'integer', description: 'Max matching lines to return (default 20).' },
@@ -335,9 +438,7 @@ export function createMemoryTools(
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_memory_search is restricted to the Steward Main session')
-        }
+        const { store } = requireCallerStore('search', exec.agent)
         return {
           matches: store.search(String(args.query), typeof args.limit === 'number' ? args.limit : 20),
         }
@@ -346,7 +447,7 @@ export function createMemoryTools(
     }),
     defineTool({
       name: 'steward_memory_write',
-      description: 'Write or append to home-repos/memory/. Writing target="core" (MEMORY.md) triggers native userApproval unless disabled.',
+      description: 'Write or append to the current Bot / Steward memory directory. Writing target="core" (MEMORY.md) triggers native userApproval unless disabled.',
       parameters: {
         target: { type: 'string', required: true, enum: ['core', 'topic', 'log'], description: 'Memory bucket to update.' },
         content: { type: 'string', required: true, description: 'Markdown content or log entry text.' },
@@ -368,12 +469,11 @@ export function createMemoryTools(
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_memory_write is restricted to the Steward Main session')
-        }
+        const { bot, store } = requireCallerStore('write', exec.agent)
         return await store.write(ctx, {
           target: args.target as 'core' | 'topic' | 'log',
           content: String(args.content),
+          botLabel: bot.name,
           ...(args.mode === undefined ? {} : { mode: args.mode as 'replace' | 'append' }),
           ...(args.topic === undefined ? {} : { topic: String(args.topic) }),
           ...(args.month === undefined ? {} : { month: String(args.month) }),
@@ -387,4 +487,6 @@ export function createMemoryTools(
       presentCall: args => ({ card: 'generic', title: 'steward_memory_write', rawInput: args }),
     }),
   ]
+
+  return { tools, canUseMemory }
 }

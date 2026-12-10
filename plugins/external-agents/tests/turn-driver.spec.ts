@@ -6,7 +6,7 @@ import AgentRegistryPlugin, { type Agent, type AssistantStreamFrame } from '@dee
 import AgentLoopPlugin from '@deepseek-ai/dsh-agent-loop'
 import { AttachmentId, type AttachmentStore, type ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import LlmPlugin, { createUserMessage } from '@deepseek-ai/dsh-llm'
+import LlmPlugin, { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionPlugin, { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
 import SubprocessLocalPlugin from '@deepseek-ai/dsh-subprocess-local'
@@ -1896,5 +1896,113 @@ describe('external turn driver recovery paths', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('applies per-schedule agent and model overrides on turn 1, overrides pre-bound defaultAgent, and respects locked multi-turn sessions', async () => {
+    const { ctx, dir } = await setup()
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    const agyRuns: Array<{ model: string | undefined; effort: string | undefined; prompt: string }> = []
+    const claudeRuns: Array<string> = []
+    let nativeRuns = 0
+
+    class NativeMockAdapter extends LlmAdapter {
+      override providerInfo(provider: string) { return { id: provider, name: 'Native Mock' } }
+      override async listModels(provider: string) { return [{ provider, id: 'm1', name: 'M1' }] }
+      override async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
+      override async *stream(_options: GenerateOptions<string>): AsyncIterable<StreamChunk> {
+        nativeRuns += 1
+        yield { type: 'text-delta', index: 0, text: 'native ok' }
+      }
+    }
+    cleanups.push(ctx.llm.registerAdapter(['native-mock'], new NativeMockAdapter()))
+
+    const overrides = new Map<string, { agentId: 'native' | 'agy' | 'claude-code'; model?: string; reasoningEffort?: string }>([
+      ['schedule-agy', { agentId: 'agy', model: 'gemini-4-hydrogen', reasoningEffort: 'high' }],
+      ['schedule-native', { agentId: 'native' }],
+    ])
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+        ['agy', fakeAdapter(async (_subprocess, request) => {
+          agyRuns.push({ model: request.model, effort: request.reasoningEffort, prompt: request.prompt })
+          await request.onEvent({ type: 'text_delta', delta: 'agy ok' })
+          return { finalText: 'agy ok', externalSessionId: 'ext-agy-1' }
+        })],
+        ['claude-code', fakeAdapter(async (_subprocess, request) => {
+          claudeRuns.push(request.prompt)
+          await request.onEvent({ type: 'text_delta', delta: 'claude ok' })
+          return { finalText: 'claude ok', externalSessionId: 'ext-claude-1' }
+        })],
+      ]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+      getScheduleBinding: scheduleId => overrides.get(scheduleId),
+    }))
+
+    // 1. Blank session pre-bound by global defaultAgent=claude-code gets overridden by schedule-agy on turn 1
+    store.setAgent('sess-sched-agy', 'claude-code')
+    const agyHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-sched-agy'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'native-mock', model: 'm1' },
+    })
+    cleanups.push(() => agyHandle.dispose())
+    agyHandle.agent.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: '[SCHEDULE REMINDER]\nThis is a scheduled message from the user\nschedule_id_json: "schedule-agy"\noccurrence_at: 2026-12-10T14:00:00.000Z\nreminder_prompt_json: "daily review"',
+      }],
+      source: { kind: 'schedule' } as never,
+    }))
+    await agyHandle.agent.whenIdle()
+
+    expect(claudeRuns).toEqual([])
+    expect(agyRuns).toHaveLength(1)
+    expect(agyRuns[0]?.model).toBe('gemini-4-hydrogen')
+    expect(agyRuns[0]?.effort).toBe('high')
+    expect(store.get('sess-sched-agy')?.agentId).toBe('agy')
+
+    // 2. Turn 2 on an already-started claude-code session does NOT hijack to agy even if schedule-agy arrives
+    store.setAgent('sess-sched-locked', 'claude-code', { externalSessionId: 'ext-claude-locked' })
+    const lockedHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-sched-locked'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'native-mock', model: 'm1' },
+    })
+    cleanups.push(() => lockedHandle.dispose())
+    lockedHandle.agent.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: '[SCHEDULE REMINDER]\nschedule_id_json: "schedule-agy"\nreminder_prompt_json: "follow up"',
+      }],
+      source: { kind: 'schedule' } as never,
+    }))
+    await lockedHandle.agent.whenIdle()
+    expect(claudeRuns).toHaveLength(1)
+    expect(agyRuns).toHaveLength(1)
+    expect(store.get('sess-sched-locked')?.agentId).toBe('claude-code')
+
+    // 3. Blank session pre-bound to claude-code gets overridden back to native when schedule-native is configured
+    store.setAgent('sess-sched-native', 'claude-code')
+    const nativeHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-sched-native'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'native-mock', model: 'm1' },
+    })
+    cleanups.push(() => nativeHandle.dispose())
+    nativeHandle.agent.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: '[SCHEDULE REMINDER]\nschedule_id_json: "schedule-native"\nreminder_prompt_json: "native task"',
+      }],
+      source: { kind: 'schedule' } as never,
+    }))
+    await nativeHandle.agent.whenIdle()
+    expect(claudeRuns).toHaveLength(1)
+    expect(nativeRuns).toBe(1)
+    expect(store.get('sess-sched-native')?.agentId).toBe('native')
   })
 })

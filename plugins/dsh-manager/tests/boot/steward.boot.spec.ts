@@ -116,6 +116,38 @@ test('boots real web profile with dsh-manager, anchors main session across resta
   expect(unpinned.main?.pinned).toBe(false)
   expect(unpinned.main?.cwd).toBe(homeRepoRoot)
   expect(unpinned.main?.sessionId).not.toBe(pinnedSessionId)
+
+  await mkdir(join(homeRepoRoot, 'bots', 'research', 'memory'), { recursive: true })
+  await writeFile(join(homeRepoRoot, 'bots', 'research', 'memory', 'MEMORY.md'), 'BOOT_BOT_ISO_MEMORY\n', 'utf8')
+  const secondBot = await ctx3.dshManagerSteward.createBot({
+    id: 'research',
+    name: 'Research Boot Bot',
+    cwd: subRepo,
+    persona: 'Focus on verification research.',
+    memoryMode: 'isolated',
+  })
+  expect(secondBot.sessionId).toBeTruthy()
+  expect(secondBot.cwd).toBe(subRepo)
+
   await ctx3.fiber.dispose()
+  activeCtx = undefined
+
+  const ctx4 = await bootTestProfile({
+    binName: 'dsh-manager-test',
+    profile: 'web',
+    overlayPaths: [overlay],
+    home,
+  })
+  activeCtx = ctx4
+  const botsAfterRestart = await ctx4.dshManagerSteward.listBots()
+  expect(botsAfterRestart.bots.map(b => b.id)).toEqual(['default', 'research'])
+  expect(botsAfterRestart.bots.find(b => b.id === 'research')?.sessionId).toBe(secondBot.sessionId)
+  const researchMem = await ctx4.dshManagerSteward.readCoreMemory({ botId: 'research' })
+  expect(researchMem.content).toContain('BOOT_BOT_ISO_MEMORY')
+  const researchAttached = ctx4.workspaceRegistry.list()
+    .find(workspace => workspace.sessionIds.includes(secondBot.sessionId as never))
+  expect(researchAttached).toBeDefined()
+
+  await ctx4.fiber.dispose()
   activeCtx = undefined
 }, 240_000)

@@ -97,4 +97,95 @@ describe('AC-4 cross-session spawn, send, list, and stop without task scaffoldin
       await fixture.dispose()
     }
   })
+
+  it('isolates dispatched child sessions per owning Bot and respects enableDispatch=false', async () => {
+    const fixture = await createStewardTestHarness()
+    try {
+      const targetRepo = join(fixture.homeRepoRoot, 'shared-code')
+      mkdirSync(targetRepo, { recursive: true })
+
+      await fixture.ctx.plugin(DshManagerSteward, {
+        homeRepoRoot: fixture.homeRepoRoot,
+      })
+      const botA = await fixture.ctx.dshManagerSteward.ensureMainSession()
+      const botB = await fixture.ctx.dshManagerSteward.createBot({ id: 'bot-b', name: 'Bot B' })
+      const botC = await fixture.ctx.dshManagerSteward.createBot({
+        id: 'bot-c',
+        name: 'No Dispatch Bot',
+        enableDispatch: false,
+      })
+
+      const agentA = fixture.ctx.agents.get(brandString<SessionId>(botA.sessionId))!
+      const agentB = fixture.ctx.agents.get(brandString<SessionId>(botB.sessionId))!
+      const agentC = fixture.ctx.agents.get(brandString<SessionId>(botC.sessionId))!
+
+      const tools = fixture.ctx.get('tools') as {
+        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
+        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
+        get(name: string, scope?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
+      }
+
+      const toolSetA = await tools.resolve({ agent: agentA, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
+      const toolSetB = await tools.resolve({ agent: agentB, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
+      const toolSetC = await tools.resolve({ agent: agentC, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
+
+      expect(tools.executable('steward_main_status', agentC, toolSetC)).toBeDefined()
+      expect(tools.executable('steward_spawn_session', agentC, toolSetC)).toBeUndefined()
+      expect(tools.executable('steward_session_send', agentC, toolSetC)).toBeUndefined()
+      expect(tools.executable('steward_session_stop', agentC, toolSetC)).toBeUndefined()
+      const listToolC = tools.executable('steward_session_list', agentC, toolSetC)
+      expect(listToolC).toBeDefined()
+      const listC = await listToolC!.execute({}, { agent: agentC, signal: new AbortController().signal }) as { dispatches: unknown[] }
+      expect(listC.dispatches).toEqual([])
+
+      const childA = await tools.executable('steward_spawn_session', agentA, toolSetA)!.execute(
+        { cwd: targetRepo, title: 'Task A1', prompt: 'Do A1' },
+        { agent: agentA, signal: new AbortController().signal },
+      ) as { sessionId: string }
+
+      const childB = await tools.executable('steward_spawn_session', agentB, toolSetB)!.execute(
+        { cwd: targetRepo, title: 'Task B1', prompt: 'Do B1' },
+        { agent: agentB, signal: new AbortController().signal },
+      ) as { sessionId: string }
+
+      const listA = await tools.executable('steward_session_list', agentA, toolSetA)!.execute(
+        {},
+        { agent: agentA, signal: new AbortController().signal },
+      ) as { dispatches: Array<{ sessionId: string; botId: string }> }
+      expect(listA.dispatches.map(d => d.sessionId)).toEqual([childA.sessionId])
+
+      const listB = await tools.executable('steward_session_list', agentB, toolSetB)!.execute(
+        {},
+        { agent: agentB, signal: new AbortController().signal },
+      ) as { dispatches: Array<{ sessionId: string; botId: string }> }
+      expect(listB.dispatches.map(d => d.sessionId)).toEqual([childB.sessionId])
+
+      await expect(
+        tools.executable('steward_session_send', agentB, toolSetB)!.execute(
+          { sessionId: childA.sessionId, message: 'cross-bot hijack' },
+          { agent: agentB, signal: new AbortController().signal },
+        ),
+      ).rejects.toThrow(/belongs to another bot/)
+
+      await expect(
+        tools.executable('steward_session_stop', agentB, toolSetB)!.execute(
+          { sessionId: childA.sessionId },
+          { agent: agentB, signal: new AbortController().signal },
+        ),
+      ).rejects.toThrow(/belongs to another bot/)
+
+      await expect(
+        tools.executable('steward_session_send', agentB, toolSetB)!.execute(
+          { sessionId: botA.sessionId, message: 'direct bot-to-bot forbidden' },
+          { agent: agentB, signal: new AbortController().signal },
+        ),
+      ).rejects.toThrow(/Cannot target a Steward \/ Bot root session/)
+
+      expect((await fixture.ctx.dshManagerSteward.listDispatches({ botId: 'bot-b' })).dispatches.map(d => d.sessionId)).toEqual([childB.sessionId])
+
+      console.log('PASS AC-3 cross-bot-dispatch-isolation')
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })
