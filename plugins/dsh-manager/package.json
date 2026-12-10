@@ -58,7 +58,7 @@
     "build:host": "tsdown --config tsdown.host.config.ts",
     "build:remote": "tsdown --config tsdown.remote.config.ts",
     "build:client": "tsdown --config tsdown.client.config.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.client-test.json --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
     "test:watch": "vitest",

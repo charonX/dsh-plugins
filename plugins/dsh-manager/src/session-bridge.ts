@@ -8,23 +8,16 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { DispatchId, DispatchRecord, stewardDomain } from './domain.ts'
-import { applySessionTitle, resolveAgentModelOptions, type MainSessionManager } from './main-session.ts'
+import { applySessionTitle, resolveAgentModelOptions, type BotManager } from './bot-manager.ts'
+import type { BotRecord, DispatchId, DispatchRecord, stewardDomain } from './domain.ts'
+import { deliverToBoundIm } from './im-delivery.ts'
 import { getOptionalService } from './optional-service.ts'
-import type { DispatchStatus, DispatchView } from './wire-types.ts'
+import { DEFAULT_BOT_ID, type DispatchStatus, type DispatchView } from './wire-types.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'plugin:steward': { kind: 'plugin:steward' }
   }
-}
-
-interface DshImCompanionLike {
-  deliverSessionText?(
-    sessionId: string,
-    text: string,
-    options?: { readonly format?: 'plain' | 'markdown' },
-  ): Promise<{ readonly sent: boolean; readonly reason?: string }>
 }
 
 function deriveTitle(prompt: string, explicitTitle?: string): string {
@@ -63,7 +56,7 @@ export class SessionBridge {
   constructor(
     private readonly ctx: Context,
     private readonly domain: Domain<typeof stewardDomain>,
-    private readonly mainSession: MainSessionManager,
+    private readonly botManager: BotManager,
   ) {}
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -110,13 +103,15 @@ export class SessionBridge {
 
   isSpawnedSession(sessionId: string): boolean {
     const record = this.domain.table('dispatches').get(sessionId as DispatchId)
-    return record !== undefined && record.id !== this.mainSession.getSessionId()
+    return record !== undefined && !this.botManager.isAnyBotSession(record.id)
   }
 
-  listViews(limit = 30): DispatchView[] {
+  listViews(options: { readonly botId?: string | undefined; readonly limit?: number | undefined } = {}): DispatchView[] {
+    const limit = options.limit ?? 30
     const agents = getOptionalService<Context['agents']>(this.ctx, 'agents')
     return [...this.domain.table('dispatches').entries()]
       .map(([, record]) => record)
+      .filter(record => options.botId === undefined || (record.botId ?? DEFAULT_BOT_ID) === options.botId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit)
       .map((record) => {
@@ -131,6 +126,7 @@ export class SessionBridge {
         }
         return {
           sessionId: record.id,
+          botId: record.botId ?? DEFAULT_BOT_ID,
           title: record.title,
           cwd: record.cwd,
           parentSessionId: record.parentSessionId,
@@ -143,13 +139,22 @@ export class SessionBridge {
       })
   }
 
-  async spawn(input: {
-    readonly cwd: string
-    readonly prompt: string
-    readonly title?: string
-    readonly provider?: string
-    readonly model?: string
-  }): Promise<{ readonly sessionId: string; readonly title: string; readonly cwd: string; readonly status: 'running' }> {
+  async spawn(
+    callerBot: BotRecord,
+    input: {
+      readonly cwd: string
+      readonly prompt: string
+      readonly title?: string
+      readonly provider?: string
+      readonly model?: string
+    },
+  ): Promise<{ readonly sessionId: string; readonly title: string; readonly cwd: string; readonly status: 'running' }> {
+    if (!callerBot.enabled) {
+      throw new Error(`Bot '${callerBot.id}' is disabled`)
+    }
+    if (!callerBot.enableDispatch) {
+      throw new Error(`Dispatch capability is disabled for bot '${callerBot.name}'`)
+    }
     const resolvedCwd = resolve(input.cwd)
     let isDir = false
     try {
@@ -164,12 +169,13 @@ export class SessionBridge {
     if (agents === undefined) {
       throw new Error('dsh-manager: agents service is unavailable')
     }
-    const main = await this.mainSession.ensure()
+    const owner = await this.botManager.ensureBot(callerBot.id)
     const sessionId = brandString<SessionId>(`steward-task-${randomUUID()}`)
     const title = deriveTitle(input.prompt, input.title)
     const agentOptions = resolveAgentModelOptions(this.ctx, {
-      provider: input.provider,
-      model: input.model,
+      provider: input.provider ?? owner.modelOverride?.provider,
+      model: input.model ?? owner.modelOverride?.model,
+      reasoningEffort: owner.modelOverride?.reasoningEffort,
     })
 
     const handle = await agents.create({
@@ -184,9 +190,10 @@ export class SessionBridge {
       const now = Date.now()
       const record: DispatchRecord = {
         id: sessionId,
+        botId: owner.id,
         title,
         cwd: resolvedCwd,
-        parentSessionId: main.sessionId,
+        parentSessionId: owner.sessionId,
         promptPreview: input.prompt.slice(0, 200),
         status: 'running',
         managedTurnActive: true,
@@ -204,14 +211,22 @@ export class SessionBridge {
     return { sessionId, title, cwd: resolvedCwd, status: 'running' }
   }
 
-  async send(input: { readonly sessionId: string; readonly message: string }): Promise<{ readonly sessionId: string; readonly delivered: 'followup' | 'steer'; readonly status: string }> {
-    const mainId = this.mainSession.getSessionId()
-    if (input.sessionId === mainId) {
-      throw new Error('Cannot target Steward Main session with steward_session_send')
+  async send(
+    callerBot: BotRecord,
+    input: { readonly sessionId: string; readonly message: string },
+  ): Promise<{ readonly sessionId: string; readonly delivered: 'followup' | 'steer'; readonly status: string }> {
+    if (!callerBot.enabled || !callerBot.enableDispatch) {
+      throw new Error(`Dispatch capability is disabled for bot '${callerBot.name}'`)
+    }
+    if (this.botManager.isAnyBotSession(input.sessionId)) {
+      throw new Error('Cannot target a Steward / Bot root session with steward_session_send')
     }
     const existing = this.domain.table('dispatches').get(input.sessionId as DispatchId)
     if (existing === undefined) {
       throw new Error(`Unknown dispatched session: ${input.sessionId}`)
+    }
+    if ((existing.botId ?? DEFAULT_BOT_ID) !== callerBot.id) {
+      throw new Error(`Dispatched session ${input.sessionId} belongs to another bot (${existing.botId})`)
     }
     const agents = getOptionalService<Context['agents']>(this.ctx, 'agents')
     if (agents === undefined) {
@@ -222,7 +237,7 @@ export class SessionBridge {
     if (resolvedAgent === undefined) {
       const resumed = await agents.resume({
         resumeSessionId: targetId,
-        agentOptions: resolveAgentModelOptions(this.ctx),
+        agentOptions: resolveAgentModelOptions(this.ctx, callerBot.modelOverride),
       })
       this.trackChildHandle(resumed)
       resolvedAgent = resumed.agent
@@ -252,10 +267,19 @@ export class SessionBridge {
     })
   }
 
-  async stop(sessionId: string): Promise<{ readonly sessionId: string; readonly stopped: boolean }> {
+  async stop(
+    callerBot: BotRecord,
+    sessionId: string,
+  ): Promise<{ readonly sessionId: string; readonly stopped: boolean }> {
+    if (!callerBot.enabled || !callerBot.enableDispatch) {
+      throw new Error(`Dispatch capability is disabled for bot '${callerBot.name}'`)
+    }
     const existing = this.domain.table('dispatches').get(sessionId as DispatchId)
     if (existing === undefined) {
       throw new Error(`Unknown dispatched session: ${sessionId}`)
+    }
+    if ((existing.botId ?? DEFAULT_BOT_ID) !== callerBot.id) {
+      throw new Error(`Dispatched session ${sessionId} belongs to another bot (${existing.botId})`)
     }
     return await this.serialize(async () => {
       const latest = this.domain.table('dispatches').get(sessionId as DispatchId) ?? existing
@@ -279,12 +303,8 @@ export class SessionBridge {
     callerAgent: Agent,
     input: { readonly summary: string; readonly needsDecision?: boolean },
   ): Promise<{ readonly deliveredToMain: boolean; readonly deliveredToIm: boolean }> {
-    const mainId = this.mainSession.getSessionId()
-    if (mainId === undefined) {
-      throw new Error('Steward Main session is not initialized')
-    }
-    if (callerAgent.id === mainId) {
-      throw new Error('Steward Main session cannot call steward_report_back on itself')
+    if (this.botManager.isAnyBotSession(callerAgent.id)) {
+      throw new Error('Steward / Bot root session cannot call steward_report_back on itself')
     }
     const existing = this.domain.table('dispatches').get(callerAgent.id as unknown as DispatchId)
     if (existing === undefined) {
@@ -301,7 +321,7 @@ export class SessionBridge {
       await this.domain.table('dispatches').put(latest.id as DispatchId, next)
       return next
     })
-    return await this.relayToMainAndIm(updated, input.summary, input.needsDecision === true)
+    return await this.relayToOwnerAndIm(updated, input.summary, input.needsDecision === true)
   }
 
   private async handleSpawnedStatus(agent: Agent, sessionId: string, status: 'idle' | 'running'): Promise<void> {
@@ -327,7 +347,7 @@ export class SessionBridge {
     })
     if (shouldAutoRelay) {
       const text = summary ?? 'Dispatched turn completed without assistant text.'
-      await this.relayToMainAndIm(current, text, false)
+      await this.relayToOwnerAndIm(current, text, false)
     }
   }
 
@@ -343,18 +363,23 @@ export class SessionBridge {
     })
   }
 
-  private async relayToMainAndIm(
+  private async relayToOwnerAndIm(
     record: DispatchRecord,
     summary: string,
     needsDecision: boolean,
   ): Promise<{ readonly deliveredToMain: boolean; readonly deliveredToIm: boolean }> {
+    const ownerBotId = record.botId ?? DEFAULT_BOT_ID
+    const ownerBot = this.botManager.getRecord(ownerBotId)
+    if (ownerBot === undefined || !ownerBot.enabled) {
+      return { deliveredToMain: false, deliveredToIm: false }
+    }
+
     const tag = needsDecision ? 'NEEDS DECISION' : 'SESSION REPORT'
     const mainText = `[${tag}] sessionId=${record.id} title=${JSON.stringify(record.title)} cwd=${JSON.stringify(record.cwd)}\n${summary}`
     let deliveredToMain = false
-    let deliveredToIm = false
 
     try {
-      const mainAgent = await this.mainSession.ensureLiveAgent()
+      const mainAgent = await this.botManager.ensureLiveAgent(ownerBot.id)
       const msg = createUserMessage({
         content: [{ type: 'text', text: mainText }],
         source: { kind: 'plugin:steward' },
@@ -365,18 +390,15 @@ export class SessionBridge {
         mainAgent.inject(msg)
       }
       deliveredToMain = true
-    } catch {
+    } catch (error) {
+      const logger = (this.ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+      logger?.warn?.(`dsh-manager: failed to relay report-back to bot '${ownerBot.id}': ${String(error)}`)
     }
 
-    const mainId = this.mainSession.getSessionId()
-    const dshIm = getOptionalService<DshImCompanionLike>(this.ctx, 'dshIm')
-    if (mainId !== undefined && dshIm?.deliverSessionText !== undefined) {
-      try {
-        const imRes = await dshIm.deliverSessionText(mainId, `[${record.title}] (${record.id})\n${summary}`, { format: 'markdown' })
-        deliveredToIm = imRes.sent
-      } catch {
-      }
-    }
+    const ownerSessionId = this.botManager.getSessionId(ownerBot.id) ?? ownerBot.sessionId
+    const deliveredToIm = ownerSessionId !== ''
+      ? await deliverToBoundIm(this.ctx, ownerSessionId, `[${record.title}] (${record.id})\n${summary}`)
+      : false
 
     return { deliveredToMain, deliveredToIm }
   }
@@ -394,18 +416,37 @@ export class SessionBridge {
 
 export function createSessionBridgeTools(
   bridge: SessionBridge,
-  isMainSession: (agent: Agent | undefined) => boolean,
-): readonly ToolDefinition[] {
-  return [
+  botManager: BotManager,
+): {
+  readonly tools: readonly ToolDefinition[]
+  readonly canDispatch: (agent: Agent | undefined) => boolean
+} {
+  const resolveDispatchCaller = (agent: Agent | undefined): BotRecord => {
+    const bot = botManager.resolveBotBySession(agent?.id)
+    if (bot === undefined || !bot.enabled) {
+      throw new Error('This tool can only be called from an active Steward / Bot session')
+    }
+    if (!bot.enableDispatch) {
+      throw new Error(`Dispatch tools are disabled for bot '${bot.name}'`)
+    }
+    return bot
+  }
+
+  const canDispatch = (agent: Agent | undefined): boolean => {
+    const bot = botManager.resolveBotBySession(agent?.id)
+    return bot !== undefined && bot.enabled && bot.enableDispatch
+  }
+
+  const tools: readonly ToolDefinition[] = [
     defineTool({
       name: 'steward_spawn_session',
-      description: 'Spawn an independent workspace Root Session for heavy or isolated work, returning its sessionId.',
+      description: 'Spawn an independent workspace Root Session scoped to the calling Bot, returning its sessionId.',
       parameters: {
         cwd: { type: 'string', required: true, description: 'Existing target repository or workspace directory.' },
         prompt: { type: 'string', required: true, description: 'Full task prompt including any playbook paths or worktree instructions.' },
         title: { type: 'string', description: 'Optional short session title.' },
-        provider: { type: 'string', description: 'Optional LLM provider override; defaults to host default.' },
-        model: { type: 'string', description: 'Optional LLM model override; defaults to host default.' },
+        provider: { type: 'string', description: 'Optional LLM provider override; defaults to bot or host default.' },
+        model: { type: 'string', description: 'Optional LLM model override; defaults to bot or host default.' },
       },
       output: {
         schema: {
@@ -421,10 +462,8 @@ export function createSessionBridgeTools(
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_spawn_session can only be called from Steward Main session')
-        }
-        return await bridge.spawn({
+        const callerBot = resolveDispatchCaller(exec.agent)
+        return await bridge.spawn(callerBot, {
           cwd: String(args.cwd),
           prompt: String(args.prompt),
           ...(args.title === undefined ? {} : { title: String(args.title) }),
@@ -436,7 +475,7 @@ export function createSessionBridgeTools(
     }),
     defineTool({
       name: 'steward_session_send',
-      description: 'Send a follow-up prompt or live steer message to a dispatched independent session.',
+      description: 'Send a follow-up prompt or live steer message to an independent session dispatched by this Bot.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Target dispatched sessionId.' },
         message: { type: 'string', required: true, description: 'Message or steering instruction to deliver.' },
@@ -454,10 +493,8 @@ export function createSessionBridgeTools(
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_session_send can only be called from Steward Main session')
-        }
-        return await bridge.send({
+        const callerBot = resolveDispatchCaller(exec.agent)
+        return await bridge.send(callerBot, {
           sessionId: String(args.sessionId),
           message: String(args.message),
         })
@@ -466,7 +503,7 @@ export function createSessionBridgeTools(
     }),
     defineTool({
       name: 'steward_session_list',
-      description: 'List recent and active sessions dispatched by Steward Main.',
+      description: 'List recent and active sessions dispatched by the calling Bot (or all dispatches when called outside a Bot).',
       parameters: {
         limit: { type: 'integer', description: 'Maximum rows to return (default 30).' },
       },
@@ -483,6 +520,7 @@ export function createSessionBridgeTools(
                 additionalProperties: false,
                 properties: {
                   sessionId: { type: 'string', required: true },
+                  botId: { type: 'string', required: true },
                   title: { type: 'string', required: true },
                   cwd: { type: 'string', required: true },
                   status: { type: 'string', required: true },
@@ -495,11 +533,16 @@ export function createSessionBridgeTools(
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
       isConcurrencySafe: () => true,
-      async execute(args) {
-        const rows = bridge.listViews(typeof args.limit === 'number' ? args.limit : 30)
+      async execute(args, exec) {
+        const callerBot = botManager.resolveBotBySession(exec.agent?.id)
+        const rows = bridge.listViews({
+          ...(callerBot === undefined ? {} : { botId: callerBot.id }),
+          limit: typeof args.limit === 'number' ? args.limit : 30,
+        })
         return {
           dispatches: rows.map(row => ({
             sessionId: row.sessionId,
+            botId: row.botId,
             title: row.title,
             cwd: row.cwd,
             status: row.status,
@@ -511,7 +554,7 @@ export function createSessionBridgeTools(
     }),
     defineTool({
       name: 'steward_session_stop',
-      description: 'Cancel an active turn in a dispatched independent session.',
+      description: 'Cancel an active turn in an independent session dispatched by this Bot.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Dispatched sessionId to stop.' },
       },
@@ -527,23 +570,23 @@ export function createSessionBridgeTools(
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
       async execute(args, exec) {
-        if (!isMainSession(exec.agent)) {
-          throw new Error('steward_session_stop can only be called from Steward Main session')
-        }
-        return await bridge.stop(String(args.sessionId))
+        const callerBot = resolveDispatchCaller(exec.agent)
+        return await bridge.stop(callerBot, String(args.sessionId))
       },
       presentCall: args => ({ card: 'generic', title: 'steward_session_stop', rawInput: args }),
     }),
   ]
+
+  return { tools, canDispatch }
 }
 
 export function createReportBackTool(bridge: SessionBridge): ToolDefinition {
   return defineTool({
     name: 'steward_report_back',
-    description: 'Send a concise status update, blocker, or final outcome back to Steward Main session and bound IM chat.',
+    description: 'Send a concise status update, blocker, or final outcome back to the owning Bot / Steward session and bound IM chat.',
     parameters: {
-      summary: { type: 'string', required: true, description: 'Concise outcome, blocker, or question for Steward/user.' },
-      needsDecision: { type: 'boolean', description: 'Set true when the Steward or user must decide before continuing.' },
+      summary: { type: 'string', required: true, description: 'Concise outcome, blocker, or question for the Bot / user.' },
+      needsDecision: { type: 'boolean', description: 'Set true when the Bot or user must decide before continuing.' },
     },
     output: {
       schema: {
