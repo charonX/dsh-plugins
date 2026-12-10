@@ -121,6 +121,26 @@ export interface HostToolOption {
 /** Explicit user override per host tool name; a complete replacement of the persisted map. */
 export type HostToolOverrides = Readonly<Record<string, boolean>>
 
+export interface ScheduleAgentBinding {
+  readonly agentId: SessionAgentId
+  readonly model?: string
+  readonly reasoningEffort?: string
+}
+
+export interface ScheduleBindingEntry {
+  readonly id: string
+  readonly title: string
+  readonly status: 'active' | 'paused' | 'ended'
+  readonly targetKind: 'session' | 'new_once' | 'new'
+  readonly scheduledAt: string
+  readonly targetSessionId?: string
+}
+
+export interface SchedulesSnapshot {
+  readonly available: boolean
+  readonly schedules: readonly ScheduleBindingEntry[]
+}
+
 export interface HostToolsSnapshot {
   readonly tools: readonly HostToolOption[]
 }
@@ -129,6 +149,7 @@ export interface ExternalAgentsConfigSnapshot {
   readonly defaultAgent: SessionAgentId
   readonly agents: Partial<Record<ExternalAgentId, ExternalAgentSettings>>
   readonly hostTools: HostToolOverrides
+  readonly scheduleAgents: Readonly<Record<string, ScheduleAgentBinding>>
 }
 
 export interface UpdateExternalAgentsConfigInput {
@@ -137,6 +158,8 @@ export interface UpdateExternalAgentsConfigInput {
   readonly settings?: ExternalAgentSettings
   /** Replaces the persisted override map; omit to leave host-tool settings untouched. */
   readonly hostTools?: HostToolOverrides
+  readonly scheduleId?: string
+  readonly scheduleBinding?: ScheduleAgentBinding | null
 }
 
 export interface AgentDescriptor {

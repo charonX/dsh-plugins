@@ -112,11 +112,55 @@ describe('ExternalAgentConfigStore & ExternalQuotaStore', () => {
 
     writeFileSync(configPath, '{ this is not json', 'utf8')
     const corrupt = new ExternalAgentConfigStore(configPath)
-    expect(corrupt.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {} })
+    expect(corrupt.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {}, scheduleAgents: {} })
 
     writeFileSync(configPath, JSON.stringify({ version: 2, hostTools: { schedule_create: false } }), 'utf8')
     const unknownVersion = new ExternalAgentConfigStore(configPath)
-    expect(unknownVersion.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {} })
+    expect(unknownVersion.getSnapshot()).toEqual({ defaultAgent: 'native', agents: {}, hostTools: {}, scheduleAgents: {} })
+  })
+
+  it('persists per-schedule agent bindings, strips model fields for native, and clears overrides on null', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-cfg-sched-'))
+    dirs.push(dir)
+    const configPath = join(dir, 'config.json')
+
+    // Legacy config without scheduleAgents loads cleanly as empty map
+    writeFileSync(configPath, JSON.stringify({ version: 1, defaultAgent: 'native', agents: {}, hostTools: {} }), 'utf8')
+    const legacy = new ExternalAgentConfigStore(configPath)
+    expect(legacy.getSnapshot().scheduleAgents).toEqual({})
+
+    legacy.update({
+      scheduleId: 'schedule-evening',
+      scheduleBinding: {
+        agentId: 'agy',
+        model: '  gemini-4-hydrogen  ',
+        reasoningEffort: 'high',
+      },
+    })
+    legacy.update({
+      scheduleId: 'schedule-weekly',
+      scheduleBinding: {
+        agentId: 'native',
+        model: 'should-be-stripped',
+        reasoningEffort: 'high',
+      },
+    })
+
+    const reloaded = new ExternalAgentConfigStore(configPath)
+    expect(reloaded.getScheduleAgent('schedule-evening')).toEqual({
+      agentId: 'agy',
+      model: 'gemini-4-hydrogen',
+      reasoningEffort: 'high',
+    })
+    expect(reloaded.getScheduleAgent('schedule-weekly')).toEqual({
+      agentId: 'native',
+    })
+
+    reloaded.update({ scheduleId: 'schedule-evening', scheduleBinding: null })
+    expect(reloaded.getScheduleAgent('schedule-evening')).toBeUndefined()
+    expect(reloaded.getSnapshot().scheduleAgents).toEqual({
+      'schedule-weekly': { agentId: 'native' },
+    })
   })
 
   it('parses agy -p "/usage" --output-format json output accurately and persists quota snapshots', () => {

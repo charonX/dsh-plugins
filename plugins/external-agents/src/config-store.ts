@@ -9,6 +9,7 @@ import {
   type ExternalAgentSettings,
   type ExternalAgentsConfigSnapshot,
   type HostToolOverrides,
+  type ScheduleAgentBinding,
   type SessionAgentId,
   type UpdateExternalAgentsConfigInput,
 } from './types.ts'
@@ -18,6 +19,7 @@ interface PersistedConfigFile {
   readonly defaultAgent?: SessionAgentId
   readonly agents?: Partial<Record<ExternalAgentId, ExternalAgentSettings>>
   readonly hostTools?: HostToolOverrides
+  readonly scheduleAgents?: Readonly<Record<string, ScheduleAgentBinding>>
 }
 
 function isExternalAgentId(value: unknown): value is ExternalAgentId {
@@ -84,11 +86,40 @@ function sameHostToolOverrides(
   return true
 }
 
+function normalizeScheduleBinding(raw: unknown): ScheduleAgentBinding | undefined {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const candidate = raw as {
+    readonly agentId?: unknown
+    readonly model?: unknown
+    readonly reasoningEffort?: unknown
+  }
+  if (!isSessionAgentId(candidate.agentId)) return undefined
+  if (candidate.agentId === 'native') return { agentId: 'native' }
+  const model = typeof candidate.model === 'string' && candidate.model.trim() !== ''
+    ? candidate.model.trim()
+    : undefined
+  const reasoningEffort = typeof candidate.reasoningEffort === 'string' && candidate.reasoningEffort.trim() !== ''
+    ? candidate.reasoningEffort.trim()
+    : undefined
+  return {
+    agentId: candidate.agentId,
+    ...(model === undefined ? {} : { model }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  }
+}
+
+function sameScheduleBinding(a: ScheduleAgentBinding | undefined, b: ScheduleAgentBinding | undefined): boolean {
+  if (a === undefined && b === undefined) return true
+  if (a === undefined || b === undefined) return false
+  return a.agentId === b.agentId && a.model === b.model && a.reasoningEffort === b.reasoningEffort
+}
+
 export class ExternalAgentConfigStore {
   private defaultAgent: SessionAgentId = 'native'
   private readonly agents = new Map<ExternalAgentId, ExternalAgentSettings>()
   private readonly seedCustomModels = new Map<ExternalAgentId, readonly AgentModelOption[]>()
   private readonly hostToolOverrides = new Map<string, boolean>()
+  private readonly scheduleAgents = new Map<string, ScheduleAgentBinding>()
 
   constructor(
     private readonly filePath: string = ExternalAgentConfigStore.defaultFilePath(),
@@ -134,6 +165,15 @@ export class ExternalAgentConfigStore {
           this.hostToolOverrides.set(name, enabled)
         }
       }
+      if (raw.scheduleAgents != null && typeof raw.scheduleAgents === 'object' && !Array.isArray(raw.scheduleAgents)) {
+        this.scheduleAgents.clear()
+        for (const [scheduleId, bindingRaw] of Object.entries(raw.scheduleAgents)) {
+          const trimmed = scheduleId.trim()
+          if (trimmed === '') continue
+          const binding = normalizeScheduleBinding(bindingRaw)
+          if (binding !== undefined) this.scheduleAgents.set(trimmed, binding)
+        }
+      }
     } catch {
     }
   }
@@ -152,6 +192,7 @@ export class ExternalAgentConfigStore {
       defaultAgent: this.defaultAgent,
       agents: agentsPayload,
       hostTools: this.getHostToolOverrides(),
+      scheduleAgents: this.getScheduleAgents(),
     }
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`
     writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8')
@@ -193,7 +234,20 @@ export class ExternalAgentConfigStore {
       defaultAgent: this.defaultAgent,
       agents,
       hostTools: this.getHostToolOverrides(),
+      scheduleAgents: this.getScheduleAgents(),
     }
+  }
+
+  getScheduleAgent(scheduleId: string): ScheduleAgentBinding | undefined {
+    return this.scheduleAgents.get(scheduleId)
+  }
+
+  getScheduleAgents(): Readonly<Record<string, ScheduleAgentBinding>> {
+    const out: Record<string, ScheduleAgentBinding> = {}
+    for (const [id, binding] of this.scheduleAgents) {
+      out[id] = binding
+    }
+    return out
   }
 
   /** Persisted per-host-tool overrides; an absent key means "use the default". */
@@ -230,6 +284,20 @@ export class ExternalAgentConfigStore {
           this.hostToolOverrides.set(name, enabled)
         }
         changed = true
+      }
+    }
+    if (input.scheduleId !== undefined) {
+      const scheduleId = input.scheduleId.trim()
+      if (scheduleId !== '') {
+        if (input.scheduleBinding === null) {
+          if (this.scheduleAgents.delete(scheduleId)) changed = true
+        } else if (input.scheduleBinding !== undefined) {
+          const normalized = normalizeScheduleBinding(input.scheduleBinding)
+          if (normalized !== undefined && !sameScheduleBinding(this.scheduleAgents.get(scheduleId), normalized)) {
+            this.scheduleAgents.set(scheduleId, normalized)
+            changed = true
+          }
+        }
       }
     }
     if (changed) {

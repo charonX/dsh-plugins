@@ -22,9 +22,12 @@ import { TOOL_NOT_STARTED, type SessionEventMap, type SessionSeq, type UserMessa
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { estimateTokensFromText, resolveFallbackContextWindow } from './context-windows.ts'
 import { StreamingExternalLinkNormalizer, normalizeExternalFileLinks } from './external-links.ts'
+import type { ExternalAgentCatalog } from './llm-providers.ts'
+import { applyScheduleBindingForTurn } from './schedule-binding.ts'
 import type {
   AgentQuotaSnapshot,
   ExternalAgentId,
+  ScheduleAgentBinding,
 } from './types.ts'
 import {
   agentIdFromPreset,
@@ -402,6 +405,8 @@ export interface TurnDriverDeps {
   readonly getModelContextWindow?: (agentId: ExternalAgentId, model: string) => number | undefined
   readonly resolveMcpServers?: (dshSessionId: string) => Promise<readonly ExternalMcpServerConfig[]>
   readonly onQuotaUpdate?: (agentId: ExternalAgentId, snapshot: AgentQuotaSnapshot) => void
+  readonly getScheduleBinding?: (scheduleId: string) => ScheduleAgentBinding | undefined
+  readonly catalog?: ExternalAgentCatalog
 }
 
 /**
@@ -555,7 +560,19 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
   }, { global: true })
 
   const disposePreStep = deps.ctx.on('agent/pre-step', async (payload, next) => {
-    const { agent, messages, turn, signal, modelSelection } = payload
+    const { agent, messages, turn, step: payloadStep, signal, modelSelection } = payload
+    if (deps.getScheduleBinding !== undefined) {
+      applyScheduleBindingForTurn({
+        sessionId: agent.id,
+        turn,
+        step: payloadStep,
+        messages,
+        store: deps.store,
+        getScheduleBinding: deps.getScheduleBinding,
+        ...(deps.getDefaultModel === undefined ? {} : { getDefaultModel: deps.getDefaultModel }),
+        ...(deps.catalog === undefined ? {} : { catalog: deps.catalog }),
+      })
+    }
     const externalAgentId = resolveSessionExternalAgent(
       agent,
       deps.store,

@@ -20,6 +20,8 @@ import {
   type ExternalModelSelection,
   type HostToolsSnapshot,
   type SavedModelSelection,
+  type ScheduleBindingEntry,
+  type SchedulesSnapshot,
   type SelectSessionAgentInput,
   type SelectSessionModelInput,
   type SelectSessionPermissionInput,
@@ -231,6 +233,8 @@ export class ExternalAgentsService extends TypertRemoteService {
       onQuotaUpdate: (agentId, snapshot) => {
         this.quotaStore.set(agentId, snapshot)
       },
+      getScheduleBinding: scheduleId => this.configStore.getScheduleAgent(scheduleId),
+      catalog: this.catalog,
     })
     this.ctx.effect(() => disposeTurnDriver, 'external-agents: turn driver')
 
@@ -257,13 +261,42 @@ export class ExternalAgentsService extends TypertRemoteService {
     }, { global: true })
     this.ctx.effect(() => disposeAgentCleanup, 'external-agents: agent/disposed session cleanup')
 
-    const applyDefaultAgentToBlankSession = async (agent: Agent): Promise<void> => {
+    const isBlankUnboundSession = (agent: Agent): boolean => {
       const boundary = this.agentsSvc.turnBoundaryOf(agent.session)
-      if (boundary.lastTurn > 0 || boundary.openTurnStartSeq !== null) return
-      if (this.store.get(agent.id) !== undefined) return
+      if (boundary.lastTurn > 0 || boundary.openTurnStartSeq !== null) return false
+      return this.store.get(agent.id) === undefined
+    }
+
+    const applyDefaultAgentToBlankSession = async (agent: Agent): Promise<void> => {
+      if (!isBlankUnboundSession(agent)) return
 
       const presetId = this.presetSvc()?.presetForSession(agent.session) ?? null
       if (agentIdFromPreset(presetId) !== undefined) return
+
+      const hasScheduleBindings = Object.keys(this.configStore.getScheduleAgents()).length > 0
+      const scheduleTargetBinding = hasScheduleBindings ? await this.findReservedScheduleBinding(agent.id) : undefined
+      if (!isBlankUnboundSession(agent)) return
+      if (scheduleTargetBinding !== undefined) {
+        if (scheduleTargetBinding.agentId === 'native') {
+          this.store.setAgent(agent.id, 'native')
+          return
+        }
+        const cached = this.catalog.getProbe(scheduleTargetBinding.agentId)
+        const probe = cached.available ? cached : await this.catalog.refreshOne(scheduleTargetBinding.agentId).catch(() => cached)
+        if (!probe.available) return
+        if (!isBlankUnboundSession(agent)) return
+        const settings = this.configStore.getAgentSettings(scheduleTargetBinding.agentId)
+        this.store.setAgent(agent.id, scheduleTargetBinding.agentId, {
+          model: scheduleTargetBinding.model ?? settings.defaultModel ?? probe.defaultModel,
+          ...(scheduleTargetBinding.reasoningEffort !== undefined
+            ? { reasoningEffort: scheduleTargetBinding.reasoningEffort }
+            : settings.defaultReasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: settings.defaultReasoningEffort }),
+          ...(probe.defaultPermissionMode === undefined ? {} : { permissionMode: probe.defaultPermissionMode }),
+        })
+        return
+      }
 
       const configuredDefault = this.configStore.getDefaultAgent()
       if (configuredDefault === 'native') return
@@ -271,7 +304,7 @@ export class ExternalAgentsService extends TypertRemoteService {
       const cached = this.catalog.getProbe(configuredDefault)
       const probe = cached.available ? cached : await this.catalog.refreshOne(configuredDefault).catch(() => cached)
       if (!probe.available) return
-      if (this.store.get(agent.id) !== undefined) return
+      if (!isBlankUnboundSession(agent)) return
 
       const settings = this.configStore.getAgentSettings(configuredDefault)
       this.store.setAgent(agent.id, configuredDefault, {
@@ -299,6 +332,33 @@ export class ExternalAgentsService extends TypertRemoteService {
 
   private llmSvc(): LlmService | undefined {
     return this.ctx.get('llm') as LlmService | undefined
+  }
+
+  private scheduleSvc(): {
+    catalog?: () => Promise<ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly status: 'active' | 'paused' | 'ended'
+      readonly scheduledAt: string
+      readonly target:
+        | { readonly kind: 'session'; readonly sessionId: string }
+        | { readonly kind: 'new_once'; readonly sessionId: string }
+        | { readonly kind: 'new' }
+    }>>
+  } | undefined {
+    return this.ctx.get('schedule') as ReturnType<ExternalAgentsService['scheduleSvc']>
+  }
+
+  private async findReservedScheduleBinding(sessionId: string) {
+    const schedule = this.scheduleSvc()
+    if (schedule?.catalog === undefined) return undefined
+    const entries = await schedule.catalog().catch(() => [])
+    for (const entry of entries) {
+      if (entry.target.kind === 'new_once' && entry.target.sessionId === sessionId) {
+        return this.configStore.getScheduleAgent(entry.id)
+      }
+    }
+    return undefined
   }
 
   private async resolveFallbackNativeModel(): Promise<SavedModelSelection | undefined> {
@@ -412,6 +472,24 @@ export class ExternalAgentsService extends TypertRemoteService {
   @Remote('getHostTools')
   async getHostTools(): Promise<HostToolsSnapshot> {
     return { tools: this.hostToolCatalog.listOptions() }
+  }
+
+  @Remote('getSchedules')
+  async getSchedules(): Promise<SchedulesSnapshot> {
+    const schedule = this.scheduleSvc()
+    if (schedule?.catalog === undefined) {
+      return { available: false, schedules: [] }
+    }
+    const entries = await schedule.catalog()
+    const schedules: ScheduleBindingEntry[] = entries.map(entry => ({
+      id: entry.id,
+      title: entry.title,
+      status: entry.status,
+      targetKind: entry.target.kind,
+      scheduledAt: entry.scheduledAt,
+      ...(entry.target.kind === 'new' ? {} : { targetSessionId: entry.target.sessionId }),
+    }))
+    return { available: true, schedules }
   }
 
   @Remote('updateConfig')
