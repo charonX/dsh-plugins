@@ -11,6 +11,7 @@ import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { applySessionTitle, resolveAgentModelOptions, type BotManager } from './bot-manager.ts'
 import type { BotRecord, DispatchId, DispatchRecord, stewardDomain } from './domain.ts'
 import { deliverToBoundIm } from './im-delivery.ts'
+import { agentPresetFields } from './agent-preset.ts'
 import { getOptionalService } from './optional-service.ts'
 import { DEFAULT_BOT_ID, type DispatchStatus, type DispatchView } from './wire-types.ts'
 
@@ -193,10 +194,12 @@ export class SessionBridge {
       reasoningEffort: owner.modelOverride?.reasoningEffort,
     })
 
+    const preset = agentPresetFields(this.ctx)
     const handle = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: resolvedCwd },
+      meta: { cwd: resolvedCwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     applySessionTitle(this.ctx, handle.agent.session, title)
     this.trackChildHandle(handle)
@@ -251,9 +254,11 @@ export class SessionBridge {
     const targetId = brandString<SessionId>(existing.id)
     let resolvedAgent = agents.get(targetId)
     if (resolvedAgent === undefined) {
+      const preset = agentPresetFields(this.ctx)
       const resumed = await agents.resume({
         resumeSessionId: targetId,
         agentOptions: resolveAgentModelOptions(this.ctx, callerBot.modelOverride),
+        ...(preset.setup === undefined ? {} : { setup: preset.setup }),
       })
       this.trackChildHandle(resumed)
       resolvedAgent = resumed.agent

@@ -14,6 +14,7 @@ import {
   type BotRecord,
   type stewardDomain,
 } from './domain.ts'
+import { agentPresetFields } from './agent-preset.ts'
 import { getOptionalService } from './optional-service.ts'
 import {
   DEFAULT_BOT_ID,
@@ -436,6 +437,7 @@ export class BotManager {
       throw new Error('dsh-manager: agents service is unavailable')
     }
     const agentOptions = resolveAgentModelOptions(this.ctx, existing.modelOverride)
+    const preset = agentPresetFields(this.ctx)
 
     if (botId === DEFAULT_BOT_ID && this.legacyPinnedSessionId !== undefined) {
       const pinned = await this.ensurePinned(agents, existing, this.legacyPinnedSessionId, agentOptions)
@@ -476,7 +478,11 @@ export class BotManager {
         return existing
       }
       try {
-        const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        const resumed = await agents.resume({
+          resumeSessionId: targetId,
+          agentOptions,
+          ...(preset.setup === undefined ? {} : { setup: preset.setup }),
+        })
         const latest = this.getRecord(existing.id)
         if (this.disposed || latest === undefined || !latest.enabled) {
           await resumed.dispose().catch(() => {})
@@ -496,7 +502,8 @@ export class BotManager {
       const recreated = await agents.create({
         sessionId: targetId,
         agentOptions,
-        meta: { cwd: existing.cwd },
+        meta: { cwd: existing.cwd, ...preset.meta },
+        ...(preset.setup === undefined ? {} : { setup: preset.setup }),
       })
       const latestAfterCreate = this.getRecord(existing.id)
       if (this.disposed || latestAfterCreate === undefined || !latestAfterCreate.enabled) {
@@ -515,7 +522,8 @@ export class BotManager {
     const created = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: existing.cwd },
+      meta: { cwd: existing.cwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     if (this.disposed) {
       await created.dispose().catch(() => {})
@@ -557,6 +565,7 @@ export class BotManager {
     pinnedId: string,
     agentOptions: AgentOptions,
   ): Promise<BotRecord | undefined> {
+    const preset = agentPresetFields(this.ctx)
     this.assertSessionNotBoundElsewhere(existing.id, pinnedId)
     const targetId = brandString<SessionId>(pinnedId)
     const live = agents.get(targetId)
@@ -564,7 +573,11 @@ export class BotManager {
     let cwd = live?.session.header.cwd
     if (live === undefined) {
       try {
-        resumedHandle = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        resumedHandle = await agents.resume({
+          resumeSessionId: targetId,
+          agentOptions,
+          ...(preset.setup === undefined ? {} : { setup: preset.setup }),
+        })
         if (this.disposed) {
           await resumedHandle.dispose().catch(() => {})
           throw new Error('dsh-manager: steward service is disposed')
@@ -633,12 +646,14 @@ export class BotManager {
     nextCwd: string,
     agentOptions: AgentOptions,
   ): Promise<BotRecord> {
+    const preset = agentPresetFields(this.ctx)
     await this.disposeTrackedHandle(existing.id, existing.sessionId)
     const sessionId = synthesizeSessionIdForBot(existing.id)
     const created = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: nextCwd },
+      meta: { cwd: nextCwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     if (this.disposed) {
       await created.dispose().catch(() => {})
