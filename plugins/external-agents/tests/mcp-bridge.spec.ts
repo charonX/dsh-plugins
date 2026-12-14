@@ -4,15 +4,16 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistryPlugin from '@deepseek-ai/dsh-agent'
 import AgentLoopPlugin from '@deepseek-ai/dsh-agent-loop'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmPlugin from '@deepseek-ai/dsh-llm'
-import SessionPlugin, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import SubprocessLocalPlugin from '@deepseek-ai/dsh-subprocess-local'
 import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsPlugin, { defineTool } from '@deepseek-ai/dsh-tools'
-import { installTestToolRegistry } from './tool-registry-boot.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ExternalAgentConfigStore } from '../src/config-store.ts'
 import { HostToolCatalog } from '../src/host-tools.ts'
@@ -33,16 +34,16 @@ describe('HostToolsMcpBridge', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const bridge = new HostToolsMcpBridge(ctx)
     cleanups.push(() => bridge.dispose())
@@ -235,16 +236,16 @@ describe('HostToolsMcpBridge host tool catalog', () => {
   async function boot(dir: string): Promise<Context> {
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
     void dir
     return ctx
   }

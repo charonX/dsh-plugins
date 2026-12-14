@@ -5,13 +5,15 @@ import { PassThrough } from 'node:stream'
 import { Context, Service } from '@deepseek-ai/cordis'
 import AgentRegistryPlugin from '@deepseek-ai/dsh-agent'
 import AgentLoopPlugin from '@deepseek-ai/dsh-agent-loop'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmPlugin, { LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionPlugin, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
 import ExternalAgentsService from '../src/index.ts'
@@ -106,16 +108,17 @@ describe('prompt image admission bridge', () => {
     const ctx = new Context()
     ctx.accessor('invocation' as never, { get: () => undefined })
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     ctx.provide('subprocess')
     ;(ctx as unknown as { subprocess: SubprocessRuntime }).subprocess = createFakeSubprocess(new Set(['claude']))
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
     await ctx.plugin(StubSessionController)
 
     const disposeTextAdapter = ctx.llm.registerAdapter(['text-only'], new TextOnlyAdapter())
@@ -195,14 +198,15 @@ describe('prompt image admission bridge', () => {
     const ctx = new Context()
     ctx.accessor('invocation' as never, { get: () => undefined })
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
     await ctx.plugin(StubSessionController)
 
     const dir = mkdtempSync(join(tmpdir(), 'ext-img-cap-'))

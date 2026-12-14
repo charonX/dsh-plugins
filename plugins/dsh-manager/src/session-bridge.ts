@@ -50,6 +50,7 @@ function extractLastAssistantSummary(session: Session): string | undefined {
 
 export class SessionBridge {
   private readonly childHandles = new Map<string, AgentHandle>()
+  private readonly changeListeners = new Set<() => void>()
   private dispatchQueue = Promise.resolve()
   private disposed = false
 
@@ -58,6 +59,19 @@ export class SessionBridge {
     private readonly domain: Domain<typeof stewardDomain>,
     private readonly botManager: BotManager,
   ) {}
+
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
+  private notifyChanged(): void {
+    for (const listener of [...this.changeListeners]) {
+      listener()
+    }
+  }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.dispatchQueue.then(fn, fn)
@@ -79,6 +93,7 @@ export class SessionBridge {
     })
     this.ctx.effect(() => () => {
       this.disposed = true
+      this.changeListeners.clear()
       offStatus()
       offDisposed()
     }, 'dsh-manager: unregister session bridge listeners')
@@ -202,6 +217,7 @@ export class SessionBridge {
         updatedAt: now,
       }
       await this.domain.table('dispatches').put(sessionId as unknown as DispatchId, record)
+      this.notifyChanged()
       handle.agent.followup(createUserMessage({
         content: [{ type: 'text', text: input.prompt }],
         source: { kind: 'user' },

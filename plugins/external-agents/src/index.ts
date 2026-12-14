@@ -517,9 +517,12 @@ export class ExternalAgentsService extends TypertRemoteService {
     const live = this.agentsSvc.get(branded)
     let cwd = live?.session.header.cwd
     if (cwd !== undefined && live !== undefined) {
-      const wdSnap = this.ctx.get('sessionProjections')?.snapshot?.(live.session, ['workingDirectory' as never]) as
-        | { readonly values?: { readonly workingDirectory?: unknown } }
-        | undefined
+      const projections = this.ctx.get('sessionProjections') as {
+        getProjections?: (session: unknown, keys: readonly string[]) => { readonly values?: { readonly workingDirectory?: unknown } }
+        snapshot?: (session: unknown, keys: readonly string[]) => { readonly values?: { readonly workingDirectory?: unknown } }
+      } | undefined
+      const wdSnap = projections?.getProjections?.(live.session, ['workingDirectory'])
+        ?? projections?.snapshot?.(live.session, ['workingDirectory'])
       const projectedCwd = wdSnap?.values?.workingDirectory
       if (typeof projectedCwd === 'string' && projectedCwd !== '') {
         cwd = projectedCwd
@@ -527,9 +530,9 @@ export class ExternalAgentsService extends TypertRemoteService {
     }
     if (cwd === undefined) {
       const sessionsSvc = this.ctx.get('sessions') as
-        | { get?: (id: SessionId) => Promise<{ header?: { cwd?: string } } | undefined> }
+        | { get?: (id: SessionId) => { header?: { cwd?: string } } | Promise<{ header?: { cwd?: string } } | undefined> | undefined }
         | undefined
-      const loaded = await sessionsSvc?.get?.(branded).catch(() => undefined)
+      const loaded = await Promise.resolve(sessionsSvc?.get?.(branded)).catch(() => undefined)
       cwd = loaded?.header?.cwd
     }
     return cwd === undefined || cwd === '' ? undefined : cwd
