@@ -54,6 +54,13 @@ export function registerUi(ctx: ClientContext): void {
 
   const readModelCatalog = async (): Promise<ModelCatalogLike | undefined> => {
     try {
+      const modelsRemote = getOptionalServiceSafe<{
+        readonly catalog?: () => Promise<RemoteResult<ModelCatalogLike>>
+      }>(ctx, 'remote.models')
+      if (modelsRemote?.catalog !== undefined) {
+        const res = await modelsRemote.catalog()
+        return res.ok ? res.value : undefined
+      }
       const sessionRemote = getOptionalServiceSafe<{
         readonly modelCatalog?: () => Promise<RemoteResult<ModelCatalogLike>>
       }>(ctx, 'remote.session')

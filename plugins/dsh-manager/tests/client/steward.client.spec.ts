@@ -230,8 +230,8 @@ describe('Steward Bots workbench client slot', () => {
           listSessions,
           setMainSession: vi.fn().mockResolvedValue({ ok: true, value: { main: DEFAULT_BOT } }),
         },
-        session: {
-          modelCatalog: vi.fn().mockResolvedValue({
+        models: {
+          catalog: vi.fn().mockResolvedValue({
             ok: true,
             value: {
               groups: [
@@ -254,7 +254,7 @@ describe('Steward Bots workbench client slot', () => {
         },
       })
 
-      await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace', 'connection', 'remote.session'], apply: registerUi })
+      await runtime.mount({ inject: [...UI_INJECT, 'uiWorkspace', 'connection', 'remote.models'], apply: registerUi })
       const view = runtime.renderSlot('main', {}, { entryKey: PANEL_ID })
 
       await vi.waitFor(() => {

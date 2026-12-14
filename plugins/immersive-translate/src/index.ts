@@ -101,7 +101,10 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
       if (sessions === undefined || projections === undefined) return undefined
       const session = sessions.get(sessionId as never)
       if (session === undefined) return undefined
-      const snapshot = projections.snapshot(session, ['modelSelection'])
+      const snapshot = (projections as unknown as {
+        getProjections?: typeof projections.snapshot
+        snapshot?: typeof projections.snapshot
+      }).getProjections?.(session, ['modelSelection']) ?? projections.snapshot(session, ['modelSelection'])
       return selectionOfProjection(snapshot.values.modelSelection)
     },
     catalog: async (signal) => {

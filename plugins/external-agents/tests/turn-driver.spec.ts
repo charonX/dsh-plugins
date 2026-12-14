@@ -4,18 +4,19 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistryPlugin, { type Agent, type AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import AgentLoopPlugin from '@deepseek-ai/dsh-agent-loop'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { AttachmentId, type AttachmentStore, type ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmPlugin, { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionPlugin, { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import SubprocessLocalPlugin from '@deepseek-ai/dsh-subprocess-local'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
 import TokenMeterPlugin from '@deepseek-ai/dsh-token-meter'
-import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
-import { installTestToolRegistry } from './tool-registry-boot.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExternalResumeRejectedError, type ExternalAgentAdapter, type ExternalAsyncEvent, type ExternalTurnEvent } from '../src/adapters/base.ts'
 import type { ExternalAgentId } from '../src/types.ts'
@@ -120,16 +121,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-1', 'agy')
@@ -229,16 +230,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-2', 'claude-code')
@@ -312,16 +313,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     const seenPrompts: string[] = []
@@ -382,17 +383,17 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(TokenMeterPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const fakeRef: ImageAttachmentRef = {
       attachmentId: AttachmentId('sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
@@ -543,16 +544,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-seq-1', 'agy')
@@ -624,16 +625,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-bg-1', 'agy')
@@ -765,16 +766,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-v4-1', 'agy')
@@ -856,16 +857,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-ext-preset-1', 'agy')
@@ -952,16 +953,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-err-1', 'agy')
@@ -1024,16 +1025,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-abort-1', 'agy')
@@ -1101,16 +1102,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-fc-1', 'claude-code')
@@ -1243,16 +1244,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-heal-1', 'agy', { externalSessionId: 'dead-ext-1' })
@@ -1347,15 +1348,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-settle-1', 'agy')
@@ -1511,15 +1513,16 @@ describe('external turn driver', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     const store = new ExternalSessionStore(join(dir, 'sessions.json'))
     store.setAgent('sess-links-stream', 'agy')
@@ -1637,16 +1640,16 @@ describe('external turn driver recovery paths', () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
-    await installTestToolRegistry(ctx)
+    await ctx.plugin(AgentLoopPlugin)
     const events: SessionEvent[] = []
     ctx.on('session/event', (_session, event) => {
       events.push(event)

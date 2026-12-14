@@ -1,7 +1,9 @@
 import { join, resolve } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
 import { BotManager } from './bot-manager.ts'
@@ -44,7 +46,14 @@ interface SessionPersistenceLike {
 }
 
 interface ProjectionCacheLike {
-  cachedSnapshot(
+  cachedSnapshot?(
+    header: unknown,
+    keys?: readonly string[],
+  ): { readonly values?: { readonly title?: { readonly title?: unknown } } } | undefined
+}
+
+interface SessionProjectionsLike {
+  getProjectionsFromCache?(
     header: unknown,
     keys?: readonly string[],
   ): { readonly values?: { readonly title?: { readonly title?: unknown } } } | undefined
@@ -158,26 +167,56 @@ export class DshManagerSteward extends TypertRemoteService {
       })
       toolsCtx.effect(() => toolsCtx.tools.register(mainStatusTool), 'dsh-manager: register steward_main_status')
 
+      const agentTools = new AgentToolRegistry()
       const memoryTools = createMemoryTools(this.ctx, botManager, memoryRegistry)
       for (const tool of memoryTools.tools) {
-        toolsCtx.effect(() => toolsCtx.tools.register(tool, {
-          when: ({ agent }) => memoryTools.canUseMemory(agent),
-        }), `dsh-manager: register ${tool.name}`)
+        agentTools.register(tool)
       }
 
       const bridgeTools = createSessionBridgeTools(bridge, botManager)
+      const conditionalBridgeTools: ToolDefinition[] = []
       for (const tool of bridgeTools.tools) {
-        const isBotOnly = tool.name !== 'steward_session_list'
-        toolsCtx.effect(() => toolsCtx.tools.register(
-          tool,
-          isBotOnly ? { when: ({ agent }) => bridgeTools.canDispatch(agent) } : {},
-        ), `dsh-manager: register ${tool.name}`)
+        if (tool.name === 'steward_session_list') {
+          toolsCtx.effect(() => toolsCtx.tools.register(tool), `dsh-manager: register ${tool.name}`)
+        } else {
+          conditionalBridgeTools.push(tool)
+          agentTools.register(tool)
+        }
       }
 
       const reportBackTool = createReportBackTool(bridge)
-      toolsCtx.effect(() => toolsCtx.tools.register(reportBackTool, {
-        when: ({ agent }) => bridge.isSpawnedSession(agent.id),
-      }), 'dsh-manager: register steward_report_back')
+      agentTools.register(reportBackTool)
+
+      toolsCtx.effect(() => toolsCtx.tools.include(agentTools), 'dsh-manager: include agent-scoped tools')
+
+      const syncAgentTools = (agent: Agent): void => {
+        const visible: string[] = []
+        if (memoryTools.canUseMemory(agent)) {
+          for (const tool of memoryTools.tools) visible.push(tool.name)
+        }
+        if (bridgeTools.canDispatch(agent)) {
+          for (const tool of conditionalBridgeTools) visible.push(tool.name)
+        }
+        if (bridge.isSpawnedSession(agent.id)) {
+          visible.push(reportBackTool.name)
+        }
+        agentTools.set(agent, visible)
+      }
+
+      const syncAllAgentTools = (): void => {
+        const agents = getOptionalService<Context['agents']>(toolsCtx, 'agents')
+        if (agents === undefined) return
+        for (const agent of agents.list()) {
+          syncAgentTools(agent)
+        }
+      }
+
+      syncAllAgentTools()
+      toolsCtx.on('agent/created', ({ agent }) => {
+        syncAgentTools(agent)
+      })
+      toolsCtx.effect(() => botManager.onChanged(syncAllAgentTools), 'dsh-manager: sync tools on bot changes')
+      toolsCtx.effect(() => bridge.onChanged(syncAllAgentTools), 'dsh-manager: sync tools on dispatch changes')
     })
 
     this.ctx.inject(['agents'], () => {
@@ -309,11 +348,14 @@ export class DshManagerSteward extends TypertRemoteService {
     for (const workspace of getOptionalService<WorkspaceListLike>(this.ctx, 'workspaceRegistry')?.list?.() ?? []) {
       for (const sessionId of workspace.sessionIds ?? []) workspaceBySession.set(sessionId, workspace.path)
     }
+    const projections = getOptionalService<SessionProjectionsLike>(this.ctx, 'sessionProjections')
     const cache = getOptionalService<ProjectionCacheLike>(this.ctx, 'sessionProjectionCache')
     const rows: SessionCandidateView[] = []
     for (const { header } of snapshots) {
       if (header.origin === 'subagent') continue
-      const title = cache?.cachedSnapshot?.(header, ['title'])?.values?.title?.title
+      const snap = projections?.getProjectionsFromCache?.(header, ['title'])
+        ?? cache?.cachedSnapshot?.(header, ['title'])
+      const title = snap?.values?.title?.title
       const workspacePath = workspaceBySession.get(header.id)
       const boundBot = this.botManager?.resolveBotBySession(header.id)
       rows.push({

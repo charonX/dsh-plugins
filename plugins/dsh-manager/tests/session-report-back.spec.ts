@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import DshManagerSteward from '../src/index.ts'
 import { conversationKeyToDraftTarget } from '../src/im-delivery.ts'
-import { createStewardTestHarness } from './helpers.ts'
+import { createStewardTestHarness, getTestTool } from './helpers.ts'
 
 describe('AC-5 spawned session report-back, automatic turn-end relay, and Bot-scoped IM push', () => {
   it('supports explicit steward_report_back, automatic fallback on managed turn end, and skips manual child turns', async () => {
@@ -24,31 +24,16 @@ describe('AC-5 spawned session report-back, automatic turn-end relay, and Bot-sc
         senderName: 'Alice',
       })
       const mainDriver = fixture.drivers.get(main.sessionId)!
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
+      expect(getTestTool(fixture.ctx, 'steward_report_back', mainDriver.agent)).toBeUndefined()
 
-      const mainToolSet = await tools.resolve({
-        agent: mainDriver.agent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      expect(tools.executable('steward_report_back', mainDriver.agent, mainToolSet)).toBeUndefined()
-
-      const spawnTool = tools.executable('steward_spawn_session', mainDriver.agent, mainToolSet)!
+      const spawnTool = getTestTool(fixture.ctx, 'steward_spawn_session', mainDriver.agent)!
       const spawned = await spawnTool.execute(
         { cwd: targetRepo, title: 'Audit logs', prompt: 'Audit recent logs' },
         { agent: mainDriver.agent, signal: new AbortController().signal },
       ) as { sessionId: string }
       const childDriver = fixture.drivers.get(spawned.sessionId)!
 
-      const childToolSet = await tools.resolve({
-        agent: childDriver.agent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const reportTool = tools.executable('steward_report_back', childDriver.agent, childToolSet)!
+      const reportTool = getTestTool(fixture.ctx, 'steward_report_back', childDriver.agent)!
       const reported = await reportTool.execute(
         { summary: 'Need confirmation before deleting stale logs', needsDecision: true },
         { agent: childDriver.agent, signal: new AbortController().signal },
@@ -72,7 +57,7 @@ describe('AC-5 spawned session report-back, automatic turn-end relay, and Bot-sc
       expect(mainDriver.followups).toHaveLength(1)
       expect(fixture.deliveredImSends).toHaveLength(1)
 
-      const sendTool = tools.executable('steward_session_send', mainDriver.agent, mainToolSet)!
+      const sendTool = getTestTool(fixture.ctx, 'steward_session_send', mainDriver.agent)!
       await sendTool.execute(
         { sessionId: spawned.sessionId, message: 'Proceed with cleanup' },
         { agent: mainDriver.agent, signal: new AbortController().signal },
@@ -103,23 +88,13 @@ describe('AC-5 spawned session report-back, automatic turn-end relay, and Bot-sc
       // Unbound Bot B wakes only Bot B (never Bot A) and skips IM push cleanly
       const botB = await fixture.ctx.dshManagerSteward.createBot({ name: 'Ops Beta' })
       const botBDriver = fixture.drivers.get(botB.sessionId)!
-      const botBToolSet = await tools.resolve({
-        agent: botBDriver.agent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const spawnB = tools.executable('steward_spawn_session', botBDriver.agent, botBToolSet)!
+      const spawnB = getTestTool(fixture.ctx, 'steward_spawn_session', botBDriver.agent)!
       const childB = await spawnB.execute(
         { cwd: targetRepo, title: 'Beta check', prompt: 'Check health' },
         { agent: botBDriver.agent, signal: new AbortController().signal },
       ) as { sessionId: string }
       const childBDriver = fixture.drivers.get(childB.sessionId)!
-      const childBToolSet = await tools.resolve({
-        agent: childBDriver.agent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const reportB = tools.executable('steward_report_back', childBDriver.agent, childBToolSet)!
+      const reportB = getTestTool(fixture.ctx, 'steward_report_back', childBDriver.agent)!
       const reportedB = await reportB.execute(
         { summary: 'Beta check ok' },
         { agent: childBDriver.agent, signal: new AbortController().signal },

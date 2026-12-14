@@ -18,10 +18,10 @@ import {
   type ExternalAgentsSettingsInjected,
 } from './ExternalAgentsSettings.tsx'
 import {
+  ExternalTasksActivityIcon,
   ExternalTasksInputDock,
-  ExternalTasksPanelIndicator,
-  ExternalTasksPanelSection,
   createExternalTasksStore,
+  externalTasksToActivityItems,
 } from './ExternalTasksUi.tsx'
 import {
   ExternalModelControl,
@@ -201,22 +201,54 @@ export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
       inject: () => ({ store: tasksStore }),
     }, ExternalTasksInputDock)), 'external-agents: running tasks dock')
 
-    scope.effect(() => scope.slots.inject('conversation.session.panel.section', () => scope.slots.register({
-      name: 'conversation.session.panel.section',
-      id: 'external-tasks',
-      order: 210,
-      label: () => translate('tasksSectionLabel'),
-      locale: NS,
-      inject: () => ({ store: tasksStore }),
-    }, ExternalTasksPanelSection)), 'external-agents: session panel tasks section')
+    scope.inject(['sessionPanelActivities', 'uiSession'], (panelScope) => {
+      const activityTranslate = panelScope.locale.bind(NS)
+      panelScope.effect(() => panelScope.sessionPanelActivities.register({
+        id: 'external-tasks',
+        order: 210,
+        title: () => activityTranslate('tasksSectionLabel'),
+        observe: (sessionId) => {
+          const sid = String(sessionId)
+          const syncSessionRunning = (): void => {
+            tasksStore.syncRunning(sid, panelScope.uiSession.sessionStatus.getSnapshot().get(sessionId)?.running ?? false)
+          }
+          syncSessionRunning()
+          let cachedTasks = tasksStore.getSnapshot(sid)
+          let cachedRevision = panelScope.locale.getSnapshot().revision
+          let cached = externalTasksToActivityItems(cachedTasks, activityTranslate)
+          return {
+            getSnapshot: () => {
+              const tasks = tasksStore.getSnapshot(sid)
+              const revision = panelScope.locale.getSnapshot().revision
+              if (tasks !== cachedTasks || revision !== cachedRevision) {
+                cachedTasks = tasks
+                cachedRevision = revision
+                cached = externalTasksToActivityItems(tasks, activityTranslate)
+              }
+              return cached
+            },
+            subscribe: (listener) => {
+              const offs = [
+                tasksStore.subscribe(sid, listener),
+                panelScope.uiSession.sessionStatus.subscribe(() => {
+                  syncSessionRunning()
+                  listener()
+                }),
+                panelScope.locale.subscribe(listener),
+              ]
+              return () => {
+                for (const off of offs) off()
+              }
+            },
+          }
+        },
+      }), 'external-agents: session panel tasks activity')
 
-    scope.effect(() => scope.slots.inject('conversation.session.panel.indicator', () => scope.slots.register({
-      name: 'conversation.session.panel.indicator',
-      id: 'external-agents-tasks',
-      order: 15,
-      locale: NS,
-      inject: () => ({ store: tasksStore }),
-    }, ExternalTasksPanelIndicator)), 'external-agents: session panel tasks indicator')
+      panelScope.effect(() => panelScope.slots.inject('conversation.session.panel.activity.icon', () => panelScope.slots.register({
+        name: 'conversation.session.panel.activity.icon',
+        key: 'external-tasks',
+      }, ExternalTasksActivityIcon)), 'external-agents: session panel tasks activity icon')
+    })
 
     scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({
       name: 'conversation.input.right',

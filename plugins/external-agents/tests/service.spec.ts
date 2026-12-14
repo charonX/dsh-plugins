@@ -5,14 +5,16 @@ import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistryPlugin from '@deepseek-ai/dsh-agent'
 import AgentLoopPlugin from '@deepseek-ai/dsh-agent-loop'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmPlugin, { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionPlugin, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionPlugin from '@deepseek-ai/dsh-session-projection'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import SubprocessLocalPlugin from '@deepseek-ai/dsh-subprocess-local'
 import SystemPromptPlugin from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsPlugin from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ExternalAgentsService from '../src/index.ts'
@@ -32,15 +34,16 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     const registered: Array<{ id: string; name?: string; plugins?: readonly unknown[] }> = []
     ctx.provide('agentPresets')
@@ -82,15 +85,16 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     const registeredPresetIds: string[] = []
     ctx.provide('agentPresets')
@@ -253,15 +257,16 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     await ctx.plugin(ExternalAgentsService, {
       storeFile: join(dir, 'sessions.json'),
@@ -365,16 +370,17 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     ctx.provide('subprocess')
     ;(ctx as unknown as { subprocess: SubprocessRuntime }).subprocess = fakeSubprocess
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
     await ctx.plugin(ExternalAgentsService, {
       storeFile: join(root, 'sessions.json'),
       configFile: join(root, 'config.json'),
@@ -446,16 +452,17 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     ctx.provide('subprocess')
     ;(ctx as unknown as { subprocess: SubprocessRuntime }).subprocess = missingSubprocess
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
     await ctx.plugin(ExternalAgentsService, {
       storeFile: join(dir, 'sessions.json'),
       configFile: join(dir, 'config.json'),
@@ -630,16 +637,17 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     ctx.provide('subprocess')
     ;(ctx as unknown as { subprocess: SubprocessRuntime }).subprocess = fakeSubprocess
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
     await ctx.plugin(ExternalAgentsService, {
       storeFile: join(dir, 'sessions.json'),
       configFile: join(dir, 'config.json'),
@@ -702,15 +710,16 @@ describe('ExternalAgentsService', () => {
 
     const ctxNoSchedule = new Context()
     cleanups.push(() => ctxNoSchedule.fiber.dispose())
+    await ctxNoSchedule.plugin(MemorySessionDataService)
+    await ctxNoSchedule.plugin(SessionStore)
     await ctxNoSchedule.plugin(SessionProjectionPlugin)
-    await ctxNoSchedule.plugin(SessionPlugin)
     await ctxNoSchedule.plugin(LlmPlugin)
     await ctxNoSchedule.plugin(ToolsPlugin)
-    await ctxNoSchedule.plugin(NativeToolExecutorPlugin)
+    await ctxNoSchedule.plugin(NativeToolRegistryPlugin)
     await ctxNoSchedule.plugin(SystemPromptPlugin)
     await ctxNoSchedule.plugin(SubprocessLocalPlugin)
     await ctxNoSchedule.plugin(AgentRegistryPlugin)
-    await ctxNoSchedule.plugin(AgentLoopPlugin, { agents: [] })
+    await ctxNoSchedule.plugin(AgentLoopPlugin)
     await ctxNoSchedule.plugin(ExternalAgentsService, {
       storeFile: join(dir, 'no-sched-sessions.json'),
       configFile: join(dir, 'no-sched-config.json'),
@@ -726,15 +735,16 @@ describe('ExternalAgentsService', () => {
 
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionPlugin)
-    await ctx.plugin(SessionPlugin)
     await ctx.plugin(LlmPlugin)
     await ctx.plugin(ToolsPlugin)
-    await ctx.plugin(NativeToolExecutorPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SystemPromptPlugin)
     await ctx.plugin(SubprocessLocalPlugin)
     await ctx.plugin(AgentRegistryPlugin)
-    await ctx.plugin(AgentLoopPlugin, { agents: [] })
+    await ctx.plugin(AgentLoopPlugin)
 
     ctx.provide('schedule')
     ;(ctx as unknown as { schedule: unknown }).schedule = {
