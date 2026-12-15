@@ -1210,11 +1210,21 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
           closeStepIfOpen()
         }
       } else {
-        if (!attempt.hasAnyOutput() && fallbackText.trim() !== '') {
+        const hasVisibleReply = streamedNarrativeText.trim() !== '' || fallbackText.trim() !== ''
+        if (streamedNarrativeText.trim() === '' && fallbackText.trim() !== '') {
           attempt.pushTextDelta(fallbackText)
         }
         if (isWakeupRun && !attempt.hasAnyOutput() && fallbackText.trim() === '') {
           closeStepIfOpen()
+        } else if (
+          !isWakeupRun
+          && persistentPendingSet.size === 0
+          && attempt.hasAnyOutput()
+          && !hasVisibleReply
+        ) {
+          throw new Error(
+            `${adapter.label} finished without a final reply (no final message text was returned). Retry or switch models.`,
+          )
         } else {
           attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
           closeStepIfOpen()
