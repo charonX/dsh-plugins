@@ -28,10 +28,32 @@ const SERIF = "Georgia,'Times New Roman','Songti SC','Noto Serif CJK SC',SimSun,
 const MONO = "'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace"
 
 const THEMES: Record<WechatStyleId, StyleTheme> = {
+  warm: {
+    id: 'warm',
+    name: '暖调杂志',
+    description: '温暖纸底、克制森林绿引文、长文舒适阅读',
+    body: `max-width:700px;margin:0 auto;padding:28px 24px;background-color:#faf8f4;font-family:${SANS};font-size:16px;line-height:1.88;color:#2c2a26;`,
+    h1: `margin:28px 0 22px;font-family:${SANS};font-size:24px;line-height:1.38;font-weight:800;color:#1c1b18;text-align:left;`,
+    h2: `margin:36px 0 14px;padding-bottom:8px;border-bottom:1px solid #e4dfd5;font-family:${SANS};font-size:19px;line-height:1.45;font-weight:700;color:#1c1b18;`,
+    h3: `margin:26px 0 10px;font-family:${SANS};font-size:17px;line-height:1.5;font-weight:700;color:#2c2a26;`,
+    p: `margin:13px 0;font-family:${SANS};font-size:16px;line-height:1.88;color:#2c2a26;`,
+    blockquote: `margin:20px 0;padding:12px 16px;border-left:3px solid #2d6a4f;background-color:#f2efe8;font-family:${SANS};font-size:15px;line-height:1.82;color:#3d3a34;`,
+    ul: `margin:13px 0;padding-left:22px;font-family:${SANS};font-size:16px;line-height:1.86;color:#2c2a26;`,
+    ol: `margin:13px 0;padding-left:22px;font-family:${SANS};font-size:16px;line-height:1.86;color:#2c2a26;`,
+    li: `margin:7px 0;font-family:${SANS};font-size:16px;line-height:1.86;color:#2c2a26;`,
+    strong: `font-weight:700;color:#1c1b18;`,
+    em: `font-style:italic;color:#4a463f;`,
+    code: `font-family:${MONO};background-color:#efeae0;color:#1f4e3d;padding:2px 6px;border-radius:3px;font-size:14px;`,
+    pre: `margin:18px 0;padding:14px 16px;background-color:#f2efe8;color:#2c2a26;overflow-x:auto;font-family:${MONO};font-size:14px;line-height:1.6;`,
+    preCode: `font-family:${MONO};background-color:transparent;color:#2c2a26;padding:0;font-size:14px;`,
+    hr: `border:none;border-top:1px solid #e4dfd5;margin:30px 0;`,
+    a: `color:#2d6a4f;text-decoration:underline;`,
+    img: `display:block;max-width:100%;height:auto;margin:20px auto;border-radius:6px;`,
+  },
   minimal: {
     id: 'minimal',
-    name: '极简黑白',
-    description: '默认款、深度文章、方法论',
+    name: '极简技术',
+    description: '黑白克制、深度技术与方法论文章',
     body: `max-width:740px;margin:0 auto;padding:24px 22px;background-color:#ffffff;font-family:${SANS};font-size:16px;line-height:1.82;color:#2b2b2b;`,
     h1: `margin:34px 0 24px;padding-bottom:14px;border-bottom:1px solid #111111;font-family:${SANS};font-size:24px;line-height:1.35;font-weight:800;color:#111111;text-align:left;`,
     h2: `margin:38px 0 14px;padding-top:10px;border-top:2px solid #111111;font-family:${SANS};font-size:19px;line-height:1.45;font-weight:800;color:#111111;`,
@@ -228,7 +250,7 @@ export interface RenderWechatOptions {
 }
 
 export function renderWechatHtml(markdown: string, options: RenderWechatOptions = {}): string {
-  const styleId: WechatStyleId = options.styleId && options.styleId in THEMES ? options.styleId : 'minimal'
+  const styleId: WechatStyleId = options.styleId && options.styleId in THEMES ? options.styleId : 'warm'
   const theme = THEMES[styleId]
   const keepFirstH1 = options.keepFirstH1 ?? false
   const { title: frontmatterTitle, body } = stripFrontmatter(markdown)

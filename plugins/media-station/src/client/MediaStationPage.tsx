@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AiCheckFinding,
@@ -6,7 +6,7 @@ import type {
   ArticleSummary,
   AspectRatio,
   DbsSkillInfo,
-  DbsSkillStage,
+  DraftSnapshot,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
@@ -14,36 +14,59 @@ import type {
   WechatStyleId,
   WechatStyleOption,
 } from '../shared/api.ts'
+import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
 import { mediaApi } from './api.ts'
-import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
-import type { MessageKey } from './locales.ts'
+import { DraftEditor, type FocusTarget, type SelectionRange } from './DraftEditor.tsx'
+import {
+  IconArchive,
+  IconFile,
+  IconFolder,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+} from './Icons.tsx'
 import { RightPanel, type RightTab } from './RightPanel.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
+import { WorkflowColumn, type WorkflowTab } from './WorkflowColumn.tsx'
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string
 
-const STAGE_KEYS: Record<DbsSkillStage, MessageKey> = {
-  polish: 'stagePolish',
-  check: 'stageCheck',
-  package: 'stagePackage',
+function formatShortDate(iso: string): string {
+  const d = new Date(iso)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${mm}/${dd}`
+}
+
+function shortDraftsLabel(draftsDir: string): string {
+  const clean = draftsDir.replace(/\/+$/, '')
+  const parts = clean.split('/')
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}/`
+  }
+  return `${clean}/`
 }
 
 export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): ReactElement {
-
   const [articles, setArticles] = useState<ArticleSummary[]>([])
   const [skills, setSkills] = useState<DbsSkillInfo[]>([])
   const [settings, setSettings] = useState<MediaStationSettingsView | null>(null)
   const [catalog, setCatalog] = useState<ProviderGroupView[]>([])
   const [wechatStyles, setWechatStyles] = useState<WechatStyleOption[]>([])
 
+  const [filterText, setFilterText] = useState('')
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [articleKey, setArticleKey] = useState(0)
   const [article, setArticle] = useState<ArticleDetail | null>(null)
   const [draftText, setDraftText] = useState('')
   const [dirty, setDirty] = useState(false)
+
+  const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('rail')
   const [diffMode, setDiffMode] = useState(false)
-  const [rightTab, setRightTab] = useState<RightTab>('checks')
-  const [focusRange, setFocusRange] = useState<{ start: number; end: number; nonce: number } | null>(null)
+  const [sourceMode, setSourceMode] = useState(false)
+  const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null)
+  const [rightTab, setRightTab] = useState<RightTab>('platforms')
+  const [focusRange, setFocusRange] = useState<FocusTarget | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -63,6 +86,16 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     return () => window.clearTimeout(timer)
   }, [notice])
 
+  const filteredArticles = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return articles
+    return articles.filter(
+      (item) => item.slug.toLowerCase().includes(q) || item.title.toLowerCase().includes(q),
+    )
+  }, [articles, filterText])
+
+  const liveWordCount = useMemo(() => countDraftWords(draftText), [draftText])
+
   const refreshArticleList = useCallback(async () => {
     const res = await mediaApi.listArticles()
     setArticles(res.articles)
@@ -78,12 +111,14 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     try {
       const detail = await mediaApi.getArticle(slug)
       if (seq !== openSeqRef.current) return
+      const normalized = normalizeLineEndings(detail.content)
       setActiveSlug(detail.summary.slug)
-      setArticle(detail)
+      setArticle({ ...detail, content: normalized })
       setArticleKey((k) => k + 1)
-      setDraftText(detail.content)
+      setDraftText(normalized)
       setDirty(false)
       setDiffMode(false)
+      setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
       setFocusRange(null)
     } catch (error) {
       if (seq === openSeqRef.current) {
@@ -108,12 +143,15 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         setCatalog(boot.catalog)
         setWechatStyles(boot.wechatStyles)
         if (boot.articles.length > 0) {
+          const seq = ++openSeqRef.current
           const detail = await mediaApi.getArticle(boot.articles[0]!.slug)
-          if (!alive) return
+          if (!alive || seq !== openSeqRef.current) return
+          const normalized = normalizeLineEndings(detail.content)
           setActiveSlug(detail.summary.slug)
-          setArticle(detail)
+          setArticle({ ...detail, content: normalized })
           setArticleKey((k) => k + 1)
-          setDraftText(detail.content)
+          setDraftText(normalized)
+          setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
           setDirty(false)
         }
       } catch (error) {
@@ -131,84 +169,106 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
 
   const saveCurrentDraft = async (): Promise<ArticleDetail | null> => {
     if (!article) return null
+    const reqSeq = openSeqRef.current
     setBusyAction('save')
     try {
       const updated = await mediaApi.saveDraft(article.summary.slug, draftText)
-      setArticle(updated)
-      setActiveSlug(updated.summary.slug)
-      setDraftText(updated.content)
+      if (reqSeq !== openSeqRef.current) return null
+      const normalized = normalizeLineEndings(updated.content)
+      const nextArticle = { ...updated, content: normalized }
+      setArticle(nextArticle)
+      setActiveSlug(nextArticle.summary.slug)
+      setDraftText(normalized)
       setDirty(false)
       await refreshArticleList()
-      notify('底稿已保存')
-      return updated
+      notify('底稿已落盘')
+      return nextArticle
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
       return null
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleCreateArticle = async (): Promise<void> => {
     const title = (creatingTitle ?? '').trim()
     if (!title) return
+    const reqSeq = ++openSeqRef.current
     setBusyAction('create')
     try {
       const created = await mediaApi.createArticle(title)
+      if (reqSeq !== openSeqRef.current) return
+      const normalized = normalizeLineEndings(created.content)
       setCreatingTitle(null)
-      setArticle(created)
+      setArticle({ ...created, content: normalized })
       setActiveSlug(created.summary.slug)
       setArticleKey((k) => k + 1)
-      setDraftText(created.content)
+      setDraftText(normalized)
       setDirty(false)
       setDiffMode(false)
       setFocusRange(null)
+      setActiveSnapshotId(null)
       await refreshArticleList()
-      notify(`已新建文章：${created.summary.title}`)
+      notify(`已新建底稿：${created.summary.title}`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
-  const handleMigrateLegacy = async (): Promise<void> => {
-    if (!article) return
-    setBusyAction('migrate')
+  const handleMigrateLegacy = async (targetSlug: string): Promise<void> => {
+    const reqSeq = openSeqRef.current
+    setBusyAction(`migrate-${targetSlug}`)
     try {
-      const migrated = await mediaApi.migrateLegacy(article.summary.slug)
-      setArticle(migrated)
-      setActiveSlug(migrated.summary.slug)
-      setDraftText(migrated.content)
-      setDirty(false)
+      const migrated = await mediaApi.migrateLegacy(targetSlug)
+      if (reqSeq === openSeqRef.current && (activeSlug === targetSlug || !activeSlug)) {
+        const normalized = normalizeLineEndings(migrated.content)
+        setArticle({ ...migrated, content: normalized })
+        setActiveSlug(migrated.summary.slug)
+        setArticleKey((k) => k + 1)
+        setDraftText(normalized)
+        setDirty(false)
+        setActiveSnapshotId(migrated.snapshots[0]?.id ?? null)
+      }
       await refreshArticleList()
-      notify('已转为独立文章目录，历史快照与配图将自动归集于此')
+      notify(`已转为独立文章目录：${migrated.summary.slug}/`)
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleCreateSnapshot = async (): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     let slug = article.summary.slug
     if (dirty) {
       const saved = await saveCurrentDraft()
-      if (!saved) return
+      if (!saved || reqSeq !== openSeqRef.current) return
       slug = saved.summary.slug
     }
     setBusyAction('snapshot')
     try {
-      const updated = await mediaApi.createSnapshot(slug, '手动快照')
+      const updated = await mediaApi.createSnapshot(slug, '手动存档')
+      if (reqSeq !== openSeqRef.current) return
       setArticle(updated)
       setActiveSlug(updated.summary.slug)
+      setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
       await refreshArticleList()
-      notify('已创建版本快照')
+      notify('已保存版本快照')
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
@@ -218,10 +278,13 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     skillId?: string,
   ) => {
     if (!article) throw new Error('请先选择文章')
+    const reqSeq = openSeqRef.current
     let targetSlug = article.summary.slug
     if (dirty) {
       const saved = await mediaApi.saveDraft(article.summary.slug, draftText)
-      setArticle(saved)
+      if (reqSeq !== openSeqRef.current) throw new Error('已切换文章')
+      const normalized = normalizeLineEndings(saved.content)
+      setArticle({ ...saved, content: normalized })
       setActiveSlug(saved.summary.slug)
       setDirty(false)
       targetSlug = saved.summary.slug
@@ -241,62 +304,80 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     instruction: string,
   ): Promise<boolean> => {
     if (!article) return false
-    const nextContent = `${draftText.slice(0, range.start)}${rewrittenText}${draftText.slice(range.end)}`
+    const reqSeq = openSeqRef.current
+    const normalized = normalizeLineEndings(draftText)
+    const nextContent = `${normalized.slice(0, range.start)}${rewrittenText}${normalized.slice(range.end)}`
     setBusyAction('accept-rewrite')
     try {
-      const label = `局部改写：${instruction.slice(0, 24)}`
+      const label = `选区改写：${instruction.slice(0, 24)}`
       const updated = await mediaApi.saveDraft(article.summary.slug, nextContent, {
         snapshotLabel: label,
         snapshotSource: 'selection-rewrite',
       })
-      setArticle(updated)
+      if (reqSeq !== openSeqRef.current) return false
+      const nextNormalized = normalizeLineEndings(updated.content)
+      setArticle({ ...updated, content: nextNormalized })
       setActiveSlug(updated.summary.slug)
-      setDraftText(updated.content)
+      setDraftText(nextNormalized)
+      setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
       setDirty(false)
       await refreshArticleList()
-      notify('已应用局部改写，并自动保留改前快照')
+      notify('已接受局部改写并自动存档改前快照')
       return true
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
       return false
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleRollback = async (snapshotId: string): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('rollback')
     try {
       const updated = await mediaApi.rollbackSnapshot(article.summary.slug, snapshotId)
-      setArticle(updated)
+      if (reqSeq !== openSeqRef.current) return
+      const normalized = normalizeLineEndings(updated.content)
+      setArticle({ ...updated, content: normalized })
       setActiveSlug(updated.summary.slug)
-      setDraftText(updated.content)
+      setArticleKey((k) => k + 1)
+      setDraftText(normalized)
+      setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
       setDirty(false)
       setDiffMode(false)
       await refreshArticleList()
       notify('已回滚到所选快照（回滚前版本已自动备份）')
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleRunAiCheck = async (): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('ai-check')
-    setRightTab('checks')
+    setWorkflowTab('rail')
     try {
       const res = await mediaApi.runAiCheck(article.summary.slug, draftText)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
       notify(`AI 味检测完成：命中 ${res.report.findings.length} 处`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
@@ -306,145 +387,192 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       await handleRunAiCheck()
       return
     }
+    const reqSeq = openSeqRef.current
     setBusyAction(`skill-${skill.id}`)
     try {
       const res = await mediaApi.runSkill(article.summary.slug, skill.id, draftText)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       if (res.mode === 'wechat-html') {
         setRightTab('platforms')
-        notify('已按 dbs-wechat-html 生成公众号排版')
+        notify('已按 dbs-wechat-html 更新公众号排版')
       } else {
-        setRightTab('checks')
         notify(`${skill.title} 已完成`)
       }
       await refreshArticleList()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleLocateFinding = (finding: AiCheckFinding): void => {
     if (finding.start !== null && finding.end !== null) {
       setDiffMode(false)
-      setFocusRange({ start: finding.start, end: finding.end, nonce: Date.now() })
+      setFocusRange({
+        start: finding.start,
+        end: finding.end,
+        hint: finding.issue,
+        nonce: Date.now(),
+      })
       return
     }
-    void navigator.clipboard.writeText(finding.quote)
-    notify('未精确匹配到位置，已复制该原句')
+    void navigator.clipboard
+      .writeText(finding.quote)
+      .then(() => notify('未精确匹配到位置，已复制该原句'))
+      .catch(() => notify('未精确匹配到位置且复制失败', 'error'))
   }
 
-  const handleGeneratePlatform = async (platform: PlatformId, styleId?: WechatStyleId): Promise<void> => {
-    if (!article) return
+  const handleSelectSnapshot = (snapshot: DraftSnapshot): void => {
+    setActiveSnapshotId(snapshot.id)
+    setDiffMode(true)
+  }
+
+  const handleGeneratePlatform = async (platform: PlatformId, styleId?: WechatStyleId): Promise<boolean> => {
+    if (!article) return false
+    const reqSeq = openSeqRef.current
     setBusyAction(`platform-${platform}`)
     try {
       const updated = await mediaApi.generatePlatform(article.summary.slug, platform, {
         styleId,
         draftContent: draftText,
       })
+      if (reqSeq !== openSeqRef.current) return false
       setArticle(updated)
       setActiveSlug(updated.summary.slug)
       await refreshArticleList()
-      notify(platform === 'wechat' ? '已更新公众号排版' : '已生成平台衍生内容')
+      notify(platform === 'wechat' ? '已切换公众号排版风格' : '已生成平台衍生内容')
+      return true
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+      return false
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
-  const handleSavePlatform = async (platform: Exclude<PlatformId, 'wechat'>, content: string): Promise<void> => {
-    if (!article) return
+  const handleSavePlatform = async (platform: Exclude<PlatformId, 'wechat'>, content: string): Promise<boolean> => {
+    if (!article) return false
+    const reqSeq = openSeqRef.current
     setBusyAction(`save-${platform}`)
     try {
       const updated = await mediaApi.savePlatform(article.summary.slug, platform, content)
+      if (reqSeq !== openSeqRef.current) return false
       setArticle(updated)
       setActiveSlug(updated.summary.slug)
       await refreshArticleList()
       notify('平台版本已保存')
+      return true
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+      return false
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleUploadAsset = async (filename: string, dataBase64: string): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('upload-asset')
     try {
       const res = await mediaApi.uploadAsset(article.summary.slug, filename, dataBase64)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
       notify(`已添加图片：${res.asset.name}`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleImportExtraAsset = async (extraId: string): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('import-asset')
     try {
       const res = await mediaApi.importExtraAsset(article.summary.slug, extraId)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
       notify(`已归集到本篇 assets/：${res.asset.name}`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleDeleteAsset = async (assetName: string): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('delete-asset')
     try {
       const res = await mediaApi.deleteAsset(article.summary.slug, assetName)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       await refreshArticleList()
       notify(`已删除图片：${assetName}`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
-  const handleSuggestImagePrompt = async (usage: 'cover' | 'inline' | 'card'): Promise<string> => {
-    if (!article) return ''
+  const handleSuggestImagePrompt = async (usage: 'cover' | 'inline' | 'card'): Promise<string | null> => {
+    if (!article) return null
+    const reqSeq = openSeqRef.current
     setBusyAction('suggest-prompt')
     try {
       const res = await mediaApi.suggestImagePrompt(article.summary.slug, usage)
+      if (reqSeq !== openSeqRef.current) return null
       return res.prompt
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
-      return ''
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+      return null
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
   const handleGenerateImage = async (prompt: string, aspectRatio: AspectRatio): Promise<void> => {
     if (!article) return
+    const reqSeq = openSeqRef.current
     setBusyAction('generate-image')
     try {
       const res = await mediaApi.generateImage(article.summary.slug, prompt, aspectRatio)
+      if (reqSeq !== openSeqRef.current) return
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
       notify(`生图完成并落盘：${res.asset.name}`)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setBusyAction(null)
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
 
@@ -455,9 +583,10 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     setSkills(res.skills)
     if (activeSlug && res.articles.some((a) => a.slug === activeSlug)) {
       const refreshed = await mediaApi.getArticle(activeSlug)
-      setArticle(refreshed)
+      const normalized = normalizeLineEndings(refreshed.content)
+      setArticle({ ...refreshed, content: normalized })
       if (!dirty) {
-        setDraftText(refreshed.content)
+        setDraftText(normalized)
       }
     } else if (res.articles.length > 0) {
       await openArticle(res.articles[0]!.slug, { skipDirtyPrompt: true })
@@ -471,217 +600,268 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   }
 
   if (loading) {
-    return (
-      <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
-    )
+    return <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
   }
 
+  const modelName = settings?.effectiveModel?.model ?? '未选择模型'
+
   return (
-    <div style={rootStyle}>
-      <aside style={leftSidebarStyle}>
-        <div style={leftHeaderStyle}>
-          <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-            {t('draftLibrary')}
-          </span>
+    <div style={pageShellStyle}>
+      <header style={globalHeaderStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <span style={pluginPillStyle}>plugins/media-station</span>
+          <span style={headerSubtitleStyle}>{t('headerSubtitle')}</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <button
             type="button"
-            onClick={() => setCreatingTitle('')}
-            style={primaryBtnStyle}
+            onClick={() => setShowSettings(true)}
+            style={modelPillBtnStyle}
+            title="点击配置写作模型与生图参数"
           >
-            {t('newArticle')}
+            <span style={modelDotStyle} />
+            <span>{modelName}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            style={iconBtnStyle}
+            aria-label={t('settings')}
+            title={t('settings')}
+          >
+            <IconSettings size={15} />
           </button>
         </div>
+      </header>
 
-        {creatingTitle !== null && (
-          <div style={createBoxStyle}>
+      {notice && (
+        <div
+          style={{
+            ...noticeBarStyle,
+            backgroundColor: notice.type === 'error'
+              ? 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, var(--dsw-alias-bg-layer-2))'
+              : 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, var(--dsw-alias-bg-layer-2))',
+            color: notice.type === 'error'
+              ? 'var(--dsw-alias-state-error-primary)'
+              : 'var(--dsw-alias-state-success-primary)',
+          }}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} style={ghostBtnStyle}>
+            {t('close')}
+          </button>
+        </div>
+      )}
+
+      <div style={fourColGridStyle}>
+        <aside style={col1Style}>
+          <div style={col1HeaderStyle}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
+              {t('draftLibrary')}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCreatingTitle('')}
+              style={newBtnStyle}
+            >
+              <IconPlus size={12} />
+              <span>{t('newArticle')}</span>
+            </button>
+          </div>
+
+          <div style={searchWrapStyle}>
+            <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
+              <IconSearch size={12} />
+            </span>
             <input
               type="text"
-              autoFocus
-              value={creatingTitle}
-              onChange={(e) => setCreatingTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateArticle()
-                if (e.key === 'Escape') setCreatingTitle(null)
-              }}
-              placeholder={t('createPlaceholder')}
-              style={inputStyle}
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder={t('filterPlaceholder')}
+              style={searchInputStyle}
             />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <button type="button" onClick={() => setCreatingTitle(null)} style={ghostBtnStyle}>
-                {t('cancel')}
-              </button>
-              <button type="button" onClick={() => void handleCreateArticle()} style={primaryBtnStyle}>
-                {t('create')}
-              </button>
-            </div>
           </div>
-        )}
 
-        <div style={articleListStyle}>
-          {articles.length === 0 ? (
-            <div style={emptyHintStyle}>{t('emptyListHint')}</div>
-          ) : (
-            articles.map((item) => {
-              const selected = item.slug === activeSlug
-              return (
-                <button
-                  key={item.slug}
-                  type="button"
-                  onClick={() => void openArticle(item.slug)}
-                  style={{
-                    ...articleItemStyle,
-                    backgroundColor: selected ? 'var(--dsw-alias-bg-layer-3)' : 'transparent',
-                    borderColor: selected ? 'var(--dsw-alias-border-l3)' : 'transparent',
-                  }}
-                >
-                  <div style={articleTitleStyle} title={item.title}>{item.title}</div>
-                  <div style={articleMetaStyle}>
-                    <span>{item.wordCount} {t('words')}</span>
-                    <span>{item.kind === 'legacy-file' ? t('legacyTag') : `${item.snapshotCount} ${t('snapshotsUnit')}`}</span>
-                  </div>
-                </button>
-              )
-            })
+          {settings && (
+            <div style={draftsPathHintStyle} title={settings.draftsDir}>
+              {shortDraftsLabel(settings.draftsDir)}
+            </div>
           )}
-        </div>
 
-        <div style={skillRailStyle}>
-          <div style={skillRailHeaderStyle}>{t('fixedSkillRail')}</div>
-          {(['polish', 'check', 'package'] as const).map((stage) => {
-            const stageSkills = skills.filter((s) => s.stage === stage)
-            return (
-              <div key={stage} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div style={stageTitleStyle}>{t(STAGE_KEYS[stage])}</div>
-                {stageSkills.map((skill) => {
-                  const running = busyAction === `skill-${skill.id}` || (skill.id === 'dbs-ai-check' && busyAction === 'ai-check')
-                  return (
-                    <button
-                      key={skill.id}
-                      type="button"
-                      disabled={!article || busyAction !== null}
-                      onClick={() => void handleRunSkill(skill)}
-                      title={`${skill.id}: ${skill.description}`}
-                      style={skillBtnStyle}
-                    >
-                      <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-primary)' }}>
-                        {running ? `${skill.title}...` : skill.title}
-                      </span>
+          {creatingTitle !== null && (
+            <div style={createBoxStyle}>
+              <input
+                type="text"
+                autoFocus
+                value={creatingTitle}
+                onChange={(e) => setCreatingTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateArticle()
+                  if (e.key === 'Escape') setCreatingTitle(null)
+                }}
+                placeholder={t('createPlaceholder')}
+                style={createInputStyle}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button type="button" onClick={() => setCreatingTitle(null)} style={ghostBtnStyle}>
+                  {t('cancel')}
+                </button>
+                <button type="button" onClick={() => void handleCreateArticle()} style={newBtnStyle}>
+                  {t('create')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div style={articleListStyle}>
+            {filteredArticles.length === 0 ? (
+              <div style={emptyListStyle}>{t('emptyListHint')}</div>
+            ) : (
+              filteredArticles.map((item) => {
+                const selected = item.slug === activeSlug
+                const isLegacy = item.kind === 'legacy-file'
+                return (
+                  <div
+                    key={item.slug}
+                    onClick={() => void openArticle(item.slug)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void openArticle(item.slug)
+                    }}
+                    style={{
+                      ...articleCardStyle,
+                      ...(selected ? articleCardSelectedStyle : {}),
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                       <span
                         style={{
-                          fontSize: 10,
-                          color: skill.available
-                            ? 'var(--dsw-alias-label-tertiary)'
-                            : 'var(--dsw-alias-state-warn-primary)',
+                          color: isLegacy
+                            ? 'var(--dsw-alias-state-warn-primary)'
+                            : selected
+                              ? 'var(--dsw-alias-state-success-primary)'
+                              : 'var(--dsw-alias-label-secondary)',
+                          display: 'inline-flex',
+                          flexShrink: 0,
                         }}
                       >
-                        {skill.id.replace(/^dbs-/, '')}
+                        {isLegacy ? <IconFile size={13} /> : <IconFolder size={13} />}
                       </span>
-                    </button>
-                  )
-                })}
-              </div>
-            )
-          })}
-        </div>
-      </aside>
+                      <span style={articleSlugStyle} title={item.slug}>
+                        {item.slug}
+                      </span>
+                    </div>
 
-      <main style={centerColumnStyle}>
-        <header style={topBarStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <span style={topTitleStyle}>
-              {article ? article.summary.title : t('title')}
-            </span>
-            {article && (
-              <span style={badgeStyle}>
-                {dirty ? t('unsaved') : `${article.summary.wordCount} ${t('words')}`}
-              </span>
-            )}
-            {article?.summary.kind === 'legacy-file' && (
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => void handleMigrateLegacy()}
-                style={secondaryBtnStyle}
-              >
-                {t('migrateLegacy')}
-              </button>
+                    <div style={articleSubStyle} title={item.title}>
+                      {isLegacy ? t('legacyHint') : item.title}
+                    </div>
+
+                    <div style={articleFooterRowStyle}>
+                      {isLegacy ? (
+                        <>
+                          <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' }}>
+                            {t('legacyTag')}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleMigrateLegacy(item.slug)
+                            }}
+                            style={migratePillBtnStyle}
+                          >
+                            {busyAction === `migrate-${item.slug}` ? '转换中...' : t('migrateLegacy')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span style={monoMetaStyle}>draft.md</span>
+                          <span style={monoMetaStyle}>{formatShortDate(item.updatedAt)}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })
             )}
           </div>
+        </aside>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            {article && (
-              <>
-                <button
-                  type="button"
-                  disabled={busyAction !== null || !dirty}
-                  onClick={() => void saveCurrentDraft()}
-                  style={dirty ? primaryBtnStyle : secondaryBtnStyle}
-                >
-                  {busyAction === 'save' ? t('saving') : t('save')}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleCreateSnapshot()}
-                  style={secondaryBtnStyle}
-                >
-                  {t('snapshot')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDiffMode((prev) => !prev)}
-                  style={diffMode ? primaryBtnStyle : secondaryBtnStyle}
-                >
-                  {diffMode ? t('backToEdit') : `${t('historyDiff')} (${article.snapshots.length})`}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleRunAiCheck()}
-                  style={secondaryBtnStyle}
-                >
-                  {busyAction === 'ai-check' ? t('checking') : t('aiCheck')}
-                </button>
-              </>
-            )}
-            <button type="button" onClick={() => setShowSettings(true)} style={secondaryBtnStyle}>
-              {t('settings')}
-            </button>
-          </div>
-        </header>
+        <WorkflowColumn
+          activeTab={workflowTab}
+          onTabChange={(tab) => {
+            setWorkflowTab(tab)
+            if (tab === 'rail' && diffMode) setDiffMode(false)
+          }}
+          article={article}
+          skills={skills}
+          busyAction={busyAction}
+          activeSnapshotId={activeSnapshotId}
+          onRunAiCheck={handleRunAiCheck}
+          onRunSkill={handleRunSkill}
+          onLocateFinding={handleLocateFinding}
+          onSelectSnapshot={handleSelectSnapshot}
+          onRollbackSnapshot={handleRollback}
+          onNotify={notify}
+        />
 
-        {notice && (
-          <div
-            style={{
-              padding: '7px 18px',
-              fontSize: 12,
-              borderBottom: '1px solid var(--dsw-alias-border-l1)',
-              backgroundColor: notice.type === 'error'
-                ? 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)'
-                : 'var(--dsw-alias-bg-layer-2)',
-              color: notice.type === 'error'
-                ? 'var(--dsw-alias-state-error-primary)'
-                : 'var(--dsw-alias-label-secondary)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <span>{notice.text}</span>
-            <button type="button" onClick={() => setNotice(null)} style={ghostBtnStyle}>
-              {t('close')}
-            </button>
-          </div>
-        )}
-
-        <div style={workspaceBodyStyle}>
+        <main style={col3Style}>
           {article && settings ? (
             <>
+              <div style={docTopBarStyle}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span style={docPathStyle} title={article.summary.slug}>
+                    {article.summary.kind === 'bundle'
+                      ? `${article.summary.slug}/draft.md`
+                      : article.summary.slug}
+                  </span>
+                  <span style={dirty ? unsavedBadgeStyle : savedBadgeStyle}>
+                    {dirty ? t('unsavedBadge') : t('savedBadge')}
+                  </span>
+                  {dirty && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void saveCurrentDraft()}
+                      style={saveInlineBtnStyle}
+                    >
+                      {busyAction === 'save' ? t('saving') : t('save')}
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                  <span style={monoMetaStyle}>
+                    {liveWordCount.toLocaleString()} {t('words')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSourceMode((prev) => !prev)}
+                    style={docBarBtnStyle}
+                  >
+                    {sourceMode ? t('readerMode') : t('sourceMode')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleCreateSnapshot()}
+                    style={docBarBtnStyle}
+                  >
+                    <IconArchive size={12} />
+                    <span>{t('snapshot')}</span>
+                  </button>
+                </div>
+              </div>
+
               <DraftEditor
                 articleKey={articleKey}
                 content={draftText}
                 snapshots={article.snapshots}
                 diffMode={diffMode}
+                sourceMode={sourceMode}
+                activeSnapshotId={activeSnapshotId}
                 focusRange={focusRange}
                 busy={busyAction !== null}
                 onChange={(next) => {
@@ -689,38 +869,41 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
                   setDirty(next !== article.content)
                 }}
                 onConsumeFocusRange={() => setFocusRange(null)}
+                onRequestSourceMode={() => setSourceMode(true)}
+                onSelectSnapshotId={setActiveSnapshotId}
                 onRewriteSelection={handleRewriteSelection}
                 onAcceptRewrite={handleAcceptRewrite}
                 onRollback={handleRollback}
                 onExitDiff={() => setDiffMode(false)}
               />
-              <RightPanel
-                articleKey={articleKey}
-                draftText={draftText}
-                activeTab={rightTab}
-                onTabChange={setRightTab}
-                article={article}
-                settings={settings}
-                wechatStyles={wechatStyles}
-                busyAction={busyAction}
-                onRunAiCheck={handleRunAiCheck}
-                onLocateFinding={handleLocateFinding}
-                onGeneratePlatform={handleGeneratePlatform}
-                onSavePlatform={handleSavePlatform}
-                onUploadAsset={handleUploadAsset}
-                onImportExtraAsset={handleImportExtraAsset}
-                onDeleteAsset={handleDeleteAsset}
-                onSuggestImagePrompt={handleSuggestImagePrompt}
-                onGenerateImage={handleGenerateImage}
-                onOpenSettings={() => setShowSettings(true)}
-                onNotify={(text) => notify(text, 'info')}
-              />
             </>
           ) : (
             <div style={centerMessageStyle}>{t('emptyArticleHint')}</div>
           )}
-        </div>
-      </main>
+        </main>
+
+        {article && settings && (
+          <RightPanel
+            articleKey={articleKey}
+            draftText={draftText}
+            activeTab={rightTab}
+            onTabChange={setRightTab}
+            article={article}
+            settings={settings}
+            wechatStyles={wechatStyles}
+            busyAction={busyAction}
+            onGeneratePlatform={handleGeneratePlatform}
+            onSavePlatform={handleSavePlatform}
+            onUploadAsset={handleUploadAsset}
+            onImportExtraAsset={handleImportExtraAsset}
+            onDeleteAsset={handleDeleteAsset}
+            onSuggestImagePrompt={handleSuggestImagePrompt}
+            onGenerateImage={handleGenerateImage}
+            onOpenSettings={() => setShowSettings(true)}
+            onNotify={notify}
+          />
+        )}
+      </div>
 
       {showSettings && settings && (
         <SettingsModal
@@ -734,14 +917,335 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   )
 }
 
-const rootStyle: CSSProperties = {
+const pageShellStyle: CSSProperties = {
   display: 'flex',
+  flexDirection: 'column',
   width: '100%',
   height: '100%',
   minHeight: 0,
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
   color: 'var(--dsw-alias-label-primary)',
   overflow: 'hidden',
+}
+
+const globalHeaderStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  padding: '8px 16px',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  flexShrink: 0,
+}
+
+const pluginPillStyle: CSSProperties = {
+  padding: '3px 9px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, var(--dsw-alias-bg-layer-2))',
+  color: 'var(--dsw-alias-state-success-primary)',
+  fontSize: 12,
+  fontWeight: 600,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+}
+
+const headerSubtitleStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
+const modelPillBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  padding: '4px 10px',
+  borderRadius: 999,
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  cursor: 'pointer',
+}
+
+const modelDotStyle: CSSProperties = {
+  width: 7,
+  height: 7,
+  borderRadius: '50%',
+  backgroundColor: 'var(--dsw-alias-state-success-primary)',
+}
+
+const iconBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 28,
+  height: 28,
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-secondary)',
+  cursor: 'pointer',
+}
+
+const noticeBarStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  padding: '6px 16px',
+  fontSize: 12,
+  borderBottom: '1px solid var(--dsw-alias-border-l1)',
+  flexShrink: 0,
+}
+
+const fourColGridStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  minHeight: 0,
+  minWidth: 0,
+  overflowX: 'auto',
+  overflowY: 'hidden',
+}
+
+const col1Style: CSSProperties = {
+  width: 210,
+  flexShrink: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  borderRight: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+}
+
+const col1HeaderStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  padding: '10px 12px',
+}
+
+const newBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '4px 9px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'var(--dsw-alias-state-success-primary)',
+  color: 'var(--dsw-alias-label-primary-foreground)',
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const searchWrapStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  margin: '0 10px 8px',
+  padding: '6px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+}
+
+const searchInputStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  border: 'none',
+  outline: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+}
+
+const draftsPathHintStyle: CSSProperties = {
+  padding: '0 12px 6px',
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+}
+
+const createBoxStyle: CSSProperties = {
+  margin: '0 10px 8px',
+  padding: 8,
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+}
+
+const createInputStyle: CSSProperties = {
+  padding: '6px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  outline: 'none',
+}
+
+const articleListStyle: CSSProperties = {
+  flex: 1,
+  overflowY: 'auto',
+  padding: '0 10px 12px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+}
+
+const emptyListStyle: CSSProperties = {
+  padding: 12,
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-tertiary)',
+  lineHeight: 1.5,
+}
+
+const articleCardStyle: CSSProperties = {
+  padding: '9px 10px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l1)',
+  borderLeftWidth: 3,
+  borderLeftColor: 'transparent',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  cursor: 'pointer',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+}
+
+const articleCardSelectedStyle: CSSProperties = {
+  borderColor: 'var(--dsw-alias-border-l2)',
+  borderLeftColor: 'var(--dsw-alias-state-success-primary)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 7%, var(--dsw-alias-bg-layer-1))',
+}
+
+const articleSlugStyle: CSSProperties = {
+  fontSize: 12,
+  fontWeight: 600,
+  color: 'var(--dsw-alias-label-primary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+}
+
+const articleSubStyle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-secondary)',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+}
+
+const articleFooterRowStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  marginTop: 2,
+}
+
+const migratePillBtnStyle: CSSProperties = {
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent)',
+  color: 'var(--dsw-alias-state-warn-primary)',
+  fontSize: 10,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const col3Style: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 420,
+  minHeight: 0,
+}
+
+const docTopBarStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: 10,
+  padding: '9px 18px',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  flexShrink: 0,
+}
+
+const docPathStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+}
+
+const savedBadgeStyle: CSSProperties = {
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
+  color: 'var(--dsw-alias-state-success-primary)',
+  fontSize: 11,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+}
+
+const unsavedBadgeStyle: CSSProperties = {
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
+  color: 'var(--dsw-alias-state-warn-primary)',
+  fontSize: 11,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+}
+
+const saveInlineBtnStyle: CSSProperties = {
+  padding: '3px 9px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'var(--dsw-alias-state-success-primary)',
+  color: 'var(--dsw-alias-label-primary-foreground)',
+  fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const docBarBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '4px 9px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 11,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const monoMetaStyle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+}
+
+const ghostBtnStyle: CSSProperties = {
+  padding: '3px 7px',
+  border: 'none',
+  backgroundColor: 'transparent',
+  color: 'inherit',
+  fontSize: 12,
+  cursor: 'pointer',
 }
 
 const centerMessageStyle: CSSProperties = {
@@ -751,196 +1255,4 @@ const centerMessageStyle: CSSProperties = {
   justifyContent: 'center',
   color: 'var(--dsw-alias-label-tertiary)',
   fontSize: 13,
-}
-
-const leftSidebarStyle: CSSProperties = {
-  width: 248,
-  flexShrink: 0,
-  display: 'flex',
-  flexDirection: 'column',
-  minHeight: 0,
-  borderRight: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
-const leftHeaderStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  padding: '12px 14px',
-  borderBottom: '1px solid var(--dsw-alias-border-l1)',
-}
-
-const createBoxStyle: CSSProperties = {
-  padding: '10px 12px',
-  borderBottom: '1px solid var(--dsw-alias-border-l1)',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 8,
-}
-
-const articleListStyle: CSSProperties = {
-  flex: 1,
-  overflowY: 'auto',
-  padding: 8,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-}
-
-const emptyHintStyle: CSSProperties = {
-  padding: 12,
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-tertiary)',
-  lineHeight: 1.5,
-}
-
-const articleItemStyle: CSSProperties = {
-  width: '100%',
-  textAlign: 'left',
-  padding: '8px 10px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid transparent',
-  cursor: 'pointer',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-}
-
-const articleTitleStyle: CSSProperties = {
-  fontSize: 13,
-  fontWeight: 500,
-  color: 'var(--dsw-alias-label-primary)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const articleMetaStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-}
-
-const skillRailStyle: CSSProperties = {
-  borderTop: '1px solid var(--dsw-alias-border-l2)',
-  padding: '10px 10px 12px',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 8,
-  maxHeight: '46%',
-  overflowY: 'auto',
-}
-
-const skillRailHeaderStyle: CSSProperties = {
-  fontSize: 12,
-  fontWeight: 600,
-  color: 'var(--dsw-alias-label-secondary)',
-  paddingLeft: 4,
-}
-
-const stageTitleStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-  paddingLeft: 4,
-  marginTop: 2,
-}
-
-const skillBtnStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  width: '100%',
-  padding: '6px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l1)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  cursor: 'pointer',
-  textAlign: 'left',
-}
-
-const centerColumnStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  flexDirection: 'column',
-  minWidth: 0,
-  minHeight: 0,
-}
-
-const topBarStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  gap: 12,
-  padding: '10px 18px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
-const topTitleStyle: CSSProperties = {
-  fontSize: 14,
-  fontWeight: 600,
-  color: 'var(--dsw-alias-label-primary)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const badgeStyle: CSSProperties = {
-  fontSize: 11,
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  color: 'var(--dsw-alias-label-secondary)',
-  whiteSpace: 'nowrap',
-}
-
-const workspaceBodyStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  minHeight: 0,
-  minWidth: 0,
-}
-
-const inputStyle: CSSProperties = {
-  padding: '6px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  outline: 'none',
-}
-
-const primaryBtnStyle: CSSProperties = {
-  padding: '6px 11px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: 'none',
-  backgroundColor: 'var(--dsw-alias-brand-primary)',
-  color: 'var(--dsw-alias-label-primary-foreground)',
-  fontSize: 12,
-  fontWeight: 500,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const secondaryBtnStyle: CSSProperties = {
-  padding: '6px 11px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const ghostBtnStyle: CSSProperties = {
-  padding: '4px 8px',
-  border: 'none',
-  backgroundColor: 'transparent',
-  color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
-  cursor: 'pointer',
 }

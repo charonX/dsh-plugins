@@ -32,7 +32,8 @@ describe('renderWechatHtml', () => {
   })
 
   it('supports all built-in style presets', () => {
-    expect(WECHAT_STYLE_OPTIONS.length).toBe(6)
+    expect(WECHAT_STYLE_OPTIONS.length).toBe(7)
+    expect(WECHAT_STYLE_OPTIONS[0]!.id).toBe('warm')
     for (const style of WECHAT_STYLE_OPTIONS) {
       const html = renderWechatHtml('# 标题\n\n正文内容', { styleId: style.id })
       expect(html).toContain('<p style="')

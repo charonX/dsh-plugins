@@ -356,7 +356,7 @@ const primaryBtnStyle: CSSProperties = {
   padding: '7px 14px',
   borderRadius: 'var(--dsw-radius-sm)',
   border: 'none',
-  backgroundColor: 'var(--dsw-alias-brand-primary)',
+  backgroundColor: 'var(--dsw-alias-state-success-primary)',
   color: 'var(--dsw-alias-label-primary-foreground)',
   fontSize: 12,
   fontWeight: 500,

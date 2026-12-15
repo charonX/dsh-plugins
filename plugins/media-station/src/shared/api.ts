@@ -6,7 +6,7 @@ export type SnapshotSource = 'manual' | 'selection-rewrite' | 'skill' | 'rollbac
 export type DbsSkillStage = 'polish' | 'check' | 'package'
 export type AiSeverity = 'high' | 'medium' | 'low'
 export type PlatformId = 'wechat' | 'xiaohongshu' | 'wechat-tuwen'
-export type WechatStyleId = 'minimal' | 'medium' | 'wired' | 'stripe' | 'ft' | 'notion'
+export type WechatStyleId = 'warm' | 'minimal' | 'medium' | 'wired' | 'stripe' | 'ft' | 'notion'
 export type ImageGenProvider = 'gemini' | 'openai-compatible'
 export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
 
@@ -56,6 +56,8 @@ export interface AiCheckFinding {
   severity: AiSeverity
   start: number | null
   end: number | null
+  lineNumber?: number | null
+  paragraphIndex?: number | null
 }
 
 export interface AiCheckReport {

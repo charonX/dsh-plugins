@@ -34,7 +34,7 @@ export interface HttpDeps {
 
 const MAX_JSON_BYTES = 12 * 1024 * 1024
 const VALID_RATIOS = new Set<AspectRatio>(['21:9', '1:1', '3:4', '16:9'])
-const VALID_STYLES = new Set<WechatStyleId>(['minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
+const VALID_STYLES = new Set<WechatStyleId>(['warm', 'minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
 const VALID_SNAPSHOT_SOURCES = new Set<SnapshotSource>(['manual', 'selection-rewrite', 'skill', 'rollback', 'migrate'])
 const VALID_USAGES = new Set<'cover' | 'inline' | 'card'>(['cover', 'inline', 'card'])
 
