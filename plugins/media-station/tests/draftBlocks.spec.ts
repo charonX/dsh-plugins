@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { locateQuoteRange } from '../src/host/llm.js'
 import {
   countDraftWords,
+  extractFrontmatterDisplayPills,
   locateOffsetPosition,
+  mapDisplayRangeToRaw,
   mapRenderedRangeToRaw,
   normalizeLineEndings,
   parseDraftDocument,
+  resolveBlockPrefixLength,
+  resolveImageBlockSource,
+  resolveWikilinkDisplay,
+  sanitizeExternalUrl,
+  tokenizeDisplayInline,
 } from '../src/shared/draftBlocks.js'
 
 describe('parseDraftDocument, locateOffsetPosition, and inline range mapping', () => {
@@ -103,5 +110,170 @@ describe('parseDraftDocument, locateOffsetPosition, and inline range mapping', (
     const crossMapped = mapRenderedRangeToRaw(raw, crossStart, crossEnd)
     expect(crossMapped).not.toBeNull()
     expect(raw.slice(crossMapped!.start, crossMapped!.end)).toBe('**关键概念** 和 `draft.md`')
+  })
+
+  it('parses h4 headings, markdown tables, and standalone image lines', () => {
+    const doc = [
+      '#### 四级小节',
+      '',
+      '| 维度 | 说明 |',
+      '| --- | --- |',
+      '| 延迟 | 低于 50ms |',
+      '| 成本 | 可控 |',
+      '',
+      '![架构图](../assets/arch.png "system architecture")',
+      '',
+      '普通段落结尾。',
+    ].join('\n')
+
+    const parsed = parseDraftDocument(doc)
+    expect(parsed.blocks.map((b) => b.kind)).toEqual(['h4', 'table', 'image', 'paragraph'])
+
+    const h4 = parsed.blocks[0]!
+    expect(h4.text).toBe('四级小节')
+
+    const table = parsed.blocks[1]!
+    expect(table.rows).toEqual([
+      ['维度', '说明'],
+      ['延迟', '低于 50ms'],
+      ['成本', '可控'],
+    ])
+
+    const img = parsed.blocks[2]!
+    expect(img.imageAlt).toBe('架构图')
+    expect(img.imageSrc).toBe('../assets/arch.png')
+  })
+
+  it('tokenizes display inline markdown with wikilinks, aliases, code, bold, and links', () => {
+    const text = '参考 [[agent-harness|智能体套壳]] 与 [[memory-loop]]，以及 `cli.js`、**核心原则** 和 [官方文档](https://example.com/docs)。'
+    const tokens = tokenizeDisplayInline(text)
+
+    expect(tokens.filter((t) => t.kind !== 'text').map((t) => ({
+      kind: t.kind,
+      content: t.content,
+      target: t.kind === 'wikilink' ? t.target : undefined,
+      url: t.kind === 'link' ? t.url : undefined,
+    }))).toEqual([
+      { kind: 'wikilink', content: '智能体套壳', target: 'agent-harness', url: undefined },
+      { kind: 'wikilink', content: 'memory-loop', target: 'memory-loop', url: undefined },
+      { kind: 'code', content: 'cli.js', target: undefined, url: undefined },
+      { kind: 'bold', content: '核心原则', target: undefined, url: undefined },
+      { kind: 'link', content: '官方文档', target: undefined, url: 'https://example.com/docs' },
+    ])
+  })
+
+  it('maps display selection accurately across wikilinks, external links, bold, and inline code', () => {
+    const raw = '参考 [[agent-harness|智能体套壳]] 与 [[memory-loop]]，加上 `cli.js` 和 [官方文档](https://example.com/docs) 末尾。'
+    const rendered = '参考 智能体套壳 与 memory-loop，加上 cli.js 和 官方文档 末尾。'
+
+    const wikiAliasStart = rendered.indexOf('智能体套壳')
+    const wikiAliasMapped = mapDisplayRangeToRaw(raw, wikiAliasStart, wikiAliasStart + '智能体套壳'.length)
+    expect(wikiAliasMapped).not.toBeNull()
+    expect(raw.slice(wikiAliasMapped!.start, wikiAliasMapped!.end)).toBe('[[agent-harness|智能体套壳]]')
+
+    const crossStart = rendered.indexOf('智能体套壳 与 memory-loop')
+    const crossEnd = crossStart + '智能体套壳 与 memory-loop'.length
+    const crossMapped = mapDisplayRangeToRaw(raw, crossStart, crossEnd)
+    expect(crossMapped).not.toBeNull()
+    expect(raw.slice(crossMapped!.start, crossMapped!.end)).toBe('[[agent-harness|智能体套壳]] 与 [[memory-loop]]')
+
+    const linkStart = rendered.indexOf('官方文档')
+    const linkMapped = mapDisplayRangeToRaw(raw, linkStart, linkStart + '官方文档'.length)
+    expect(linkMapped).not.toBeNull()
+    expect(raw.slice(linkMapped!.start, linkMapped!.end)).toBe('[官方文档](https://example.com/docs)')
+
+    const spacedRaw = '前置 [[ agent-harness | 空格别名 ]] 后置'
+    const spacedRendered = '前置 空格别名 后置'
+    const spacedStart = spacedRendered.indexOf('空格别名')
+    const spacedMapped = mapDisplayRangeToRaw(spacedRaw, spacedStart, spacedStart + '空格别名'.length)
+    expect(spacedMapped).not.toBeNull()
+    expect(spacedRaw.slice(spacedMapped!.start, spacedMapped!.end)).toBe('[[ agent-harness | 空格别名 ]]')
+
+    const partialStart = spacedRendered.indexOf('别名')
+    const partialMapped = mapDisplayRangeToRaw(spacedRaw, partialStart, partialStart + '别名'.length)
+    expect(partialMapped).not.toBeNull()
+    expect(spacedRaw.slice(partialMapped!.start, partialMapped!.end)).toBe('别名')
+  })
+
+  it('sanitizes external urls and blocks dangerous schemes', () => {
+    expect(sanitizeExternalUrl('https://example.com/a?b=1#c')).toBe('https://example.com/a?b=1#c')
+    expect(sanitizeExternalUrl('  http://localhost:3000/docs  ')).toBe('http://localhost:3000/docs')
+    expect(sanitizeExternalUrl('mailto:team@example.com')).toBe('mailto:team@example.com')
+    expect(sanitizeExternalUrl('javascript:alert(1)')).toBeNull()
+    expect(sanitizeExternalUrl('JAVASCRIPT:alert(1)')).toBeNull()
+    expect(sanitizeExternalUrl('java\nscript:alert(1)')).toBeNull()
+    expect(sanitizeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull()
+    expect(sanitizeExternalUrl('/relative/path.md')).toBeNull()
+    expect(sanitizeExternalUrl('')).toBeNull()
+  })
+
+  it('resolves wikilink states, block prefixes (h1-h4), frontmatter pills, and image sources', () => {
+    const linkMap = {
+      'agent-harness': '20_Wiki/concepts/agent-harness.md',
+      'missing-note': null,
+    }
+    expect(resolveWikilinkDisplay('agent-harness', linkMap, true)).toEqual({
+      status: 'resolved',
+      targetPath: '20_Wiki/concepts/agent-harness.md',
+    })
+    expect(resolveWikilinkDisplay('missing-note', linkMap, true)).toEqual({
+      status: 'missing',
+      targetPath: null,
+    })
+    expect(resolveWikilinkDisplay('unindexed-note', linkMap, true)).toEqual({
+      status: 'plain',
+      targetPath: null,
+    })
+    expect(resolveWikilinkDisplay('free-link', undefined, true)).toEqual({
+      status: 'resolved',
+      targetPath: 'free-link',
+    })
+    expect(resolveWikilinkDisplay('free-link', undefined, false)).toEqual({
+      status: 'plain',
+      targetPath: null,
+    })
+
+    expect(resolveBlockPrefixLength({ kind: 'h1', raw: '# 标题' })).toBe(2)
+    expect(resolveBlockPrefixLength({ kind: 'h4', raw: '#### 四级标题' })).toBe(5)
+    expect(resolveBlockPrefixLength({ kind: 'quote', raw: '> 引用' })).toBe(2)
+    expect(resolveBlockPrefixLength({ kind: 'paragraph', raw: '普通段落' })).toBe(0)
+
+    expect(
+      extractFrontmatterDisplayPills({
+        type: 'concept',
+        status: 'seed',
+        date: '2026-12-15',
+        tags: ['harness', 'agent', ''],
+      }),
+    ).toEqual({
+      type: 'concept',
+      status: 'seed',
+      date: '2026-12-15',
+      tags: ['harness', 'agent'],
+    })
+
+    const builder = (dir: string, src: string): string => `/api/vault/asset?dir=${encodeURIComponent(dir)}&src=${encodeURIComponent(src)}`
+    expect(resolveImageBlockSource('https://cdn.example.com/a.png', undefined, builder)).toEqual({
+      kind: 'image',
+      src: 'https://cdn.example.com/a.png',
+    })
+    expect(resolveImageBlockSource('data:image/png;base64,AAAA', undefined, builder)).toEqual({
+      kind: 'image',
+      src: 'data:image/png;base64,AAAA',
+    })
+    expect(resolveImageBlockSource('blob:https://example.com/123', undefined, builder)).toEqual({
+      kind: 'image',
+      src: 'blob:https://example.com/123',
+    })
+    expect(resolveImageBlockSource('../assets/arch.png', '20_Wiki/concepts', builder)).toEqual({
+      kind: 'image',
+      src: '/api/vault/asset?dir=20_Wiki%2Fconcepts&src=..%2Fassets%2Farch.png',
+    })
+    expect(resolveImageBlockSource('assets/root.png', '', builder)).toEqual({
+      kind: 'image',
+      src: '/api/vault/asset?dir=&src=assets%2Froot.png',
+    })
+    expect(resolveImageBlockSource('../assets/arch.png', undefined, builder).kind).toBe('placeholder')
+    expect(resolveImageBlockSource('javascript:alert(1)', '20_Wiki/concepts', builder).kind).toBe('placeholder')
   })
 })

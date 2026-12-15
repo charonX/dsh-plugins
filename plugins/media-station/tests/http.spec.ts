@@ -1,16 +1,25 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ArticleStore } from '../src/host/articles.js'
 import { createRequestHandler, isTrustedRequest } from '../src/host/http.js'
 import { ImageGenService } from '../src/host/images.js'
+import { InterviewService } from '../src/host/interview.js'
 import { WritingAssistantService, type TextRunner } from '../src/host/llm.js'
 import { SettingsStore } from '../src/host/settings.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
-import type { ArticleDetail, SelectionRewriteResponse, WorkbenchBootstrap } from '../src/shared/api.js'
+import type {
+  ArticleDetail,
+  InterviewDraftResponse,
+  InterviewSessionResponse,
+  InterviewStartResponse,
+  InterviewTurnResponse,
+  SelectionRewriteResponse,
+  WorkbenchBootstrap,
+} from '../src/shared/api.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -25,9 +34,14 @@ function buildHandler(runner: TextRunner) {
   const draftsDir = join(rootDir, 'drafts')
   const skillsDir = join(rootDir, 'skills')
   const extraDir = join(rootDir, 'extra-assets')
+  const vaultDir = join(rootDir, 'vault')
   mkdirSync(join(skillsDir, 'dbs-ai-check'), { recursive: true })
+  mkdirSync(join(skillsDir, 'interview-writing', 'references'), { recursive: true })
   mkdirSync(extraDir, { recursive: true })
+  mkdirSync(join(vaultDir, '25_Me', 'voice'), { recursive: true })
   writeFileSync(join(skillsDir, 'dbs-ai-check', 'SKILL.md'), '# dbs-ai-check\nScan AI traces.', 'utf8')
+  writeFileSync(join(skillsDir, 'interview-writing', 'SKILL.md'), '# interview-writing\n采访与成文规范。', 'utf8')
+  writeFileSync(join(vaultDir, '25_Me', 'voice', 'VOICE_SPEC.md'), '# 声音规范\n用中长句。', 'utf8')
   writeFileSync(join(extraDir, 'cover.png'), Buffer.from([137, 80, 78, 71]))
 
   const settings = new SettingsStore(join(rootDir, 'settings.json'), {
@@ -43,6 +57,12 @@ function buildHandler(runner: TextRunner) {
   })
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const assistant = new WritingAssistantService(runner, skills)
+  const interview = new InterviewService({
+    articles,
+    runText: runner,
+    getSkillDir: () => join(skillsDir, 'interview-writing'),
+    getVaultDir: () => vaultDir,
+  })
   const imageGen = new ImageGenService(settings)
 
   const handler = createRequestHandler({
@@ -50,6 +70,7 @@ function buildHandler(runner: TextRunner) {
     articles,
     settings,
     skills,
+    interview,
     assistant,
     imageGen,
     catalog: async () => [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }],
@@ -299,5 +320,72 @@ describe('media-station HTTP API', () => {
     })
     expect(headResp.status).toBe(200)
     expect(headResp.body).toBe('')
+  })
+
+  it('drives the interview-writing flow end to end through HTTP and persists the transcript', async () => {
+    const runner: TextRunner = async ({ prompt }) => {
+      if (prompt.includes('请输出完整的文章正文')) {
+        return { text: '作者原话第一段。\n\n作者原话第二段。', modelLabel: 'deepseek/deepseek-chat' }
+      }
+      return { text: '当时具体是在做什么项目？', modelLabel: 'deepseek/deepseek-chat' }
+    }
+    const { baseUrl, rootDir } = await startTestServer(runner)
+
+    const badStart = await fetch(`${baseUrl}/api/interviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(badStart.status).toBe(400)
+
+    const crossSite = await fetch(`${baseUrl}/api/interviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'sec-fetch-site': 'cross-site' },
+      body: JSON.stringify({ topic: 'blocked' }),
+    })
+    expect(crossSite.status).toBe(403)
+
+    const startResp = await fetch(`${baseUrl}/api/interviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic: 'HTTP 采访测试' }),
+    })
+    expect(startResp.status).toBe(201)
+    const started = (await startResp.json()) as InterviewStartResponse
+    const slug = started.article.summary.slug
+    expect(started.interview.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(started.interview.messages[0]!.content).toBe('HTTP 采访测试')
+
+    const getResp = await fetch(`${baseUrl}/api/articles/${encodeURIComponent(slug)}/interview`)
+    expect(getResp.status).toBe(200)
+    const loaded = (await getResp.json()) as InterviewSessionResponse
+    expect(loaded.interview?.messages.length).toBe(2)
+
+    const messageResp = await fetch(`${baseUrl}/api/articles/${encodeURIComponent(slug)}/interview/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '当时我在做一个采集脚本' }),
+    })
+    expect(messageResp.status).toBe(200)
+    const afterMessage = (await messageResp.json()) as InterviewTurnResponse
+    expect(afterMessage.interview.messages.length).toBe(4)
+    expect(afterMessage.interview.messages[2]!.round).toBe(2)
+
+    const draftResp = await fetch(`${baseUrl}/api/articles/${encodeURIComponent(slug)}/interview/draft`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    expect(draftResp.status).toBe(200)
+    const drafted = (await draftResp.json()) as InterviewDraftResponse
+    expect(drafted.article.content).toContain('作者原话第一段。')
+    expect(drafted.article.content).toContain('status: draft')
+    expect(drafted.article.snapshots.length).toBe(1)
+    expect(drafted.interview.status).toBe('drafted')
+
+    const articleDir = join(rootDir, 'drafts', slug)
+    expect(existsSync(join(articleDir, 'interview.json'))).toBe(true)
+    expect(readFileSync(join(articleDir, 'interview.md'), 'utf8')).toContain('## R2')
+    expect(readFileSync(join(articleDir, 'interview.md'), 'utf8')).toContain('当时我在做一个采集脚本')
   })
 })

@@ -15,13 +15,17 @@ import { renderWechatHtml, WECHAT_STYLE_OPTIONS } from '../shared/wechatHtml.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
+import type { InterviewService } from './interview.js'
 import type { WritingAssistantService } from './llm.js'
 import type { SettingsStore } from './settings.js'
 import type { DbsSkillLoader } from './skills.js'
+import type { VaultService } from './vaultService.js'
 
 export interface HttpDeps {
   readonly prefix: string
   readonly articles: ArticleStore
+  readonly vault?: VaultService
+  readonly interview?: InterviewService
   readonly settings: SettingsStore
   readonly skills: DbsSkillLoader
   readonly assistant: WritingAssistantService
@@ -49,6 +53,8 @@ function mimeForExt(ext: string): string {
       return 'image/webp'
     case '.gif':
       return 'image/gif'
+    case '.svg':
+      return 'image/svg+xml'
     default:
       return 'application/octet-stream'
   }
@@ -179,6 +185,24 @@ function optNumber(obj: Record<string, unknown>, key: string): number | undefine
   return value
 }
 
+function optBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') {
+    throw new MediaStationError(400, 'INVALID_FIELD', `"${key}" must be a boolean`)
+  }
+  return value
+}
+
+function optStringArray(obj: Record<string, unknown>, key: string): string[] | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    throw new MediaStationError(400, 'INVALID_FIELD', `"${key}" must be an array of strings`)
+  }
+  return value as string[]
+}
+
 function requireMethod(actual: string, allowed: readonly string[]): void {
   if (!allowed.includes(actual)) {
     throw new MediaStationError(405, 'METHOD_NOT_ALLOWED', `Method ${actual} not allowed`)
@@ -234,7 +258,7 @@ export function createRequestHandler(
         sendError(response, new MediaStationError(403, 'UNTRUSTED_REQUEST', 'Cross-origin request rejected'))
         return
       }
-      await dispatch(deps, request, response, method, segments, abortController.signal)
+      await dispatch(deps, request, response, method, segments, url.searchParams, abortController.signal)
     } catch (error) {
       if (response.headersSent) {
         if (!response.writableEnded) response.end()
@@ -259,6 +283,7 @@ async function dispatch(
   response: ServerResponse,
   method: string,
   segments: readonly string[],
+  searchParams: URLSearchParams,
   signal: AbortSignal,
 ): Promise<void> {
   const [root, res, id, sub, item] = segments
@@ -295,11 +320,120 @@ async function dispatch(
     return
   }
 
+  if (res === 'interviews' && segments.length === 2) {
+    if (!deps.interview) {
+      throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
+    }
+    requireMethod(method, ['POST'])
+    const body = await readJsonObject(request)
+    const topic = reqString(body, 'topic')
+    sendJson(response, 201, await deps.interview.startNew(topic, signal))
+    return
+  }
+
   if (res === 'extra-assets' && id && segments.length === 3) {
     requireMethod(method, ['GET', 'HEAD'])
     const filePath = deps.articles.resolveExtraAssetPath(id)
     streamImageFile(response, filePath, method)
     return
+  }
+
+  if (res === 'vault') {
+    if (!deps.vault) {
+      throw new MediaStationError(503, 'VAULT_NOT_CONFIGURED', 'Vault service is not configured')
+    }
+    const vault = deps.vault
+
+    if (id === 'overview' && segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      sendJson(response, 200, vault.getOverview())
+      return
+    }
+
+    if (id === 'doc' && segments.length === 3) {
+      if (method === 'GET' || method === 'HEAD') {
+        const relPath = searchParams.get('path') ?? ''
+        sendJson(response, 200, vault.getDoc(relPath))
+        return
+      }
+      requireMethod(method, ['PUT'])
+      const body = await readJsonObject(request)
+      const relPath = reqString(body, 'path')
+      const content = reqString(body, 'content')
+      sendJson(response, 200, vault.saveDoc(relPath, content))
+      return
+    }
+
+    if (id === 'asset' && segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      const dirRel = searchParams.get('dir') ?? ''
+      const src = searchParams.get('src') ?? ''
+      const filePath = vault.resolveAsset(dirRel, src)
+      streamImageFile(response, filePath, method)
+      return
+    }
+
+    if (id === 'search' && segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      const q = searchParams.get('q') ?? ''
+      const scope = searchParams.get('scope') ?? 'all'
+      const rawLimit = searchParams.get('limit')
+      const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 20
+      sendJson(response, 200, vault.search(q, scope, limit))
+      return
+    }
+
+    if (id === 'assemble' && segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      const topic = searchParams.get('topic') ?? ''
+      const rawLimit = searchParams.get('limit')
+      const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 24
+      sendJson(response, 200, vault.assemble(topic, limit))
+      return
+    }
+
+    if (id === 'lint' && segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      sendJson(response, 200, vault.getLintBundle())
+      return
+    }
+
+    if (id === 'actions' && segments.length === 4) {
+      requireMethod(method, ['POST'])
+      if (sub === 'sync-index') {
+        sendJson(response, 200, vault.syncIndex())
+        return
+      }
+      if (sub === 'write-health-report') {
+        sendJson(response, 200, vault.writeHealthReport())
+        return
+      }
+      if (sub === 'triage-inbox') {
+        const body = await readJsonObject(request)
+        const names = optStringArray(body, 'names')
+        const archiveBefore = optString(body, 'archiveBefore')
+        const excludeChannels = optStringArray(body, 'excludeChannels')
+        const channels = optStringArray(body, 'channels')
+        const destSubdir = optString(body, 'destSubdir') as 'articles' | 'clips' | undefined
+        const dryRun = optBoolean(body, 'dryRun')
+        sendJson(response, 200, vault.triageInbox({
+          names,
+          archiveBefore,
+          excludeChannels,
+          channels,
+          destSubdir,
+          dryRun,
+        }))
+        return
+      }
+      if (sub === 'draft-from-doc') {
+        const body = await readJsonObject(request)
+        const sourcePath = reqString(body, 'sourcePath')
+        const title = optString(body, 'title')
+        sendJson(response, 201, vault.createDraftFromDoc({ sourcePath, title }))
+        return
+      }
+    }
   }
 
   if (res === 'articles') {
@@ -359,6 +493,41 @@ async function dispatch(
       const body = await readJsonObject(request)
       const snapshotId = reqString(body, 'snapshotId')
       sendJson(response, 200, deps.articles.rollbackSnapshot(id, snapshotId))
+      return
+    }
+
+    if (sub === 'interview' && segments.length === 4) {
+      if (!deps.interview) {
+        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
+      }
+      if (method === 'GET' || method === 'HEAD') {
+        sendJson(response, 200, { interview: deps.interview.getSession(id) })
+        return
+      }
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const topic = optString(body, 'topic')
+      sendJson(response, 200, await deps.interview.startForArticle(id, topic, signal))
+      return
+    }
+
+    if (sub === 'interview' && item === 'messages' && segments.length === 5) {
+      if (!deps.interview) {
+        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
+      }
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const content = reqString(body, 'content')
+      sendJson(response, 200, { interview: await deps.interview.addMessage(id, content, signal) })
+      return
+    }
+
+    if (sub === 'interview' && item === 'draft' && segments.length === 5) {
+      if (!deps.interview) {
+        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
+      }
+      requireMethod(method, ['POST'])
+      sendJson(response, 200, await deps.interview.generateDraft(id, signal))
       return
     }
 

@@ -9,9 +9,11 @@ import { Config, type Config as ConfigShape } from './config.js'
 import { ArticleStore } from './host/articles.js'
 import { createRequestHandler } from './host/http.js'
 import { ImageGenService } from './host/images.js'
+import { InterviewService } from './host/interview.js'
 import { createHostTextRunner, listLlmCatalog, WritingAssistantService } from './host/llm.js'
 import { SettingsStore } from './host/settings.js'
 import { DbsSkillLoader } from './host/skills.js'
+import { VaultService } from './host/vaultService.js'
 import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE, type ModelSelectionView } from './shared/api.js'
 
 export { Config } from './config.js'
@@ -55,17 +57,37 @@ function detectHomeReposRoot(ctx: Context): string | null {
   return null
 }
 
-function resolveDefaultPaths(ctx: Context, config: ConfigShape, dshHome: string): {
+function deriveVaultFromDraftsDir(draftsDir: string): string | null {
+  const candidates = [resolve(draftsDir, '..'), resolve(draftsDir, '../..')]
+  for (const dir of candidates) {
+    if (existsSync(join(dir, '20_Wiki'))) {
+      return dir
+    }
+  }
+  return null
+}
+
+export function resolveDefaultPaths(ctx: Context, config: ConfigShape, dshHome: string): {
+  vaultDir: string
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
 } {
   const homeRoot = detectHomeReposRoot(ctx)
-  const draftsDir = config.draftsDir
-    ? expandHomePath(config.draftsDir)
-    : homeRoot && existsSync(join(homeRoot, 'repos', 'knowledge'))
-      ? join(homeRoot, 'repos', 'knowledge', '30_Outputs', 'drafts')
-      : join(dshHome, 'media-station', 'drafts')
+  const explicitDraftsDir = config.draftsDir ? expandHomePath(config.draftsDir) : null
+  const derivedFromDrafts = explicitDraftsDir ? deriveVaultFromDraftsDir(explicitDraftsDir) : null
+  const homeKnowledgeDir = homeRoot && existsSync(join(homeRoot, 'repos', 'knowledge'))
+    ? join(homeRoot, 'repos', 'knowledge')
+    : null
+
+  const vaultDir = config.vaultDir
+    ? expandHomePath(config.vaultDir)
+    : derivedFromDrafts ?? homeKnowledgeDir ?? join(dshHome, 'media-station', 'vault')
+
+  const draftsDir = explicitDraftsDir
+    ?? (config.vaultDir || homeKnowledgeDir
+      ? join(vaultDir, '30_Outputs', 'drafts')
+      : join(dshHome, 'media-station', 'drafts'))
 
   const dbsSkillsDir = config.dbsSkillsDir
     ? expandHomePath(config.dbsSkillsDir)
@@ -74,14 +96,12 @@ function resolveDefaultPaths(ctx: Context, config: ConfigShape, dshHome: string)
       : join(dshHome, 'skills', 'dbs', 'subskills')
 
   const extraAssetDirs: string[] = []
-  if (homeRoot) {
-    const knowledgeAssets = join(homeRoot, 'repos', 'knowledge', '99_System', 'Assets')
-    if (existsSync(knowledgeAssets)) {
-      extraAssetDirs.push(knowledgeAssets)
-    }
+  const vaultAssets = join(vaultDir, '99_System', 'Assets')
+  if (existsSync(vaultAssets)) {
+    extraAssetDirs.push(vaultAssets)
   }
 
-  return { draftsDir, dbsSkillsDir, extraAssetDirs }
+  return { vaultDir, draftsDir, dbsSkillsDir, extraAssetDirs }
 }
 
 function extractSelection(value: unknown): ModelSelectionView | null {
@@ -107,6 +127,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     getExtraAssetDirs: () => settings.getRaw().extraAssetDirs,
     routePrefix,
   })
+  const vault = new VaultService(() => settings.getRaw().vaultDir, articles)
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
 
@@ -122,10 +143,27 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
 
   const runText = createHostTextRunner(() => ctx.get('llm'), resolveEffectiveModel)
   const assistant = new WritingAssistantService(runText, skills)
+  const homeRoot = detectHomeReposRoot(ctx)
+  const interview = new InterviewService({
+    articles,
+    runText,
+    getSkillDir: () => {
+      if (homeRoot) {
+        const homeSkillDir = join(homeRoot, 'skills', 'interview-writing')
+        if (existsSync(join(homeSkillDir, 'SKILL.md'))) {
+          return homeSkillDir
+        }
+      }
+      return resolve(settings.getRaw().dbsSkillsDir, '..', '..', 'interview-writing')
+    },
+    getVaultDir: () => settings.getRaw().vaultDir,
+  })
 
   const handler = createRequestHandler({
     prefix: routePrefix,
     articles,
+    vault,
+    interview,
     settings,
     skills,
     assistant,

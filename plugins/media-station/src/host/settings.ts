@@ -20,6 +20,7 @@ export interface StoredImageGenSettings {
 }
 
 export interface StoredSettings {
+  vaultDir: string
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
@@ -29,6 +30,7 @@ export interface StoredSettings {
 }
 
 export interface SettingsDefaults {
+  vaultDir?: string
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
@@ -63,6 +65,7 @@ export class SettingsStore {
     const envName = imageGen.apiKeyEnv.trim()
     const hasEnvKey = envName !== '' && typeof env[envName] === 'string' && env[envName]!.trim() !== ''
     return {
+      vaultDir: this.current.vaultDir,
       draftsDir: this.current.draftsDir,
       dbsSkillsDir: this.current.dbsSkillsDir,
       extraAssetDirs: [...this.current.extraAssetDirs],
@@ -95,6 +98,12 @@ export class SettingsStore {
 
   update(patch: MediaStationSettingsPatch): StoredSettings {
     const next = this.getRaw()
+    if (patch.vaultDir !== undefined) {
+      if (typeof patch.vaultDir !== 'string' || patch.vaultDir.trim() === '') {
+        throw new MediaStationError(400, 'INVALID_SETTINGS', 'vaultDir must be a non-empty string')
+      }
+      next.vaultDir = patch.vaultDir.trim()
+    }
     if (patch.draftsDir !== undefined) {
       if (typeof patch.draftsDir !== 'string' || patch.draftsDir.trim() === '') {
         throw new MediaStationError(400, 'INVALID_SETTINGS', 'draftsDir must be a non-empty string')
@@ -198,6 +207,7 @@ export class SettingsStore {
 
   private defaultState(): StoredSettings {
     return {
+      vaultDir: this.defaults.vaultDir ?? dirname(this.defaults.draftsDir),
       draftsDir: this.defaults.draftsDir,
       dbsSkillsDir: this.defaults.dbsSkillsDir,
       extraAssetDirs: [...this.defaults.extraAssetDirs],
@@ -220,6 +230,7 @@ export class SettingsStore {
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<StoredSettings>
       return {
+        vaultDir: typeof parsed.vaultDir === 'string' && parsed.vaultDir.trim() !== '' ? parsed.vaultDir : base.vaultDir,
         draftsDir: typeof parsed.draftsDir === 'string' && parsed.draftsDir.trim() !== '' ? parsed.draftsDir : base.draftsDir,
         dbsSkillsDir: typeof parsed.dbsSkillsDir === 'string' && parsed.dbsSkillsDir.trim() !== '' ? parsed.dbsSkillsDir : base.dbsSkillsDir,
         extraAssetDirs: Array.isArray(parsed.extraAssetDirs)

@@ -316,6 +316,16 @@ export class ArticleStore {
     return { slug: entry.slug, dirPath: entry.dirPath, draftPath: entry.draftPath }
   }
 
+  getBundleDirectory(slug: string): string | null {
+    const entry = this.resolveArticleEntry(slug)
+    return entry.kind === 'bundle' ? entry.dirPath : null
+  }
+
+  ensureBundleDirectory(slug: string): { slug: string; dirPath: string } {
+    const bundle = this.ensureBundle(slug)
+    return { slug: bundle.slug, dirPath: bundle.dirPath }
+  }
+
   getArticle(slug: string): ArticleDetail {
     const entry = this.resolveArticleEntry(slug)
     const content = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))

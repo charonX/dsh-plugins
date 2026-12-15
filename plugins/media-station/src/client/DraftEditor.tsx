@@ -2,12 +2,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import type { DraftSnapshot, SelectionRewriteResponse } from '../shared/api.ts'
 import { computeLineDiff, diffStats } from '../shared/diff.ts'
 import {
-  mapRenderedRangeToRaw,
+  extractFrontmatterDisplayPills,
+  mapDisplayRangeToRaw,
   normalizeLineEndings,
   parseDraftDocument,
-  tokenizeInlineMarkdown,
+  resolveBlockPrefixLength,
+  resolveImageBlockSource,
+  resolveWikilinkDisplay,
+  sanitizeExternalUrl,
+  tokenizeDisplayInline,
   type DraftBlock,
 } from '../shared/draftBlocks.ts'
+import { mediaApi } from './api.ts'
 import { IconChevron, IconDiff, IconSpark } from './Icons.tsx'
 
 export interface SelectionRange {
@@ -46,6 +52,12 @@ export interface DraftEditorProps {
   readonly onAcceptRewrite: (range: SelectionRange, rewrittenText: string, instruction: string) => Promise<boolean>
   readonly onRollback: (snapshotId: string) => Promise<void>
   readonly onExitDiff: () => void
+  readonly mode?: 'workflow' | 'vault'
+  readonly frontmatterLabel?: string
+  readonly frontmatter?: Record<string, unknown>
+  readonly linkResolution?: Record<string, string | null>
+  readonly onOpenWikilink?: (targetPath: string, rawTarget: string) => void
+  readonly assetBaseDir?: string
 }
 
 const QUICK_REWRITE_ACTIONS: readonly { label: string; instruction: string; skillId?: string }[] = [
@@ -55,8 +67,17 @@ const QUICK_REWRITE_ACTIONS: readonly { label: string; instruction: string; skil
   { label: '说人话', instruction: '改成更像真人随口聊天的口语表达，保留原意。', skillId: 'dbs-speak-human' },
 ]
 
-function renderInlineMarkdown(text: string): Array<string | ReactElement> {
-  return tokenizeInlineMarkdown(text).map((token, idx) => {
+interface InlineRenderOptions {
+  readonly linkResolution?: Record<string, string | null>
+  readonly onOpenWikilink?: (targetPath: string, rawTarget: string) => void
+  readonly interactive: boolean
+}
+
+function renderDisplayInline(
+  text: string,
+  options: InlineRenderOptions,
+): Array<string | ReactElement> {
+  return tokenizeDisplayInline(text).map((token, idx) => {
     if (token.kind === 'code') {
       return (
         <code key={idx} style={inlineCodeStyle}>
@@ -69,6 +90,85 @@ function renderInlineMarkdown(text: string): Array<string | ReactElement> {
         <strong key={idx} style={{ fontWeight: 700, color: 'var(--dsw-alias-label-primary)' }}>
           {token.content}
         </strong>
+      )
+    }
+    if (token.kind === 'wikilink') {
+      const state = resolveWikilinkDisplay(
+        token.target,
+        options.linkResolution,
+        options.interactive && Boolean(options.onOpenWikilink),
+      )
+      if (state.status === 'resolved' && state.targetPath) {
+        const resolvedPath = state.targetPath
+        return (
+          <span
+            key={idx}
+            role={options.interactive && options.onOpenWikilink ? 'button' : undefined}
+            tabIndex={options.interactive && options.onOpenWikilink ? 0 : undefined}
+            title={resolvedPath}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (!options.interactive || !options.onOpenWikilink) return
+              if (window.getSelection()?.toString()) return
+              options.onOpenWikilink(resolvedPath, token.target)
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (!options.interactive || !options.onOpenWikilink) return
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                e.stopPropagation()
+                options.onOpenWikilink(resolvedPath, token.target)
+              }
+            }}
+            style={wikilinkResolvedStyle}
+          >
+            {token.content}
+          </span>
+        )
+      }
+      if (state.status === 'missing') {
+        return (
+          <span
+            key={idx}
+            title={`待编译或缺失链接：${token.target}`}
+            style={wikilinkMissingStyle}
+          >
+            {token.content}
+          </span>
+        )
+      }
+      return (
+        <span key={idx} style={wikilinkPlainStyle}>
+          {token.content}
+        </span>
+      )
+    }
+    if (token.kind === 'link') {
+      const safeUrl = sanitizeExternalUrl(token.url)
+      if (safeUrl && options.interactive) {
+        return (
+          <a
+            key={idx}
+            href={safeUrl}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            style={externalLinkStyle}
+          >
+            {token.content}
+          </a>
+        )
+      }
+      return (
+        <span
+          key={idx}
+          title={safeUrl ? undefined : '已过滤不安全链接协议'}
+          style={safeUrl ? externalLinkStyle : unsafeLinkTextStyle}
+        >
+          {token.content}
+        </span>
       )
     }
     return token.content
@@ -98,19 +198,8 @@ function measureSelectionInContainer(
   return { start, end }
 }
 
-function resolveBlockPrefixLength(block: DraftBlock): number {
-  if (block.kind === 'h1' || block.kind === 'h2' || block.kind === 'h3') {
-    const m = /^#{1,3}\s+/.exec(block.raw)
-    return m ? m[0].length : 0
-  }
-  if (block.kind === 'quote') {
-    const m = /^>\s?/.exec(block.raw)
-    return m ? m[0].length : 0
-  }
-  return 0
-}
-
 export function DraftEditor(props: DraftEditorProps): ReactElement {
+  const isVaultMode = props.mode === 'vault'
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const blockTextareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -126,7 +215,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   const onRequestSourceRef = useRef(props.onRequestSourceMode)
   onRequestSourceRef.current = props.onRequestSourceMode
 
-  const [frontmatterOpen, setFrontmatterOpen] = useState(true)
+  const [frontmatterOpen, setFrontmatterOpen] = useState(!isVaultMode)
   const [editingBlock, setEditingBlock] = useState<{
     index: number
     start: number
@@ -146,6 +235,19 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
   const normalizedContent = useMemo(() => normalizeLineEndings(props.content), [props.content])
   const parsed = useMemo(() => parseDraftDocument(normalizedContent), [normalizedContent])
+  const frontmatterPills = useMemo(
+    () => extractFrontmatterDisplayPills(props.frontmatter),
+    [props.frontmatter],
+  )
+  const hasFrontmatterPills = Boolean(
+    frontmatterPills.type || frontmatterPills.status || frontmatterPills.date || frontmatterPills.tags.length > 0,
+  )
+  const renderInline = (text: string, interactive = true): Array<string | ReactElement> =>
+    renderDisplayInline(text, {
+      linkResolution: props.linkResolution,
+      onOpenWikilink: props.onOpenWikilink,
+      interactive,
+    })
 
   useEffect(() => {
     rewriteReqIdRef.current += 1
@@ -155,13 +257,14 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     setPendingRewrite(null)
     setRewriteError(null)
     setEditingBlock(null)
-  }, [props.articleKey])
+    setFrontmatterOpen(!isVaultMode)
+  }, [props.articleKey, isVaultMode])
 
   useEffect(() => {
-    if (props.sourceMode || props.diffMode) {
+    if (props.sourceMode || (!isVaultMode && props.diffMode)) {
       setEditingBlock(null)
     }
-  }, [props.sourceMode, props.diffMode])
+  }, [props.sourceMode, props.diffMode, isVaultMode])
 
   useLayoutEffect(() => {
     const el = promptTextareaRef.current
@@ -182,7 +285,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
   useEffect(() => {
     const focus = props.focusRange
-    if (!focus || props.diffMode) return
+    if (!focus || (!isVaultMode && props.diffMode)) return
     const latest = normalizeLineEndings(contentRef.current)
     const safeStart = Math.max(0, Math.min(focus.start, latest.length))
     const safeEnd = Math.max(safeStart, Math.min(focus.end, latest.length))
@@ -196,7 +299,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
         const beforeLines = latest.slice(0, safeStart).split('\n').length
         el.scrollTop = Math.max(0, (beforeLines - 4) * 28)
       }
-      if (selectedText.trim()) {
+      if (!isVaultMode && selectedText.trim()) {
         rewriteReqIdRef.current += 1
         setRewriting(false)
         setSelection({ start: safeStart, end: safeEnd, text: selectedText })
@@ -212,21 +315,23 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     const hitBlock = doc.blocks.find((b) => safeStart >= b.start && safeStart <= b.end)
     if (hitBlock) {
       setEditingBlock(null)
-      rewriteReqIdRef.current += 1
-      setRewriting(false)
-      const targetText = selectedText.trim() ? selectedText : hitBlock.raw
-      const targetStart = selectedText.trim() ? safeStart : hitBlock.start
-      const targetEnd = selectedText.trim() ? safeEnd : hitBlock.end
-      setSelection({
-        start: targetStart,
-        end: targetEnd,
-        text: targetText,
-        blockIndex: hitBlock.index,
-        paragraphIndex: hitBlock.paragraphIndex,
-      })
-      if (focus.hint) setInstruction(focus.hint)
-      setPendingRewrite(null)
-      setRewriteError(null)
+      if (!isVaultMode) {
+        rewriteReqIdRef.current += 1
+        setRewriting(false)
+        const targetText = selectedText.trim() ? selectedText : hitBlock.raw
+        const targetStart = selectedText.trim() ? safeStart : hitBlock.start
+        const targetEnd = selectedText.trim() ? safeEnd : hitBlock.end
+        setSelection({
+          start: targetStart,
+          end: targetEnd,
+          text: targetText,
+          blockIndex: hitBlock.index,
+          paragraphIndex: hitBlock.paragraphIndex,
+        })
+        if (focus.hint) setInstruction(focus.hint)
+        setPendingRewrite(null)
+        setRewriteError(null)
+      }
       const node = blockNodesRef.current.get(hitBlock.index)
       node?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       onConsumeFocusRef.current()
@@ -234,7 +339,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     }
 
     onRequestSourceRef.current()
-  }, [props.focusRange, props.diffMode, props.sourceMode])
+  }, [props.focusRange, props.diffMode, props.sourceMode, isVaultMode])
 
   const cancelRewriteState = (): void => {
     rewriteReqIdRef.current += 1
@@ -245,6 +350,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   }
 
   const captureTextareaSelection = (): void => {
+    if (isVaultMode) return
     const el = textareaRef.current
     if (!el) return
     const start = el.selectionStart
@@ -266,6 +372,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   }
 
   const captureBlockSelection = (event: MouseEvent<HTMLDivElement>, block: DraftBlock): void => {
+    if (isVaultMode) return
     if (event.detail >= 2) return
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed) return
@@ -279,10 +386,16 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     let rangeStart: number | null = null
     let rangeEnd: number | null = null
 
-    if (block.kind === 'paragraph' || block.kind === 'h1' || block.kind === 'h2' || block.kind === 'h3') {
+    if (
+      block.kind === 'paragraph'
+      || block.kind === 'h1'
+      || block.kind === 'h2'
+      || block.kind === 'h3'
+      || block.kind === 'h4'
+    ) {
       const prefixLen = resolveBlockPrefixLength(block)
       const bodyRaw = block.raw.slice(prefixLen)
-      const mapped = mapRenderedRangeToRaw(bodyRaw, measured.start, measured.end)
+      const mapped = mapDisplayRangeToRaw(bodyRaw, measured.start, measured.end)
       if (mapped) {
         rangeStart = block.start + prefixLen + mapped.start
         rangeEnd = block.start + prefixLen + mapped.end
@@ -321,6 +434,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   }
 
   const openBlockRewrite = (block: DraftBlock): void => {
+    if (isVaultMode) return
     rewriteReqIdRef.current += 1
     setRewriting(false)
     setEditingBlock(null)
@@ -439,7 +553,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
         <div style={rewriteDiffBodyStyle}>
           {beforeSelection && (
-            <span style={unselectedContextStyle}>{renderInlineMarkdown(beforeSelection)}</span>
+            <span style={unselectedContextStyle}>{renderInline(beforeSelection, false)}</span>
           )}
           {pendingRewrite ? (
             pendingRewrite.result.segments.map((seg, idx) => {
@@ -463,7 +577,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
             <span style={selectedPreviewTextStyle}>{selection.text}</span>
           )}
           {afterSelection && (
-            <span style={unselectedContextStyle}>{renderInlineMarkdown(afterSelection)}</span>
+            <span style={unselectedContextStyle}>{renderInline(afterSelection, false)}</span>
           )}
         </div>
 
@@ -546,7 +660,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     )
   }
 
-  if (props.diffMode) {
+  if (!isVaultMode && props.diffMode) {
     return (
       <div style={canvasOuterStyle}>
         <div style={diffTopBarStyle}>
@@ -630,7 +744,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   if (props.sourceMode) {
     return (
       <div style={canvasOuterStyle}>
-        {selection && (
+        {!isVaultMode && selection && (
           <div style={{ padding: '12px 24px 0', maxWidth: 780, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
             {renderInlineRewriteCard()}
           </div>
@@ -642,28 +756,54 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
           onMouseUp={captureTextareaSelection}
           onKeyUp={captureTextareaSelection}
           spellCheck={false}
-          placeholder="在这里编写或粘贴 Markdown 底稿..."
+          placeholder={isVaultMode ? '在这里编写或粘贴 Markdown 文档...' : '在这里编写或粘贴 Markdown 底稿...'}
           style={sourceTextareaStyle}
         />
       </div>
     )
   }
 
+  const frontmatterHeaderText = props.frontmatterLabel ?? 'YAML Frontmatter (draft.md)'
+
   return (
     <div style={canvasOuterStyle}>
       <div style={paperScrollStyle}>
         <article style={paperCardStyle}>
-          {parsed.frontmatterBody !== null && (
+          {(parsed.frontmatterBody !== null || hasFrontmatterPills) && (
             <div style={frontmatterBoxStyle}>
-              <button
-                type="button"
-                onClick={() => setFrontmatterOpen((prev) => !prev)}
-                style={frontmatterHeaderBtnStyle}
-              >
-                <IconChevron open={frontmatterOpen} size={11} />
-                <span>YAML Frontmatter (draft.md)</span>
-              </button>
-              {frontmatterOpen && (
+              <div style={frontmatterHeaderRowStyle}>
+                {parsed.frontmatterBody !== null ? (
+                  <button
+                    type="button"
+                    onClick={() => setFrontmatterOpen((prev) => !prev)}
+                    style={frontmatterHeaderBtnStyle}
+                  >
+                    <IconChevron open={frontmatterOpen} size={11} />
+                    <span>{frontmatterHeaderText}</span>
+                  </button>
+                ) : (
+                  <span style={frontmatterHeaderStaticStyle}>{frontmatterHeaderText}</span>
+                )}
+                {hasFrontmatterPills && (
+                  <div style={frontmatterPillsWrapStyle}>
+                    {frontmatterPills.type && (
+                      <span style={fmTypePillStyle}>{frontmatterPills.type}</span>
+                    )}
+                    {frontmatterPills.status && (
+                      <span style={fmStatusPillStyle}>{frontmatterPills.status}</span>
+                    )}
+                    {frontmatterPills.date && (
+                      <span style={fmMetaPillStyle}>{frontmatterPills.date}</span>
+                    )}
+                    {frontmatterPills.tags.map((tag) => (
+                      <span key={tag} style={fmTagPillStyle}>
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {parsed.frontmatterBody !== null && frontmatterOpen && (
                 <pre style={frontmatterPreStyle}>{parsed.frontmatterBody || '（空 Frontmatter）'}</pre>
               )}
             </div>
@@ -673,13 +813,13 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
             <textarea
               value={normalizedContent}
               onChange={(e) => handleManualEdit(e.target.value)}
-              placeholder="从这里开始写你的底稿..."
+              placeholder={isVaultMode ? '文档正文为空，从这里开始编辑...' : '从这里开始写你的底稿...'}
               style={emptyDocTextareaStyle}
             />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {parsed.blocks.map((block) => {
-                const isSelectedBlock = selection?.blockIndex === block.index
+                const isSelectedBlock = !isVaultMode && selection?.blockIndex === block.index
                 const isEditing = editingBlock?.index === block.index
                 const isHovered = hoveredBlockIndex === block.index
 
@@ -735,6 +875,10 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                   )
                 }
 
+                const resolvedImage = block.kind === 'image'
+                  ? resolveImageBlockSource(block.imageSrc, props.assetBaseDir, mediaApi.vaultAssetUrl)
+                  : null
+
                 return (
                   <div
                     key={block.id}
@@ -769,17 +913,19 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                         >
                           编辑
                         </button>
-                        <button
-                          type="button"
-                          onMouseUp={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            openBlockRewrite(block)
-                          }}
-                          style={miniToolAccentBtnStyle}
-                        >
-                          AI 改写
-                        </button>
+                        {!isVaultMode && (
+                          <button
+                            type="button"
+                            onMouseUp={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openBlockRewrite(block)
+                            }}
+                            style={miniToolAccentBtnStyle}
+                          >
+                            AI 改写
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -790,32 +936,87 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                       }}
                     >
                       {block.kind === 'h1' && (
-                        <h1 style={h1BlockStyle}>{renderInlineMarkdown(block.text)}</h1>
+                        <h1 style={h1BlockStyle}>{renderInline(block.text)}</h1>
                       )}
                       {block.kind === 'h2' && (
-                        <h2 style={h2BlockStyle}>{renderInlineMarkdown(block.text)}</h2>
+                        <h2 style={h2BlockStyle}>{renderInline(block.text)}</h2>
                       )}
                       {block.kind === 'h3' && (
-                        <h3 style={h3BlockStyle}>{renderInlineMarkdown(block.text)}</h3>
+                        <h3 style={h3BlockStyle}>{renderInline(block.text)}</h3>
+                      )}
+                      {block.kind === 'h4' && (
+                        <h4 style={h4BlockStyle}>{renderInline(block.text)}</h4>
                       )}
                       {block.kind === 'quote' && (
-                        <blockquote style={quoteBlockStyle}>{renderInlineMarkdown(block.text)}</blockquote>
+                        <blockquote style={quoteBlockStyle}>{renderInline(block.text)}</blockquote>
                       )}
                       {block.kind === 'code' && (
                         <pre style={codeBlockStyle}>{block.text}</pre>
                       )}
                       {block.kind === 'hr' && <hr style={hrBlockStyle} />}
+                      {block.kind === 'table' && block.rows && block.rows.length > 0 && (
+                        <div style={tableWrapStyle}>
+                          <table style={tableStyle}>
+                            <thead>
+                              <tr>
+                                {block.rows[0]!.map((cell, ci) => (
+                                  <th key={ci} style={tableHeaderCellStyle}>
+                                    {renderInline(cell)}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            {block.rows.length > 1 && (
+                              <tbody>
+                                {block.rows.slice(1).map((row, ri) => {
+                                  const colCount = Math.max(block.rows![0]!.length, row.length)
+                                  return (
+                                    <tr key={ri}>
+                                      {Array.from({ length: colCount }, (_, ci) => (
+                                        <td key={ci} style={tableBodyCellStyle}>
+                                          {renderInline(row[ci] ?? '')}
+                                        </td>
+                                      ))}
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            )}
+                          </table>
+                        </div>
+                      )}
+                      {block.kind === 'image' && resolvedImage && (
+                        <figure style={figureBlockStyle} onClick={(e) => e.stopPropagation()}>
+                          {resolvedImage.kind === 'image' ? (
+                            <img
+                              src={resolvedImage.src}
+                              alt={block.imageAlt ?? ''}
+                              style={figureImageStyle}
+                            />
+                          ) : (
+                            <div style={figurePlaceholderStyle}>
+                              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' }}>
+                                {block.imageAlt || '图片资源占位'}
+                              </span>
+                              <span style={monoMetaStyle}>{resolvedImage.label}</span>
+                            </div>
+                          )}
+                          {block.imageAlt && (
+                            <figcaption style={figcaptionStyle}>{block.imageAlt}</figcaption>
+                          )}
+                        </figure>
+                      )}
                       {block.kind === 'list' && (
                         <div style={paragraphBlockStyle}>
                           {block.raw.split('\n').map((line, i) => (
                             <div key={i} style={{ paddingLeft: 10 }}>
-                              {renderInlineMarkdown(line)}
+                              {renderInline(line)}
                             </div>
                           ))}
                         </div>
                       )}
                       {block.kind === 'paragraph' && (
-                        <p style={paragraphBlockStyle}>{renderInlineMarkdown(block.text)}</p>
+                        <p style={paragraphBlockStyle}>{renderInline(block.text)}</p>
                       )}
                     </div>
                   </div>
@@ -824,7 +1025,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
             </div>
           )}
 
-          {selection && selection.blockIndex === undefined && (
+          {!isVaultMode && selection && selection.blockIndex === undefined && (
             <div style={{ marginTop: 14 }}>{renderInlineRewriteCard()}</div>
           )}
         </article>
@@ -868,7 +1069,15 @@ const frontmatterBoxStyle: CSSProperties = {
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
   display: 'flex',
   flexDirection: 'column',
-  gap: 6,
+  gap: 8,
+}
+
+const frontmatterHeaderRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  flexWrap: 'wrap',
+  gap: 8,
 }
 
 const frontmatterHeaderBtnStyle: CSSProperties = {
@@ -882,7 +1091,58 @@ const frontmatterHeaderBtnStyle: CSSProperties = {
   fontSize: 12,
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   cursor: 'pointer',
-  alignSelf: 'flex-start',
+}
+
+const frontmatterHeaderStaticStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+}
+
+const frontmatterPillsWrapStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 5,
+}
+
+const fmBasePillStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '1px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  fontSize: 11,
+  lineHeight: 1.5,
+  border: '1px solid var(--dsw-alias-border-l2)',
+}
+
+const fmTypePillStyle: CSSProperties = {
+  ...fmBasePillStyle,
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)',
+  borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent)',
+  color: 'var(--dsw-alias-brand-primary)',
+  fontWeight: 600,
+}
+
+const fmStatusPillStyle: CSSProperties = {
+  ...fmBasePillStyle,
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent)',
+  borderColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent)',
+  color: 'var(--dsw-alias-state-success-primary)',
+  fontWeight: 600,
+}
+
+const fmMetaPillStyle: CSSProperties = {
+  ...fmBasePillStyle,
+  backgroundColor: 'var(--dsw-alias-bg-layer-3)',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+}
+
+const fmTagPillStyle: CSSProperties = {
+  ...fmBasePillStyle,
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-secondary)',
 }
 
 const frontmatterPreStyle: CSSProperties = {
@@ -959,6 +1219,119 @@ const h3BlockStyle: CSSProperties = {
   lineHeight: 1.5,
   fontWeight: 600,
   color: 'var(--dsw-alias-label-primary)',
+}
+
+const h4BlockStyle: CSSProperties = {
+  margin: '4px 0 2px',
+  fontSize: 15,
+  lineHeight: 1.5,
+  fontWeight: 600,
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
+const tableWrapStyle: CSSProperties = {
+  overflowX: 'auto',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+}
+
+const tableStyle: CSSProperties = {
+  width: '100%',
+  borderCollapse: 'collapse',
+  fontSize: 13.5,
+  lineHeight: 1.6,
+}
+
+const tableHeaderCellStyle: CSSProperties = {
+  textAlign: 'left',
+  padding: '8px 12px',
+  fontWeight: 600,
+  color: 'var(--dsw-alias-label-primary)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  borderRight: '1px solid var(--dsw-alias-border-l1)',
+}
+
+const tableBodyCellStyle: CSSProperties = {
+  padding: '7px 12px',
+  color: 'var(--dsw-alias-label-primary)',
+  borderTop: '1px solid var(--dsw-alias-border-l1)',
+  borderRight: '1px solid var(--dsw-alias-border-l1)',
+  verticalAlign: 'top',
+}
+
+const figureBlockStyle: CSSProperties = {
+  margin: 0,
+  padding: 10,
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 8,
+}
+
+const figureImageStyle: CSSProperties = {
+  maxWidth: '100%',
+  maxHeight: 480,
+  borderRadius: 'var(--dsw-radius-sm)',
+  display: 'block',
+  objectFit: 'contain',
+}
+
+const figurePlaceholderStyle: CSSProperties = {
+  width: '100%',
+  padding: '16px 14px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px dashed var(--dsw-alias-border-l3)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 4,
+  boxSizing: 'border-box',
+}
+
+const figcaptionStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+  textAlign: 'center',
+}
+
+const wikilinkResolvedStyle: CSSProperties = {
+  color: 'var(--dsw-alias-brand-primary)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent)',
+  borderBottom: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)',
+  borderRadius: 3,
+  padding: '0 3px',
+  cursor: 'pointer',
+}
+
+const wikilinkMissingStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-tertiary)',
+  borderBottom: '1px dashed var(--dsw-alias-state-warn-primary)',
+  borderRadius: 3,
+  padding: '0 2px',
+  cursor: 'help',
+}
+
+const wikilinkPlainStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-secondary)',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  padding: '0 2px',
+}
+
+const externalLinkStyle: CSSProperties = {
+  color: 'var(--dsw-alias-brand-primary)',
+  textDecoration: 'underline',
+  textUnderlineOffset: 2,
+}
+
+const unsafeLinkTextStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-tertiary)',
+  textDecoration: 'line-through',
 }
 
 const paragraphBlockStyle: CSSProperties = {

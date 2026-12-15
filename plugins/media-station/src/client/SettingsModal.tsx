@@ -15,6 +15,7 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal(props: SettingsModalProps): ReactElement {
+  const [vaultDir, setVaultDir] = useState(props.settings.vaultDir)
   const [draftsDir, setDraftsDir] = useState(props.settings.draftsDir)
   const [dbsSkillsDir, setDbsSkillsDir] = useState(props.settings.dbsSkillsDir)
   const [extraDirsText, setExtraDirsText] = useState(props.settings.extraAssetDirs.join('\n'))
@@ -41,6 +42,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
     try {
       const [provider, model] = selectedModelKey.split('::')
       const patch: MediaStationSettingsPatch = {
+        vaultDir: vaultDir.trim(),
         draftsDir: draftsDir.trim(),
         dbsSkillsDir: dbsSkillsDir.trim(),
         extraAssetDirs: extraDirsText
@@ -87,6 +89,10 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
         <div style={contentStyle}>
           <div style={groupStyle}>
             <div style={groupTitleStyle}>目录与 Skill 路径</div>
+            <label style={labelStyle}>
+              <span>知识库根目录（repos/knowledge）</span>
+              <input value={vaultDir} onChange={(e) => setVaultDir(e.target.value)} style={inputStyle} />
+            </label>
             <label style={labelStyle}>
               <span>文章底稿根目录（建议指向 repos/knowledge/30_Outputs/drafts）</span>
               <input value={draftsDir} onChange={(e) => setDraftsDir(e.target.value)} style={inputStyle} />

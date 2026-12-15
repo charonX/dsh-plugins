@@ -13,12 +13,15 @@ import {
   IconPackage,
   IconPen,
   IconRefresh,
+  IconSpark,
   IconTarget,
 } from './Icons.tsx'
 
 export type WorkflowTab = 'rail' | 'history'
+type RailStage = DbsSkillStage | 'draft'
 
 export interface WorkflowColumnProps {
+  readonly t: (key: string, params?: Record<string, unknown>) => string
   readonly activeTab: WorkflowTab
   readonly onTabChange: (tab: WorkflowTab) => void
   readonly article: ArticleDetail | null
@@ -30,6 +33,7 @@ export interface WorkflowColumnProps {
   readonly onLocateFinding: (finding: AiCheckFinding) => void
   readonly onSelectSnapshot: (snapshot: DraftSnapshot) => void
   readonly onRollbackSnapshot: (snapshotId: string) => Promise<void>
+  readonly onOpenInterview: (mode: 'new' | 'article') => void
   readonly onNotify: (text: string, type?: 'info' | 'error') => void
 }
 
@@ -80,7 +84,7 @@ function formatSnapshotTime(iso: string): string {
 }
 
 export function WorkflowColumn(props: WorkflowColumnProps): ReactElement {
-  const [selectedStage, setSelectedStage] = useState<DbsSkillStage>('check')
+  const [selectedStage, setSelectedStage] = useState<RailStage>('check')
   const stageSkills = props.skills.filter((s) => s.stage === selectedStage)
   const aiCheck = props.article?.latestAiCheck ?? null
 
@@ -97,7 +101,7 @@ export function WorkflowColumn(props: WorkflowColumnProps): ReactElement {
             }}
           >
             <IconLayouts size={13} />
-            <span>dbs 步骤轨</span>
+            <span>写作步骤轨</span>
           </button>
           <button
             type="button"
@@ -118,8 +122,37 @@ export function WorkflowColumn(props: WorkflowColumnProps): ReactElement {
           <>
             <div style={subHeaderStyle}>
               <span style={subHeaderTitleStyle}>写作步骤轨</span>
-              <span style={monoMutedStyle}>skills/dbs/</span>
+              <span style={monoMutedStyle}>
+                {selectedStage === 'draft' ? 'skills/interview-writing/' : 'skills/dbs/'}
+              </span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setSelectedStage('draft')}
+              style={{
+                ...stageCardStyle,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                ...(selectedStage === 'draft' ? stageCardActiveStyle : {}),
+              }}
+            >
+              <span
+                style={{
+                  color: selectedStage === 'draft'
+                    ? 'var(--dsw-alias-state-success-primary)'
+                    : 'var(--dsw-alias-label-secondary)',
+                  display: 'inline-flex',
+                }}
+              >
+                <IconSpark size={14} />
+              </span>
+              <span style={{ flex: 1, fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
+                {props.t('interviewStageTitle')}
+              </span>
+              <span style={stageSubStyle}>{props.t('interviewStageSub')}</span>
+            </button>
 
             <div style={stageGridStyle}>
               {STAGE_CARDS.map((card) => {
@@ -146,7 +179,39 @@ export function WorkflowColumn(props: WorkflowColumnProps): ReactElement {
               })}
             </div>
 
-            {selectedStage === 'check' ? (
+            {selectedStage === 'draft' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={subHeaderStyle}>
+                  <span style={subHeaderTitleStyle}>{props.t('interviewStageTitle')}</span>
+                  <span style={monoMutedStyle}>{props.t('interviewStageSub')}</span>
+                </div>
+                <div style={skillCardStyle}>
+                  <div style={skillDescStyle}>{props.t('interviewStageDesc')}</div>
+                  {props.article ? (
+                    <button
+                      type="button"
+                      disabled={props.busyAction !== null}
+                      onClick={() => props.onOpenInterview('article')}
+                      style={rescanBtnStyle}
+                    >
+                      {props.t('interviewStageOpen')}
+                    </button>
+                  ) : (
+                    <>
+                      <div style={emptyCardStyle}>{props.t('interviewStageNoArticle')}</div>
+                      <button
+                        type="button"
+                        disabled={props.busyAction !== null}
+                        onClick={() => props.onOpenInterview('new')}
+                        style={rescanBtnStyle}
+                      >
+                        {props.t('interviewStageStart')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : selectedStage === 'check' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={subHeaderStyle}>
                   <span style={subHeaderTitleStyle}>

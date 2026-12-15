@@ -4,17 +4,33 @@ import type {
   ArticleDetail,
   ArticleSummary,
   AspectRatio,
+  AssembleTopicResult,
   AssetInfo,
   DbsSkillInfo,
+  DraftFromDocRequest,
+  InboxTriageResult,
+  InterviewDraftResponse,
+  InterviewSessionResponse,
+  InterviewStartResponse,
+  InterviewTurnResponse,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
+  SearchScope,
   SelectionRewriteRequest,
   SelectionRewriteResponse,
   SkillRunRecord,
   SnapshotSource,
+  SyncVaultIndexResult,
+  TriageInboxRequest,
+  VaultDocumentDetail,
+  VaultLintBundle,
+  VaultOverviewSnapshot,
+  VaultSaveDocResponse,
+  VaultSearchResult,
   WechatStyleId,
   WorkbenchBootstrap,
+  WriteHealthReportResult,
 } from '../shared/api.ts'
 import { DEFAULT_ROUTE_PREFIX } from '../shared/api.ts'
 
@@ -55,6 +71,33 @@ export const mediaApi = {
 
   createArticle: (title: string, content?: string): Promise<ArticleDetail> =>
     requestJson('/api/articles', { method: 'POST', body: JSON.stringify({ title, content }) }),
+
+  startInterview: (topic: string, signal?: AbortSignal): Promise<InterviewStartResponse> =>
+    requestJson('/api/interviews', { method: 'POST', body: JSON.stringify({ topic }), signal }),
+
+  getInterview: (slug: string, signal?: AbortSignal): Promise<InterviewSessionResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview`, { method: 'GET', signal }),
+
+  startArticleInterview: (slug: string, topic?: string, signal?: AbortSignal): Promise<InterviewStartResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview`, {
+      method: 'POST',
+      body: JSON.stringify({ topic }),
+      signal,
+    }),
+
+  sendInterviewMessage: (slug: string, content: string, signal?: AbortSignal): Promise<InterviewTurnResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+      signal,
+    }),
+
+  generateInterviewDraft: (slug: string, signal?: AbortSignal): Promise<InterviewDraftResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview/draft`, {
+      method: 'POST',
+      body: '{}',
+      signal,
+    }),
 
   getArticle: (slug: string): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}`, { method: 'GET' }),
@@ -172,5 +215,53 @@ export const mediaApi = {
   deleteAsset: (slug: string, assetName: string): Promise<{ article: ArticleDetail }> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/assets/${encodeURIComponent(assetName)}`, {
       method: 'DELETE',
+    }),
+
+  getVaultOverview: (): Promise<VaultOverviewSnapshot> =>
+    requestJson('/api/vault/overview', { method: 'GET' }),
+
+  getVaultDoc: (path: string): Promise<VaultDocumentDetail> =>
+    requestJson(`/api/vault/doc?path=${encodeURIComponent(path)}`, { method: 'GET' }),
+
+  saveVaultDoc: (path: string, content: string): Promise<VaultSaveDocResponse> =>
+    requestJson('/api/vault/doc', {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+
+  vaultAssetUrl: (dirRel: string, src: string): string =>
+    `${DEFAULT_ROUTE_PREFIX}/api/vault/asset?dir=${encodeURIComponent(dirRel)}&src=${encodeURIComponent(src)}`,
+
+  searchVault: (q: string, scope: SearchScope = 'all', limit = 20): Promise<VaultSearchResult> =>
+    requestJson(
+      `/api/vault/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET' },
+    ),
+
+  assembleVaultTopic: (topic: string, limit = 24): Promise<AssembleTopicResult> =>
+    requestJson(
+      `/api/vault/assemble?topic=${encodeURIComponent(topic)}&limit=${encodeURIComponent(String(limit))}`,
+      { method: 'GET' },
+    ),
+
+  getVaultLint: (): Promise<VaultLintBundle> =>
+    requestJson('/api/vault/lint', { method: 'GET' }),
+
+  syncVaultIndex: (): Promise<SyncVaultIndexResult> =>
+    requestJson('/api/vault/actions/sync-index', { method: 'POST', body: '{}' }),
+
+  writeVaultHealthReport: (): Promise<WriteHealthReportResult> =>
+    requestJson('/api/vault/actions/write-health-report', { method: 'POST', body: '{}' }),
+
+  triageVaultInbox: (payload: TriageInboxRequest): Promise<InboxTriageResult> =>
+    requestJson('/api/vault/actions/triage-inbox', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createDraftFromDoc: (payload: DraftFromDocRequest): Promise<ArticleDetail> =>
+    requestJson('/api/vault/actions/draft-from-doc', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 }
