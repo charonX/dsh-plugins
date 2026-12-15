@@ -18,6 +18,7 @@ import type {
   SelectionRewriteResponse,
 } from '../shared/api.js'
 import { computeInlineDiff } from '../shared/diff.js'
+import { locateOffsetPosition, normalizeLineEndings } from '../shared/draftBlocks.js'
 import { MediaStationError } from './errors.js'
 import type { DbsSkillLoader } from './skills.js'
 
@@ -102,9 +103,10 @@ function stripCodeFence(raw: string): string {
 }
 
 export function locateQuoteRange(draft: string, quote: string): { start: number | null; end: number | null } {
-  const q = quote.trim()
+  const normalizedDraftRaw = normalizeLineEndings(draft)
+  const q = normalizeLineEndings(quote).trim()
   if (!q) return { start: null, end: null }
-  const exact = draft.indexOf(q)
+  const exact = normalizedDraftRaw.indexOf(q)
   if (exact !== -1) {
     return { start: exact, end: exact + q.length }
   }
@@ -113,8 +115,8 @@ export function locateQuoteRange(draft: string, quote: string): { start: number 
   const probe = compact.slice(0, Math.min(18, compact.length))
   let normalizedDraft = ''
   const indexMap: number[] = []
-  for (let i = 0; i < draft.length; i += 1) {
-    const ch = draft[i]!
+  for (let i = 0; i < normalizedDraftRaw.length; i += 1) {
+    const ch = normalizedDraftRaw[i]!
     if (!/\s/.test(ch)) {
       normalizedDraft += ch
       indexMap.push(i)
@@ -236,6 +238,7 @@ export class WritingAssistantService {
     const findings: AiCheckFinding[] = rawFindings.map((item, idx) => {
       const quote = typeof item.quote === 'string' ? item.quote.trim() : ''
       const range = locateQuoteRange(draft, quote)
+      const pos = locateOffsetPosition(draft, range.start)
       return {
         id: `finding-${idx + 1}`,
         index: idx + 1,
@@ -246,6 +249,8 @@ export class WritingAssistantService {
         severity: normalizeSeverity(item.severity),
         start: range.start,
         end: range.end,
+        lineNumber: pos.lineNumber,
+        paragraphIndex: pos.paragraphIndex,
       }
     })
 

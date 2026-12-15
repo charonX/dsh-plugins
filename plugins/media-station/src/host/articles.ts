@@ -24,10 +24,11 @@ import type {
   WechatStyleId,
 } from '../shared/api.js'
 import { renderWechatHtml } from '../shared/wechatHtml.js'
+import { normalizeLineEndings } from '../shared/draftBlocks.js'
 import { MediaStationError } from './errors.js'
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
-const VALID_WECHAT_STYLES = new Set<WechatStyleId>(['minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
+const VALID_WECHAT_STYLES = new Set<WechatStyleId>(['warm', 'minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
 
 function assertSafeName(name: string, label: string): string {
   const trimmed = name.trim()
@@ -317,7 +318,7 @@ export class ArticleStore {
 
   getArticle(slug: string): ArticleDetail {
     const entry = this.resolveArticleEntry(slug)
-    const content = readFileSync(entry.draftPath, 'utf8')
+    const content = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
     if (entry.kind === 'legacy-file') {
       const st = statSync(entry.draftPath)
       const fm = parseFrontmatter(content)
@@ -343,8 +344,8 @@ export class ArticleStore {
         latestAiCheck: null,
         latestSkillRuns: [],
         platforms: {
-          wechatStyleId: 'minimal',
-          wechatHtml: renderWechatHtml(content, { styleId: 'minimal' }),
+          wechatStyleId: 'warm',
+          wechatHtml: renderWechatHtml(content, { styleId: 'warm' }),
           xiaohongshu: '',
           wechatTuwen: '',
         },
@@ -385,19 +386,20 @@ export class ArticleStore {
     options?: { snapshotLabel?: string; snapshotSource?: SnapshotSource },
   ): ArticleDetail {
     const entry = this.resolveArticleEntry(slug)
-    const previousContent = readFileSync(entry.draftPath, 'utf8')
+    const previousContent = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
+    const normalizedNew = normalizeLineEndings(newContent)
 
     if (options?.snapshotLabel) {
       const bundle = this.ensureBundle(slug)
       this.writeSnapshot(bundle.dirPath, previousContent, options.snapshotLabel, options.snapshotSource ?? 'manual')
-      writeFileSync(bundle.draftPath, newContent, 'utf8')
-      this.syncWechatHtmlIfPresent(bundle.dirPath, newContent)
+      writeFileSync(bundle.draftPath, normalizedNew, 'utf8')
+      this.syncWechatHtmlIfPresent(bundle.dirPath, normalizedNew)
       return this.getArticle(bundle.slug)
     }
 
-    writeFileSync(entry.draftPath, newContent, 'utf8')
+    writeFileSync(entry.draftPath, normalizedNew, 'utf8')
     if (entry.kind === 'bundle') {
-      this.syncWechatHtmlIfPresent(entry.dirPath, newContent)
+      this.syncWechatHtmlIfPresent(entry.dirPath, normalizedNew)
     }
     return this.getArticle(entry.slug)
   }
@@ -724,8 +726,8 @@ export class ArticleStore {
 
   private readWechatStyleId(dirPath: string): WechatStyleId {
     const styleFile = join(dirPath, 'platforms', 'wechat-style.txt')
-    const rawStyle = existsSync(styleFile) ? readFileSync(styleFile, 'utf8').trim() : 'minimal'
-    return VALID_WECHAT_STYLES.has(rawStyle as WechatStyleId) ? (rawStyle as WechatStyleId) : 'minimal'
+    const rawStyle = existsSync(styleFile) ? readFileSync(styleFile, 'utf8').trim() : 'warm'
+    return VALID_WECHAT_STYLES.has(rawStyle as WechatStyleId) ? (rawStyle as WechatStyleId) : 'warm'
   }
 
   private readPlatforms(dirPath: string, content: string): PlatformOutputs {
