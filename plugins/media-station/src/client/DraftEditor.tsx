@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react'
 import type { DraftSnapshot, SelectionRewriteResponse } from '../shared/api.ts'
 import { computeLineDiff, diffStats } from '../shared/diff.ts'
 import {
@@ -112,6 +112,8 @@ function resolveBlockPrefixLength(block: DraftBlock): number {
 
 export function DraftEditor(props: DraftEditorProps): ReactElement {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const blockTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const blockNodesRef = useRef<Map<number, HTMLDivElement>>(new Map())
   const blockTextNodesRef = useRef<Map<number, HTMLElement>>(new Map())
   const contentRef = useRef(props.content)
@@ -160,6 +162,23 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
       setEditingBlock(null)
     }
   }, [props.sourceMode, props.diffMode])
+
+  useLayoutEffect(() => {
+    const el = promptTextareaRef.current
+    if (!el) return
+    el.style.height = '0px'
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 26), 220)
+    el.style.height = `${nextHeight}px`
+    el.style.overflowY = el.scrollHeight > 220 ? 'auto' : 'hidden'
+  }, [instruction, selection, pendingRewrite])
+
+  useLayoutEffect(() => {
+    const el = blockTextareaRef.current
+    if (!el) return
+    el.style.height = '0px'
+    const nextHeight = Math.max(el.scrollHeight, 36)
+    el.style.height = `${nextHeight}px`
+  }, [editingBlock?.draftValue, editingBlock?.index])
 
   useEffect(() => {
     const focus = props.focusRange
@@ -454,7 +473,8 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
               <IconSpark size={13} />
             </span>
             <textarea
-              rows={2}
+              ref={promptTextareaRef}
+              rows={1}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               onKeyDown={(e) => {
@@ -674,9 +694,10 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                       style={editingBlockWrapStyle}
                     >
                       <textarea
+                        ref={blockTextareaRef}
                         autoFocus
+                        rows={1}
                         value={editingBlock.draftValue}
-                        rows={Math.max(2, editingBlock.draftValue.split('\n').length + 1)}
                         onChange={(e) =>
                           setEditingBlock((curr) => (curr ? { ...curr, draftValue: e.target.value } : null))
                         }
@@ -1069,12 +1090,14 @@ const promptTextareaStyle: CSSProperties = {
   flex: 1,
   border: 'none',
   outline: 'none',
-  resize: 'vertical',
+  resize: 'none',
+  overflowY: 'hidden',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-primary)',
   fontSize: 13,
   lineHeight: 1.55,
   fontFamily: 'inherit',
+  padding: 0,
 }
 
 const rewriteFooterRowStyle: CSSProperties = {
@@ -1129,13 +1152,15 @@ const inlineBlockTextareaStyle: CSSProperties = {
   width: '100%',
   border: 'none',
   outline: 'none',
-  resize: 'vertical',
+  resize: 'none',
+  overflow: 'hidden',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-primary)',
   fontFamily: 'inherit',
   fontSize: 15,
   lineHeight: 1.85,
   boxSizing: 'border-box',
+  display: 'block',
 }
 
 const emptyDocTextareaStyle: CSSProperties = {
