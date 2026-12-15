@@ -1,41 +1,23 @@
-import { describe, it, expect } from 'vitest'
-import { Config } from '../src/config.ts'
-import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from '../src/shared/api.ts'
-import { name, inject, apply } from '../src/index.ts'
+import { describe, expect, it } from 'vitest'
+import { Config } from '../src/config.js'
+import { DEFAULT_ROUTE_PREFIX } from '../src/shared/api.js'
 
-describe('media station configuration', () => {
-  it('applies the documented defaults', () => {
+describe('media-station config', () => {
+  it('provides default routePrefix', () => {
     const parsed = Config({})
     expect(parsed.routePrefix).toBe(DEFAULT_ROUTE_PREFIX)
-    expect(parsed.crawlerEngine).toBe('jina')
-    expect(parsed.minHeatThreshold).toBe(60)
-    expect(parsed.enableDedup).toBe(true)
-    expect(parsed.scheduleTiming).toBe('hourly')
-    expect(parsed.enableShortCircuit).toBe(true)
   })
 
-  it('keeps an explicit deployment value', () => {
+  it('accepts custom directories and trusted hosts', () => {
     const parsed = Config({
-      routePrefix: '/custom-station',
-      crawlerEngine: 'crawl4ai',
-      minHeatThreshold: 80,
-      enableDedup: false,
+      routePrefix: '/custom-media',
+      draftsDir: '/tmp/drafts',
+      dbsSkillsDir: '/tmp/dbs',
+      trustedHosts: ['localhost:3000'],
     })
-    expect(parsed.routePrefix).toBe('/custom-station')
-    expect(parsed.crawlerEngine).toBe('crawl4ai')
-    expect(parsed.minHeatThreshold).toBe(80)
-    expect(parsed.enableDedup).toBe(false)
-  })
-
-  it('rejects an unknown crawler engine instead of silently degrading', () => {
-    expect(() => Config({ crawlerEngine: 'playwright' as never })).toThrow()
-  })
-})
-
-describe('media station plugin entry', () => {
-  it('exports the bundle identity Cordis mounts', () => {
-    expect(name).toBe(LOCALE_NAMESPACE)
-    expect(inject).toEqual(['tools'])
-    expect(typeof apply).toBe('function')
+    expect(parsed.routePrefix).toBe('/custom-media')
+    expect(parsed.draftsDir).toBe('/tmp/drafts')
+    expect(parsed.dbsSkillsDir).toBe('/tmp/dbs')
+    expect(parsed.trustedHosts).toEqual(['localhost:3000'])
   })
 })

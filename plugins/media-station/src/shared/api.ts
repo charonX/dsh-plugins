@@ -1,133 +1,200 @@
-export const DEFAULT_ROUTE_PREFIX = '/dsh-media-station'
 export const LOCALE_NAMESPACE = 'media-station'
+export const DEFAULT_ROUTE_PREFIX = '/dsh-media-station'
 
-export type TopicStatus = 'candidate' | 'planned' | 'drafted' | 'published' | 'archived'
+export type ArticleKind = 'bundle' | 'legacy-file'
+export type SnapshotSource = 'manual' | 'selection-rewrite' | 'skill' | 'rollback' | 'migrate'
+export type DbsSkillStage = 'polish' | 'check' | 'package'
+export type AiSeverity = 'high' | 'medium' | 'low'
+export type PlatformId = 'wechat' | 'xiaohongshu' | 'wechat-tuwen'
+export type WechatStyleId = 'minimal' | 'medium' | 'wired' | 'stripe' | 'ft' | 'notion'
+export type ImageGenProvider = 'gemini' | 'openai-compatible'
+export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
 
-export type TopicCategory = 'tech' | 'ai' | 'indie' | 'tools' | 'business' | string
-
-export interface TopicReference {
-  readonly title?: string
-  readonly url: string
-  readonly source?: string
-  readonly pubDate?: string
+export interface ModelSelectionView {
+  provider: string
+  model: string
 }
 
-export interface TopicView {
-  readonly id: string
-  readonly workspacePath: string
-  readonly batchDate: string
-  readonly title: string
-  readonly summary: string
-  readonly heatScore: number
-  readonly viralityScore?: number
-  readonly depthScore?: number
-  readonly category: TopicCategory
-  readonly angles: readonly string[]
-  readonly references: readonly TopicReference[]
-  readonly status: TopicStatus
-  readonly draftPath?: string
-  readonly refineStatus?: 'pending' | 'running' | 'done' | 'failed'
-  readonly refinedAt?: number
-  readonly createdAt: number
-  readonly updatedAt: number
+export interface ModelView {
+  id: string
+  name: string
 }
 
-/** Raw article payload before AIHOT scoring & deduplication */
-export interface RawArticle {
-  readonly title: string
-  readonly url: string
-  readonly snippet?: string
-  readonly sourceName?: string
-  readonly category?: string
-  readonly pubDate?: string
+export interface ProviderGroupView {
+  id: string
+  name: string
+  models: ModelView[]
 }
 
-export interface IngestResult {
-  readonly ok: boolean
-  readonly batchDate: string
-  readonly totalReceived: number
-  readonly dedupSkipped: number
-  readonly newEvaluated: number
-  readonly eventsCreated: number
-  readonly degraded: boolean
-  readonly topics: readonly TopicView[]
-  readonly markdownPath?: string
-  readonly refineTaskId?: string
+export interface DiffLine {
+  type: 'equal' | 'add' | 'remove'
+  text: string
+  oldLine?: number
+  newLine?: number
 }
 
-export interface CheckUpdatesResult {
-  readonly ok: boolean
-  readonly hasNew: boolean
-  readonly newCount: number
-  readonly candidatesCount: number
-  readonly checkedAt: number
+export interface DiffSegment {
+  type: 'equal' | 'add' | 'remove'
+  text: string
 }
 
-export interface ArticleSummaryResult {
-  readonly ok: boolean
-  readonly title: string
-  readonly summary: string
-  readonly readersBenefit: string
-  readonly controversy: string
-  readonly hooks: readonly string[]
-  readonly heatScore: number
-  readonly category?: string
+export interface DraftSnapshot {
+  id: string
+  createdAt: string
+  label: string
+  source: SnapshotSource
+  content: string
 }
 
-export interface ContentSource {
-  readonly id: string
-  readonly workspacePath?: string
-  readonly name: string
-  readonly type: 'rss' | 'atom' | 'site'
-  readonly feedUrl: string
-  readonly category: string
-  readonly tags: readonly string[]
-  readonly enabled: boolean
-  readonly lastFetchedAt?: number
-  readonly lastStatus?: 'ok' | 'error'
-  readonly lastError?: string
-  readonly createdAt: number
+export interface AiCheckFinding {
+  id: string
+  index: number
+  quote: string
+  issue: string
+  featureId: string
+  featureName: string
+  severity: AiSeverity
+  start: number | null
+  end: number | null
 }
 
-export interface AddSourceResult {
-  readonly ok: boolean
-  readonly source: ContentSource
-  readonly autoCategorized: boolean
-  readonly sampleArticlesCount: number
+export interface AiCheckReport {
+  id: string
+  createdAt: string
+  summary: string
+  findings: AiCheckFinding[]
+  rawMarkdown: string
+  model: string
 }
 
-export interface TopicMetrics {
-  readonly totalEvents7d: number
-  readonly todayTopHeat: number
-  readonly draftedCount7d: number
-  readonly conversionRate: number
-  readonly categoryBreakdown: Record<string, number>
+export interface SkillRunRecord {
+  id: string
+  skillId: string
+  createdAt: string
+  outputMarkdown: string
+  model: string
 }
 
-export interface RefineTaskState {
-  readonly taskId: string
-  readonly status: 'pending' | 'running' | 'done' | 'failed'
-  readonly progress: number
-  readonly error?: string
-  readonly doneCount?: number
-  readonly totalCount?: number
+export interface DbsSkillInfo {
+  id: string
+  title: string
+  stage: DbsSkillStage
+  description: string
+  available: boolean
+  path: string
 }
 
-export interface PipelineConfig {
-  readonly workspacePath: string
-  readonly pipelineType: 'n8n' | 'cron' | 'custom'
-  readonly workflowId?: string
-  readonly workflowName?: string
-  readonly editorUrl?: string
-  readonly active: boolean
-  readonly deployedAt?: number
-  readonly updatedAt?: number
+export interface AssetInfo {
+  id: string
+  name: string
+  source: 'article' | 'extra'
+  relativePath: string
+  sizeBytes: number
+  updatedAt: string
+  url: string
 }
 
-export interface ScaffoldResult {
-  readonly ok: boolean
-  readonly workspacePath: string
-  readonly created: readonly string[]
-  readonly existed: readonly string[]
-  readonly scaffoldReady: boolean
+export interface PlatformOutputs {
+  wechatStyleId: WechatStyleId
+  wechatHtml: string
+  xiaohongshu: string
+  wechatTuwen: string
+}
+
+export interface ArticleSummary {
+  slug: string
+  title: string
+  kind: ArticleKind
+  status: string
+  updatedAt: string
+  wordCount: number
+  snapshotCount: number
+  assetCount: number
+  aiCheckCount: number
+  hasWechatHtml: boolean
+  hasXiaohongshu: boolean
+  hasWechatTuwen: boolean
+}
+
+export interface ArticleDetail {
+  summary: ArticleSummary
+  content: string
+  snapshots: DraftSnapshot[]
+  assets: AssetInfo[]
+  extraAssets: AssetInfo[]
+  latestAiCheck: AiCheckReport | null
+  latestSkillRuns: SkillRunRecord[]
+  platforms: PlatformOutputs
+}
+
+export interface ImageGenSettingsView {
+  enabled: boolean
+  provider: ImageGenProvider
+  baseUrl: string
+  model: string
+  apiKeyEnv: string
+  hasApiKey: boolean
+  hasEnvKey: boolean
+  defaultAspectRatio: AspectRatio
+}
+
+export interface MediaStationSettingsView {
+  draftsDir: string
+  dbsSkillsDir: string
+  extraAssetDirs: string[]
+  followDefaultModel: boolean
+  modelSelection: ModelSelectionView | null
+  effectiveModel: ModelSelectionView | null
+  imageGen: ImageGenSettingsView
+}
+
+export interface MediaStationSettingsPatch {
+  draftsDir?: string
+  dbsSkillsDir?: string
+  extraAssetDirs?: string[]
+  followDefaultModel?: boolean
+  modelSelection?: ModelSelectionView | null
+  imageGen?: {
+    enabled?: boolean
+    provider?: ImageGenProvider
+    baseUrl?: string
+    model?: string
+    apiKeyEnv?: string
+    apiKey?: string | null
+    defaultAspectRatio?: AspectRatio
+  }
+}
+
+export interface SelectionRewriteRequest {
+  start: number
+  end: number
+  selectedText: string
+  instruction: string
+  skillId?: string
+}
+
+export interface SelectionRewriteResponse {
+  originalText: string
+  rewrittenText: string
+  segments: DiffSegment[]
+  model: string
+}
+
+export interface WechatStyleOption {
+  id: WechatStyleId
+  name: string
+  description: string
+}
+
+export interface WorkbenchBootstrap {
+  articles: ArticleSummary[]
+  skills: DbsSkillInfo[]
+  settings: MediaStationSettingsView
+  catalog: ProviderGroupView[]
+  wechatStyles: WechatStyleOption[]
+}
+
+export interface ApiErrorBody {
+  code: string
+  message: string
 }
