@@ -1678,6 +1678,90 @@ describe('external turn driver recovery paths', () => {
     }
   }
 
+  it('appends the adapter finalText when the turn streamed only reasoning', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-reasoning-fallback', 'agy')
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+        ['agy', fakeAdapter(async (_subprocess, request) => {
+          await request.onEvent({ type: 'thinking_delta', delta: 'Working through the answer.' })
+          return { finalText: 'Delivered final answer.', terminalConfirmed: true }
+        })],
+      ]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-reasoning-fallback'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Answer after thinking' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toEqual([])
+    const messages = events.filter((event): event is Extract<SessionEvent, { type: 'assistant/message' }> => event.type === 'assistant/message')
+    expect(messages.at(-1)?.data.message.content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'reasoning' }),
+      { type: 'text', text: 'Delivered final answer.' },
+    ]))
+    assertV4ToolStepLifecycle(events)
+  })
+
+  it('reports an error when the CLI finishes with reasoning but no final reply', async () => {
+    const { ctx, dir, events, errors } = await setup()
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-reasoning-only', 'agy')
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map<ExternalAgentId, ExternalAgentAdapter>([
+        ['agy', fakeAdapter(async (_subprocess, request) => {
+          await request.onEvent({ type: 'thinking_delta', delta: 'Inspecting the knowledge base' })
+          await request.onEvent({ type: 'tool_start', callId: 'read-1', name: 'read_file', arguments: '{}' })
+          await request.onEvent({ type: 'tool_result', callId: 'read-1', content: 'file contents', isError: false })
+          await request.onEvent({ type: 'thinking_delta', delta: 'Finishing the analysis without a reply' })
+          await request.onEvent({ type: 'text_delta', delta: '\n' })
+          return { finalText: '\n', terminalConfirmed: true }
+        })],
+      ]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-reasoning-only'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Explain the knowledge base' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(errors).toHaveLength(1)
+    expect(String(errors[0])).toContain('without a final reply')
+    const turnEnd = events.findLast(event => event.type === 'turn/end')
+    expect(turnEnd?.type === 'turn/end' ? turnEnd.data.reason.kind : undefined).toBe('error')
+    const messages = events.filter((event): event is Extract<SessionEvent, { type: 'assistant/message' }> => event.type === 'assistant/message')
+    expect(messages.at(-1)?.data.message.content.some(
+      block => block.type === 'reasoning' && block.text.includes('Finishing the analysis without a reply'),
+    )).toBe(true)
+    assertV4ToolStepLifecycle(events)
+  })
+
   it('settles the remaining pending tools when a tool/result append throws', async () => {
     const { ctx, dir, events, errors } = await setup()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
