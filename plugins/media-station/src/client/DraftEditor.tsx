@@ -103,6 +103,10 @@ function resolveBlockPrefixLength(block: DraftBlock): number {
     const m = /^#{1,3}\s+/.exec(block.raw)
     return m ? m[0].length : 0
   }
+  if (block.kind === 'quote') {
+    const m = /^>\s?/.exec(block.raw)
+    return m ? m[0].length : 0
+  }
   return 0
 }
 
@@ -389,8 +393,19 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
   const stats = useMemo(() => diffStats(historyLines), [historyLines])
 
-  const renderInlineRewriteCard = (paragraphLabel?: string): ReactElement | null => {
+  const renderInlineRewriteCard = (paragraphLabel?: string, block?: DraftBlock): ReactElement | null => {
     if (!selection) return null
+    const prefixLen = block ? resolveBlockPrefixLength(block) : 0
+    const blockBodyStart = block ? block.start + prefixLen : selection.start
+    const clampedStart = block
+      ? Math.max(blockBodyStart, Math.min(selection.start, block.end))
+      : selection.start
+    const clampedEnd = block
+      ? Math.max(clampedStart, Math.min(selection.end, block.end))
+      : selection.end
+    const beforeSelection = block ? normalizedContent.slice(blockBodyStart, clampedStart) : ''
+    const afterSelection = block ? normalizedContent.slice(clampedEnd, block.end) : ''
+
     return (
       <div style={inlineRewriteCardStyle} data-testid="selection-rewrite-popover">
         <div style={rewriteCardHeaderStyle}>
@@ -404,6 +419,9 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
         </div>
 
         <div style={rewriteDiffBodyStyle}>
+          {beforeSelection && (
+            <span style={unselectedContextStyle}>{renderInlineMarkdown(beforeSelection)}</span>
+          )}
           {pendingRewrite ? (
             pendingRewrite.result.segments.map((seg, idx) => {
               if (seg.type === 'remove') {
@@ -425,15 +443,18 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
           ) : (
             <span style={selectedPreviewTextStyle}>{selection.text}</span>
           )}
+          {afterSelection && (
+            <span style={unselectedContextStyle}>{renderInlineMarkdown(afterSelection)}</span>
+          )}
         </div>
 
         <div style={rewriteControlsBoxStyle}>
           <div style={promptInputWrapStyle}>
-            <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
+            <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex', marginTop: 3 }}>
               <IconSpark size={13} />
             </span>
-            <input
-              type="text"
+            <textarea
+              rows={2}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               onKeyDown={(e) => {
@@ -442,8 +463,8 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                   void runRewrite()
                 }
               }}
-              placeholder="输入修改意见，例如：去掉 AI 套话，用第一人称讲清「单一底稿」原则"
-              style={promptInputStyle}
+              placeholder="输入修改意见，例如：去掉 AI 套话，用第一人称讲清「单一底稿」原则（Enter 发送，Shift+Enter 换行）"
+              style={promptTextareaStyle}
               disabled={rewriting}
             />
           </div>
@@ -687,6 +708,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                     >
                       {renderInlineRewriteCard(
                         block.paragraphIndex ? `第 ${block.paragraphIndex} 段` : `L${block.startLine}`,
+                        block,
                       )}
                     </div>
                   )
@@ -1004,6 +1026,10 @@ const selectedPreviewTextStyle: CSSProperties = {
   borderRadius: 3,
 }
 
+const unselectedContextStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
 const diffRemoveInlineStyle: CSSProperties = {
   backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent)',
   color: 'var(--dsw-alias-state-error-primary)',
@@ -1031,7 +1057,7 @@ const rewriteControlsBoxStyle: CSSProperties = {
 
 const promptInputWrapStyle: CSSProperties = {
   display: 'flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   gap: 8,
   padding: '7px 10px',
   borderRadius: 'var(--dsw-radius-sm)',
@@ -1039,13 +1065,15 @@ const promptInputWrapStyle: CSSProperties = {
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
 }
 
-const promptInputStyle: CSSProperties = {
+const promptTextareaStyle: CSSProperties = {
   flex: 1,
   border: 'none',
   outline: 'none',
+  resize: 'vertical',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-primary)',
   fontSize: 13,
+  lineHeight: 1.55,
   fontFamily: 'inherit',
 }
 
