@@ -28,3 +28,4 @@
 - 若某外部 CLI 在本机未安装或未认证登录，对应 Agent 应优雅降级/显示不可用状态，不应拖垮整页渲染。
 - Headless 会话路由按 `ExternalSessionStore` 及历史会话事件回退分发，验证时注意核对最终发起进程对应的 CLI adapter 与透传参数。
 - 外部 Agent（尤其 `agy` / Claude Code）在工具调用未结束前输出思考或文本流时会触发切 step，务必确保 `step/end` 前已闭合所有 `pendingToolCalls` 且每个并行/后台恢复工具均已通过 `assistant/message` 声明，避免冷加载 `SessionFormatError`（由 `tests/turn-driver.spec.ts` `assertV4ToolStepLifecycle` 门禁守护）。
+- 第三方 CLI（尤其 `agy`）在工具往返后偶尔只返回 reasoning，最终 message 文本为空或仅换行；此时一轮不会静默显示为“完成”，而是标记为 `error` 并保留 reasoning 记录，提示重试或切换模型（由 `tests/turn-driver.spec.ts` 的 reasoning-only 回归用例守护）。
