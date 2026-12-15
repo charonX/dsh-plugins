@@ -1,0 +1,123 @@
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ArticleStore } from '../src/host/articles.js'
+
+const tempDirs: string[] = []
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'media-station-articles-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+describe('ArticleStore', () => {
+  it('creates bundle articles, records snapshots, syncs wechat html, and rolls back safely', () => {
+    const root = makeTempDir()
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    })
+
+    const created = store.createArticle('我的第一篇文章', '# 我的第一篇文章\n\n第一版正文。')
+    expect(created.summary.kind).toBe('bundle')
+    expect(created.summary.title).toBe('我的第一篇文章')
+
+    store.savePlatformOutput(created.summary.slug, 'wechat', '<p>old</p>', 'minimal')
+
+    const edited = store.saveDraft(created.summary.slug, '# 我的第一篇文章\n\n第二版正文。', {
+      snapshotLabel: '选区改写前',
+      snapshotSource: 'selection-rewrite',
+    })
+    expect(edited.snapshots.length).toBe(1)
+    expect(edited.snapshots[0]!.content).toContain('第一版正文')
+    expect(edited.content).toContain('第二版正文')
+    expect(edited.platforms.wechatHtml).toContain('第二版正文')
+    expect(edited.platforms.wechatHtml).not.toContain('第一版正文')
+
+    const rolled = store.rollbackSnapshot(created.summary.slug, edited.snapshots[0]!.id)
+    expect(rolled.content).toContain('第一版正文')
+    expect(rolled.snapshots.length).toBe(2)
+    expect(rolled.platforms.wechatHtml).toContain('第一版正文')
+  })
+
+  it('lists legacy markdown files and migrates them into article bundles', () => {
+    const root = makeTempDir()
+    writeFileSync(join(root, '2026-12-01-旧草稿.md'), '---\ntitle: "旧草稿标题"\n---\n\n旧正文内容', 'utf8')
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    })
+
+    const list = store.listArticles()
+    expect(list.length).toBe(1)
+    expect(list[0]!.kind).toBe('legacy-file')
+    expect(list[0]!.title).toBe('旧草稿标题')
+
+    const migrated = store.migrateLegacyFile('2026-12-01-旧草稿.md')
+    expect(migrated.summary.kind).toBe('bundle')
+    expect(migrated.summary.slug).toBe('2026-12-01-旧草稿')
+    expect(migrated.snapshots.length).toBe(1)
+    expect(migrated.content).toContain('旧正文内容')
+  })
+
+  it('stores article assets, scans extra asset dirs, and returns migrated slug for legacy files', () => {
+    const root = makeTempDir()
+    const extraDir = makeTempDir()
+    mkdirSync(join(extraDir, 'covers'), { recursive: true })
+    writeFileSync(join(extraDir, 'covers', 'wechat-cover.png'), Buffer.from([137, 80, 78, 71]))
+    writeFileSync(join(root, 'legacy-post.md'), '# 旧文\n\n内容', 'utf8')
+
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [extraDir],
+      routePrefix: '/dsh-media-station',
+    })
+
+    const saved = store.saveAssetBuffer('legacy-post.md', 'banner.png', Buffer.from([137, 80, 78, 71]))
+    expect(saved.asset.source).toBe('article')
+    expect(saved.slug).toBe('legacy-post')
+
+    const detail = store.getArticle(saved.slug)
+    expect(detail.assets.length).toBe(1)
+    expect(detail.extraAssets.length).toBe(1)
+
+    const imported = store.importExtraAsset(saved.slug, detail.extraAssets[0]!.id)
+    expect(imported.asset.source).toBe('article')
+    expect(store.getArticle(imported.slug).assets.length).toBe(2)
+  })
+
+  it('blocks path traversal, non-image extra assets, and symlink escapes', () => {
+    const root = makeTempDir()
+    const extraDir = makeTempDir()
+    const outsideDir = makeTempDir()
+    writeFileSync(join(extraDir, 'notes.txt'), 'secret-text', 'utf8')
+    writeFileSync(join(outsideDir, 'outside.png'), Buffer.from([137, 80, 78, 71]))
+    symlinkSync(join(outsideDir, 'outside.png'), join(extraDir, 'escape.png'))
+
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [extraDir],
+      routePrefix: '/dsh-media-station',
+    })
+    expect(() => store.getArticle('../etc/passwd')).toThrow()
+
+    const nonImgId = Buffer.from('0:notes.txt', 'utf8').toString('base64url')
+    expect(() => store.resolveExtraAssetPath(nonImgId)).toThrow('Unsupported image extension')
+
+    const symlinkId = Buffer.from('0:escape.png', 'utf8').toString('base64url')
+    expect(() => store.resolveExtraAssetPath(symlinkId)).toThrow('symlink')
+
+    const emptyIdxId = Buffer.from(':escape.png', 'utf8').toString('base64url')
+    expect(() => store.resolveExtraAssetPath(emptyIdxId)).toThrow('Invalid extra asset root index')
+  })
+})
