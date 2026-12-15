@@ -169,3 +169,48 @@ export function IconChevron({ open, size = 12 }: { readonly open: boolean; reado
     </svg>
   )
 }
+
+export function IconGraph({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="4" cy="4.5" r="1.75" stroke="currentColor" strokeWidth="1.25" />
+      <circle cx="12" cy="4.5" r="1.75" stroke="currentColor" strokeWidth="1.25" />
+      <circle cx="8" cy="12" r="1.75" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M5.75 4.5h4.5M4.9 6.1l2.2 4.3M11.1 6.1l-2.2 4.3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function IconShieldCheck({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2.2 13 4.1v3.7c0 3-2.1 5.3-5 6-2.9-.7-5-3-5-6V4.1L8 2.2Z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+      <path d="m5.7 8 1.5 1.5 3.1-3.1" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function IconLink({ size = 13 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M6.8 9.2 9.2 6.8M5.8 7.2 4.3 8.7a2.1 2.1 0 0 0 3 3l1.5-1.5M10.2 8.8l1.5-1.5a2.1 2.1 0 0 0-3-3L7.2 5.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function IconBook({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 3.2A1.7 1.7 0 0 1 4.2 2.5H8v10.8H4.2a1.7 1.7 0 0 0-1.7 1V3.2ZM13.5 3.2a1.7 1.7 0 0 0-1.7-.7H8v10.8h3.8a1.7 1.7 0 0 1 1.7 1V3.2Z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function IconLayers({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="m8 2.4 5.5 2.8L8 8 2.5 5.2 8 2.4Z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+      <path d="M2.5 8 8 10.8 13.5 8M2.5 10.8 8 13.6l5.5-2.8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}

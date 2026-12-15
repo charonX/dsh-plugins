@@ -19,12 +19,17 @@ import { mediaApi } from './api.ts'
 import { DraftEditor, type FocusTarget, type SelectionRange } from './DraftEditor.tsx'
 import {
   IconArchive,
+  IconBook,
   IconFile,
   IconFolder,
+  IconPen,
   IconPlus,
   IconSearch,
   IconSettings,
 } from './Icons.tsx'
+import { InterviewPanel } from './InterviewPanel.tsx'
+import { KnowledgeStudio } from './KnowledgeStudio.tsx'
+import type { MessageKey } from './locales.ts'
 import { RightPanel, type RightTab } from './RightPanel.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { WorkflowColumn, type WorkflowTab } from './WorkflowColumn.tsx'
@@ -68,13 +73,23 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   const [rightTab, setRightTab] = useState<RightTab>('platforms')
   const [focusRange, setFocusRange] = useState<FocusTarget | null>(null)
 
+  const [activeView, setActiveView] = useState<'studio' | 'knowledge'>('studio')
+  const [knowledgeMounted, setKnowledgeMounted] = useState(false)
+  const [vaultRefreshKey, setVaultRefreshKey] = useState(0)
+
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [creatingTitle, setCreatingTitle] = useState<string | null>(null)
+  const [interviewTarget, setInterviewTarget] = useState<
+    | { mode: 'new' }
+    | { mode: 'article'; slug: string; title: string }
+    | null
+  >(null)
 
   const openSeqRef = useRef(0)
+  const tr: Translate = (key, params) => t(key as MessageKey, params)
 
   const notify = useCallback((text: string, type: 'info' | 'error' = 'info') => {
     setNotice({ type, text })
@@ -243,6 +258,31 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     } finally {
       if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
+  }
+
+  const handleInterviewArticleReady = async (detail: ArticleDetail): Promise<void> => {
+    const normalized = normalizeLineEndings(detail.content)
+    setArticle({ ...detail, content: normalized })
+    setActiveSlug(detail.summary.slug)
+    setArticleKey((k) => k + 1)
+    setDraftText(normalized)
+    setDirty(false)
+    setDiffMode(false)
+    setFocusRange(null)
+    setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
+    await refreshArticleList()
+  }
+
+  const openInterview = async (mode: 'new' | 'article'): Promise<void> => {
+    if (dirty) {
+      const saved = await saveCurrentDraft()
+      if (!saved) return
+    }
+    if (mode === 'new' || !article) {
+      setInterviewTarget({ mode: 'new' })
+      return
+    }
+    setInterviewTarget({ mode: 'article', slug: article.summary.slug, title: article.summary.title })
   }
 
   const handleCreateSnapshot = async (): Promise<void> => {
@@ -596,8 +636,27 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       setDraftText('')
       setDirty(false)
     }
+    setVaultRefreshKey((k) => k + 1)
     notify('配置已保存')
   }
+
+  const handleOpenDraftFromKnowledge = useCallback(async (created: ArticleDetail): Promise<void> => {
+    await refreshArticleList()
+    if (dirty) {
+      const ok = window.confirm('创作台当前有未保存改动，打开新草稿将丢弃未保存内容，是否继续？')
+      if (!ok) return
+    }
+    const normalized = normalizeLineEndings(created.content)
+    setArticle({ ...created, content: normalized })
+    setActiveSlug(created.summary.slug)
+    setArticleKey((k) => k + 1)
+    setDraftText(normalized)
+    setDirty(false)
+    setDiffMode(false)
+    setFocusRange(null)
+    setActiveSnapshotId(created.snapshots[0]?.id ?? null)
+    setActiveView('studio')
+  }, [dirty, refreshArticleList])
 
   if (loading) {
     return <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
@@ -611,6 +670,37 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <span style={pluginPillStyle}>plugins/media-station</span>
           <span style={headerSubtitleStyle}>{t('headerSubtitle')}</span>
+        </div>
+        <div style={viewSwitcherWrapStyle} role="tablist" aria-label="Workspace view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'studio'}
+            onClick={() => setActiveView('studio')}
+            style={{
+              ...viewSwitcherBtnStyle,
+              ...(activeView === 'studio' ? viewSwitcherBtnActiveStyle : {}),
+            }}
+          >
+            <IconPen size={12} />
+            <span>{t('viewStudio')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'knowledge'}
+            onClick={() => {
+              setKnowledgeMounted(true)
+              setActiveView('knowledge')
+            }}
+            style={{
+              ...viewSwitcherBtnStyle,
+              ...(activeView === 'knowledge' ? viewSwitcherBtnActiveStyle : {}),
+            }}
+          >
+            <IconBook size={12} />
+            <span>{t('viewKnowledge')}</span>
+          </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <button
@@ -653,7 +743,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         </div>
       )}
 
-      <div style={fourColGridStyle}>
+      <div style={{ ...fourColGridStyle, display: activeView === 'studio' ? 'flex' : 'none' }}>
         <aside style={col1Style}>
           <div style={col1HeaderStyle}>
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
@@ -668,6 +758,16 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
               <span>{t('newArticle')}</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => void openInterview('new')}
+            style={writeDraftBtnStyle}
+          >
+            <IconPen size={12} />
+            <span>{tr('writeDraft')}</span>
+          </button>
 
           <div style={searchWrapStyle}>
             <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
@@ -790,6 +890,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         </aside>
 
         <WorkflowColumn
+          t={tr}
           activeTab={workflowTab}
           onTabChange={(tab) => {
             setWorkflowTab(tab)
@@ -804,6 +905,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           onLocateFinding={handleLocateFinding}
           onSelectSnapshot={handleSelectSnapshot}
           onRollbackSnapshot={handleRollback}
+          onOpenInterview={(mode) => void openInterview(mode)}
           onNotify={notify}
         />
 
@@ -905,12 +1007,43 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         )}
       </div>
 
+      {knowledgeMounted && (
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            display: activeView === 'knowledge' ? 'flex' : 'none',
+          }}
+        >
+          <KnowledgeStudio
+            t={tr}
+            vaultRefreshKey={vaultRefreshKey}
+            onOpenDraftInStudio={(created) => void handleOpenDraftFromKnowledge(created)}
+            onNotify={notify}
+          />
+        </div>
+      )}
+
       {showSettings && settings && (
         <SettingsModal
           settings={settings}
           catalog={catalog}
           onSave={handleSaveSettings}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {interviewTarget && (
+        <InterviewPanel
+          key={interviewTarget.mode === 'new' ? 'new' : interviewTarget.slug}
+          t={tr}
+          mode={interviewTarget.mode}
+          slug={interviewTarget.mode === 'article' ? interviewTarget.slug : null}
+          initialTitle={interviewTarget.mode === 'article' ? interviewTarget.title : undefined}
+          onClose={() => setInterviewTarget(null)}
+          onArticleReady={handleInterviewArticleReady}
+          onNotify={notify}
         />
       )}
     </div>
@@ -951,6 +1084,37 @@ const pluginPillStyle: CSSProperties = {
 const headerSubtitleStyle: CSSProperties = {
   fontSize: 12,
   color: 'var(--dsw-alias-label-secondary)',
+}
+
+const viewSwitcherWrapStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: 2,
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  gap: 2,
+}
+
+const viewSwitcherBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '4px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: 'pointer',
+}
+
+const viewSwitcherBtnActiveStyle: CSSProperties = {
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontWeight: 600,
+  boxShadow: 'var(--dsw-elevation-panel)',
 }
 
 const modelPillBtnStyle: CSSProperties = {
@@ -1033,6 +1197,22 @@ const newBtnStyle: CSSProperties = {
   backgroundColor: 'var(--dsw-alias-state-success-primary)',
   color: 'var(--dsw-alias-label-primary-foreground)',
   fontSize: 11,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const writeDraftBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 6,
+  margin: '0 12px 10px',
+  padding: '7px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, var(--dsw-alias-border-l2))',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, var(--dsw-alias-bg-layer-1))',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
   fontWeight: 600,
   cursor: 'pointer',
 }
