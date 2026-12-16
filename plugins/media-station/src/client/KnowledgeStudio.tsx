@@ -41,6 +41,7 @@ import {
   IconRefresh,
   IconSearch,
   IconShieldCheck,
+  IconSidebar,
 } from './Icons.tsx'
 import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas.tsx'
 import type { Translate } from './locales.ts'
@@ -95,6 +96,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
   const [docDirty, setDocDirty] = useState(false)
   const [docSourceMode, setDocSourceMode] = useState(false)
   const [docFocusRange, setDocFocusRange] = useState<FocusTarget | null>(null)
+  const [readerListOpen, setReaderListOpen] = useState(true)
 
   const [inboxDest, setInboxDest] = useState<'articles' | 'clips'>('articles')
   const [triageResult, setTriageResult] = useState<InboxTriageResult | null>(null)
@@ -614,81 +616,92 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
 
       {subTab === 'reader' && (
         <div style={readerThreeColStyle}>
-          <aside style={readerLeftColStyle}>
-            <div style={layerPillsWrapStyle}>
-              {LAYER_FILTERS.map((lf) => {
-                const count = layerCounts ? layerCounts[lf.id] : 0
-                const active = layerFilter === lf.id
-                return (
-                  <button
-                    key={lf.id}
-                    type="button"
-                    onClick={() => setLayerFilter(lf.id)}
-                    style={{
-                      ...layerPillBtnStyle,
-                      ...(active ? layerPillBtnActiveStyle : {}),
-                    }}
-                  >
-                    <span>{lf.label}</span>
-                    <span style={{ opacity: 0.72 }}>{count}</span>
-                  </button>
-                )
-              })}
-            </div>
-
-            <div style={searchBoxWrapStyle}>
-              <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
-                <IconSearch size={12} />
-              </span>
-              <input
-                type="text"
-                value={docFilterText}
-                onChange={(e) => setDocFilterText(e.target.value)}
-                placeholder={t('readerFilterPlaceholder')}
-                style={searchInputStyle}
-              />
-            </div>
-
-            <div style={docListScrollStyle}>
-              {filteredDocs.length === 0 ? (
-                <div style={mutedHintStyle}>没有匹配的文档</div>
-              ) : (
-                filteredDocs.map((doc) => {
-                  const selected = doc.path === activeDoc?.path
+          {readerListOpen && (
+            <aside style={readerLeftColStyle}>
+              <div style={layerPillsWrapStyle}>
+                {LAYER_FILTERS.map((lf) => {
+                  const count = layerCounts ? layerCounts[lf.id] : 0
+                  const active = layerFilter === lf.id
                   return (
                     <button
-                      key={doc.path}
+                      key={lf.id}
                       type="button"
-                      onClick={() => void openVaultDoc(doc.path)}
+                      onClick={() => setLayerFilter(lf.id)}
                       style={{
-                        ...docListItemStyle,
-                        ...(selected ? docListItemSelectedStyle : {}),
+                        ...layerPillBtnStyle,
+                        ...(active ? layerPillBtnActiveStyle : {}),
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', textAlign: 'left' }}>
-                          {doc.title}
-                        </span>
-                        <span style={layerMiniTagStyle}>{doc.layer}</span>
-                      </div>
-                      <div style={docPathMetaStyle}>{doc.path}</div>
-                      {(doc.backlinkCount > 0 || doc.outlinkCount > 0) && (
-                        <div style={monoMetaStyle}>
-                          出链 {doc.outlinkCount} · 反链 {doc.backlinkCount}
-                        </div>
-                      )}
+                      <span>{lf.label}</span>
+                      <span style={{ opacity: 0.72 }}>{count}</span>
                     </button>
                   )
-                })
-              )}
-            </div>
-          </aside>
+                })}
+              </div>
+
+              <div style={searchBoxWrapStyle}>
+                <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
+                  <IconSearch size={12} />
+                </span>
+                <input
+                  type="text"
+                  value={docFilterText}
+                  onChange={(e) => setDocFilterText(e.target.value)}
+                  placeholder={t('readerFilterPlaceholder')}
+                  style={searchInputStyle}
+                />
+              </div>
+
+              <div style={docListScrollStyle}>
+                {filteredDocs.length === 0 ? (
+                  <div style={mutedHintStyle}>没有匹配的文档</div>
+                ) : (
+                  filteredDocs.map((doc) => {
+                    const selected = doc.path === activeDoc?.path
+                    return (
+                      <button
+                        key={doc.path}
+                        type="button"
+                        onClick={() => void openVaultDoc(doc.path)}
+                        style={{
+                          ...docListItemStyle,
+                          ...(selected ? docListItemSelectedStyle : {}),
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', textAlign: 'left' }}>
+                            {doc.title}
+                          </span>
+                          <span style={layerMiniTagStyle}>{doc.layer}</span>
+                        </div>
+                        <div style={docPathMetaStyle}>{doc.path}</div>
+                        {(doc.backlinkCount > 0 || doc.outlinkCount > 0) && (
+                          <div style={monoMetaStyle}>
+                            出链 {doc.outlinkCount} · 反链 {doc.backlinkCount}
+                          </div>
+                        )}
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </aside>
+          )}
 
           <main style={readerCenterColStyle}>
             {activeDoc ? (
               <>
                 <div style={readerTopBarStyle}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => setReaderListOpen((prev) => !prev)}
+                      style={ghostBorderBtnStyle}
+                      title={t('readerToggleList')}
+                    >
+                      <IconSidebar size={12} />
+                      <span>{readerListOpen ? t('readerCollapseList') : t('readerExpandList')}</span>
+                    </button>
                     <span style={docPathHeaderStyle} title={activeDoc.path}>
                       {activeDoc.path}
                     </span>
@@ -757,7 +770,21 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                 />
               </>
             ) : (
-              <div style={centerMessageStyle}>{t('readerEmptyDoc')}</div>
+              <>
+                {!readerListOpen && (
+                  <div style={readerTopBarStyle}>
+                    <button
+                      type="button"
+                      onClick={() => setReaderListOpen(true)}
+                      style={ghostBorderBtnStyle}
+                    >
+                      <IconSidebar size={12} />
+                      <span>{t('readerExpandList')}</span>
+                    </button>
+                  </div>
+                )}
+                <div style={centerMessageStyle}>{t('readerEmptyDoc')}</div>
+              </>
             )}
           </main>
 
@@ -1723,13 +1750,14 @@ const readerThreeColStyle: CSSProperties = {
 }
 
 const readerLeftColStyle: CSSProperties = {
-  width: 270,
+  width: 240,
   flexShrink: 0,
   display: 'flex',
   flexDirection: 'column',
   borderRight: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   minHeight: 0,
+  minWidth: 0,
 }
 
 const layerPillsWrapStyle: CSSProperties = {
@@ -1828,8 +1856,9 @@ const docPathMetaStyle: CSSProperties = {
 
 const readerCenterColStyle: CSSProperties = {
   flex: 1,
-  minWidth: 360,
+  minWidth: 320,
   minHeight: 0,
+  overflow: 'hidden',
   display: 'flex',
   flexDirection: 'column',
 }
@@ -1855,13 +1884,14 @@ const docPathHeaderStyle: CSSProperties = {
 }
 
 const readerRightColStyle: CSSProperties = {
-  width: 290,
+  width: 260,
   flexShrink: 0,
   borderLeft: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   display: 'flex',
   flexDirection: 'column',
   minHeight: 0,
+  minWidth: 0,
 }
 
 const readerRightScrollStyle: CSSProperties = {

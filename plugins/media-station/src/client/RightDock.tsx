@@ -1,4 +1,10 @@
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
+import {
+  DOCK_DEFAULT_WIDTH,
+  getNextDockToggleWidth,
+  isDockExpandedWidth,
+} from '../shared/layoutHelpers.ts'
+import { IconMaximize } from './Icons.tsx'
 import type { MessageKey, Translate } from './locales.ts'
 
 export type DockTab = 'session' | 'products' | 'snapshots'
@@ -6,6 +12,8 @@ export type DockTab = 'session' | 'products' | 'snapshots'
 export interface RightDockProps {
   readonly activeTab: DockTab
   readonly onTabChange: (tab: DockTab) => void
+  readonly width?: number
+  readonly onWidthChange?: (nextWidth: number) => void
   readonly sessionPane: ReactNode
   readonly productsPane: ReactNode
   readonly snapshotsPane: ReactNode
@@ -19,22 +27,38 @@ const TABS: readonly { readonly id: DockTab; readonly labelKey: MessageKey }[] =
 ]
 
 export function RightDock(props: RightDockProps): ReactElement {
+  const dockWidth = props.width ?? DOCK_DEFAULT_WIDTH
+  const expanded = isDockExpandedWidth(dockWidth)
+
   return (
-    <aside style={dockStyle}>
+    <aside style={{ ...dockStyle, width: dockWidth }}>
       <div style={tabBarStyle}>
-        {TABS.map((tab) => {
-          const active = props.activeTab === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => props.onTabChange(tab.id)}
-              style={{ ...tabStyle, ...(active ? tabActiveStyle : {}) }}
-            >
-              {props.t(tab.labelKey)}
-            </button>
-          )
-        })}
+        <div style={tabsGroupStyle}>
+          {TABS.map((tab) => {
+            const active = props.activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => props.onTabChange(tab.id)}
+                style={{ ...tabStyle, ...(active ? tabActiveStyle : {}) }}
+              >
+                {props.t(tab.labelKey)}
+              </button>
+            )
+          })}
+        </div>
+        {props.onWidthChange && (
+          <button
+            type="button"
+            onClick={() => props.onWidthChange?.(getNextDockToggleWidth(dockWidth))}
+            style={widthToggleBtnStyle}
+            title={expanded ? props.t('dockStandard') : props.t('dockExpand')}
+          >
+            <IconMaximize size={12} />
+            <span>{expanded ? props.t('dockStandard') : props.t('dockExpand')}</span>
+          </button>
+        )}
       </div>
       <div style={bodyStyle}>
         <div style={{ ...paneStyle, display: props.activeTab === 'session' ? 'flex' : 'none' }}>
@@ -52,7 +76,8 @@ export function RightDock(props: RightDockProps): ReactElement {
 }
 
 const dockStyle: CSSProperties = {
-  width: 420,
+  width: DOCK_DEFAULT_WIDTH,
+  maxWidth: 'calc(100% - 380px)',
   flexShrink: 0,
   display: 'flex',
   flexDirection: 'column',
@@ -66,10 +91,33 @@ const dockStyle: CSSProperties = {
 const tabBarStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 4,
+  justifyContent: 'space-between',
+  gap: 8,
   padding: '8px 10px',
   borderBottom: '1px solid var(--dsw-alias-border-l2)',
   flexShrink: 0,
+}
+
+const tabsGroupStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 4,
+  minWidth: 0,
+}
+
+const widthToggleBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '4px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 11,
+  cursor: 'pointer',
+  flexShrink: 0,
+  whiteSpace: 'nowrap',
 }
 
 const tabStyle: CSSProperties = {

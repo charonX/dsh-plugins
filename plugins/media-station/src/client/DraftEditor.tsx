@@ -760,12 +760,17 @@ const canvasOuterStyle: CSSProperties = {
 
 const paperScrollStyle: CSSProperties = {
   flex: 1,
+  minWidth: 0,
   overflowY: 'auto',
+  overflowX: 'hidden',
   padding: '18px 24px 48px',
 }
 
 const paperCardStyle: CSSProperties = {
-  maxWidth: 740,
+  width: '100%',
+  maxWidth: 760,
+  boxSizing: 'border-box',
+  minWidth: 0,
   margin: '0 auto',
   padding: '26px 32px 56px',
   borderRadius: 'var(--dsw-radius-lg)',
@@ -875,6 +880,7 @@ const blockContainerStyle: CSSProperties = {
   margin: '0 -8px',
   borderRadius: 'var(--dsw-radius-sm)',
   transition: 'background-color 100ms ease',
+  minWidth: 0,
 }
 
 const blockFloatToolsStyle: CSSProperties = {
@@ -1031,6 +1037,7 @@ const externalLinkStyle: CSSProperties = {
   color: 'var(--dsw-alias-brand-primary)',
   textDecoration: 'underline',
   textUnderlineOffset: 2,
+  overflowWrap: 'anywhere',
 }
 
 const unsafeLinkTextStyle: CSSProperties = {
@@ -1044,6 +1051,7 @@ const paragraphBlockStyle: CSSProperties = {
   lineHeight: 1.9,
   color: 'var(--dsw-alias-label-primary)',
   whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
 }
 
 const quoteBlockStyle: CSSProperties = {

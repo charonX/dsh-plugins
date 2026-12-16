@@ -464,6 +464,8 @@ const panelStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   minHeight: 0,
+  minWidth: 0,
+  overflowX: 'hidden',
   borderLeft: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
 }
@@ -476,6 +478,7 @@ const embeddedPanelStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   overflow: 'hidden',
+  overflowX: 'hidden',
 }
 
 const headerRowStyle: CSSProperties = {
@@ -519,6 +522,8 @@ const platformColStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   minHeight: 0,
+  minWidth: 0,
+  overflow: 'hidden',
 }
 
 const subTabBarStyle: CSSProperties = {
@@ -526,6 +531,7 @@ const subTabBarStyle: CSSProperties = {
   gap: 14,
   padding: '0 14px',
   borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  flexWrap: 'wrap',
 }
 
 const subTabBtnStyle: CSSProperties = {
@@ -539,7 +545,10 @@ const subTabBtnStyle: CSSProperties = {
 
 const bodyStyle: CSSProperties = {
   flex: 1,
+  minHeight: 0,
+  minWidth: 0,
   overflowY: 'auto',
+  overflowX: 'hidden',
   padding: 12,
 }
 
@@ -547,6 +556,7 @@ const styleToolbarStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
+  flexWrap: 'wrap',
   gap: 8,
 }
 
@@ -628,6 +638,7 @@ const cardStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 10,
+  minWidth: 0,
 }
 
 const rowBetweenStyle: CSSProperties = {

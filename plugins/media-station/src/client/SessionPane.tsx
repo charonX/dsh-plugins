@@ -52,6 +52,16 @@ const STAGE_ORDER = [
   { stage: 'package', labelKey: 'sessionStagePackage' },
 ] as const
 
+const SESSION_CONV_HOST_CSS = `
+.ms-session-conv-host, .ms-session-conv-host > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.ms-session-conv-host table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.ms-session-conv-host th, .ms-session-conv-host td { min-width: 64px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.ms-session-conv-host pre { max-width: 100%; overflow-x: auto; }
+.ms-session-conv-host img { max-width: 100%; height: auto; }
+.ms-session-conv-host p, .ms-session-conv-host li, .ms-session-conv-host a, .ms-session-conv-host blockquote { overflow-wrap: anywhere; }
+.ms-session-conv-host h1, .ms-session-conv-host h2, .ms-session-conv-host h3, .ms-session-conv-host h4, .ms-session-conv-host code { overflow-wrap: anywhere; }
+`
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -65,7 +75,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
@@ -340,8 +350,9 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
 
   return (
     <div style={rootStyle}>
+      <style>{SESSION_CONV_HOST_CSS}</style>
       <div style={headerStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 160px' }}>
           <span style={titleStyle} title={props.title ?? ''}>{props.title ?? props.t('sessionUntitled')}</span>
           <span style={statusStyle}>{sessionStatus}</span>
         </div>
@@ -416,7 +427,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         </div>
       )}
 
-      <div style={conversationHostStyle}>
+      <div className="ms-session-conv-host" style={conversationHostStyle}>
         {props.slug === null ? (
           <div style={emptyStyle}>{props.t('sessionNoArticleHint')}</div>
         ) : loading ? (
@@ -452,7 +463,9 @@ const headerStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
+  flexWrap: 'wrap',
   gap: 8,
+  minWidth: 0,
   flexShrink: 0,
 }
 
@@ -496,7 +509,9 @@ const quickHeaderStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
+  flexWrap: 'wrap',
   gap: 8,
+  minWidth: 0,
 }
 
 const quickToggleStyle: CSSProperties = {
@@ -580,8 +595,11 @@ const errorStyle: CSSProperties = {
 
 const conversationHostStyle: CSSProperties = {
   flex: 1,
+  width: '100%',
+  maxWidth: '100%',
   minHeight: 0,
   minWidth: 0,
+  overflow: 'hidden',
   display: 'flex',
   flexDirection: 'column',
 }
