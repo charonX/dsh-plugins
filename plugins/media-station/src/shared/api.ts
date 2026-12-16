@@ -61,54 +61,6 @@ export interface SkillRunRecord {
   model: string
 }
 
-export type InterviewMessageRole = 'user' | 'assistant'
-export type InterviewStatus = 'open' | 'drafted'
-
-export interface InterviewMessage {
-  id: string
-  role: InterviewMessageRole
-  content: string
-  createdAt: string
-  round: number | null
-  model: string | null
-}
-
-export interface InterviewSession {
-  slug: string
-  title: string
-  status: InterviewStatus
-  createdAt: string
-  updatedAt: string
-  draftGeneratedAt: string | null
-  messages: InterviewMessage[]
-}
-
-export interface InterviewSessionResponse {
-  interview: InterviewSession | null
-}
-
-export interface InterviewStartRequest {
-  topic: string
-}
-
-export interface InterviewStartResponse {
-  article: ArticleDetail
-  interview: InterviewSession
-}
-
-export interface InterviewTurnRequest {
-  content: string
-}
-
-export interface InterviewTurnResponse {
-  interview: InterviewSession
-}
-
-export interface InterviewDraftResponse {
-  article: ArticleDetail
-  interview: InterviewSession
-}
-
 export interface DbsSkillInfo {
   id: string
   title: string
@@ -194,21 +146,6 @@ export interface MediaStationSettingsPatch {
     apiKey?: string | null
     defaultAspectRatio?: AspectRatio
   }
-}
-
-export interface SelectionRewriteRequest {
-  start: number
-  end: number
-  selectedText: string
-  instruction: string
-  skillId?: string
-}
-
-export interface SelectionRewriteResponse {
-  originalText: string
-  rewrittenText: string
-  segments: DiffSegment[]
-  model: string
 }
 
 export interface WechatStyleOption {

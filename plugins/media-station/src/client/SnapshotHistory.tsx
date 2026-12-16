@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactElement } from 'react'
 import type { ArticleDetail, DraftSnapshot } from '../shared/api.ts'
+import type { Translate } from './locales.ts'
 
 export interface SnapshotHistoryProps {
   readonly article: ArticleDetail | null
@@ -7,6 +8,7 @@ export interface SnapshotHistoryProps {
   readonly busyAction: string | null
   readonly onSelectSnapshot: (snapshot: DraftSnapshot) => void
   readonly onRollbackSnapshot: (snapshotId: string) => Promise<void>
+  readonly t: Translate
 }
 
 function formatSnapshotTime(iso: string): string {
@@ -23,11 +25,11 @@ export function SnapshotHistory(props: SnapshotHistoryProps): ReactElement {
   return (
     <div style={rootStyle}>
       <div style={headerStyle}>
-        <span style={titleStyle}>版本快照 {article ? `(${article.snapshots.length})` : ''}</span>
+        <span style={titleStyle}>{props.t('snapshotHistoryTitle')} {article ? `(${article.snapshots.length})` : ''}</span>
         <span style={mutedStyle}>.history/</span>
       </div>
       {article === null || article.snapshots.length === 0 ? (
-        <div style={emptyStyle}>暂无历史快照。点顶部「手动存档」，或等待会话写回底稿时自动留档。</div>
+        <div style={emptyStyle}>{props.t('snapshotHistoryEmpty')}</div>
       ) : (
         article.snapshots.map((snapshot) => {
           const selected = snapshot.id === props.activeSnapshotId
@@ -46,7 +48,7 @@ export function SnapshotHistory(props: SnapshotHistoryProps): ReactElement {
               <div style={labelStyle}>{snapshot.label}</div>
               <div style={rowStyle}>
                 <button type="button" onClick={() => props.onSelectSnapshot(snapshot)} style={linkBtnStyle}>
-                  对比 Diff
+                  {props.t('snapshotCompare')}
                 </button>
                 <button
                   type="button"
@@ -54,7 +56,7 @@ export function SnapshotHistory(props: SnapshotHistoryProps): ReactElement {
                   onClick={() => void props.onRollbackSnapshot(snapshot.id)}
                   style={rollbackBtnStyle}
                 >
-                  回滚到此版
+                  {props.t('snapshotRollback')}
                 </button>
               </div>
             </div>

@@ -14,6 +14,7 @@
 - 右侧 dock 默认「会话」tab，嵌入 DSH 原生 Conversation（显示思考、流式输出、工具调用与截断提示）。切换底稿切换 session；切到「产物」「快照」tab 不卸载会话。会话缺失时可重建，「在主页打开」可跳到主会话视图。
 - 快捷指令分为「写底稿 / 打磨 / 质检 / 包装」，只把一条以 `/<skill-id>` 开头的消息预填进 composer（带底稿路径、可选采访实录与选区引用），不会自动发送或直接调用模型。
 - 会话 turn 结束后插件 reconcile 外部 `draft.md` 修改并补快照；编辑器有未保存改动时显示冲突栏，由用户选择加载会话版本或保留本地并另存快照。
+- reconcile 的快照基线保存在当前 host 进程内存，且只在会话面板挂载时随会话 turn 结束触发；host 重启后首次打开底稿会以当时内容建立基线，重启期间的外部写入不会自动补快照。
 - 每篇文章会话创建后，插件会尝试用文章标题命名该会话，便于在左侧会话列表识别。
 
 ### 宿主工具与技能
@@ -83,7 +84,7 @@ node repos/dsh/plugins/media-station/lib/cli.js raw-ledger --root repos/knowledg
 │   ├── wechat.html     # 公众号粘贴安全行内样式 HTML
 │   ├── xiaohongshu.md  # 小红书版本
 │   └── wechat-tuwen.md # 公众号图文（小绿书）版本
-├── interview.json      # 旧版采访面板结构化状态；仅在旧数据中读取，不再写入
+├── interview.json      # 旧版采访面板结构化状态；保留在磁盘，不再写入或读取
 └── checks/             # 旧版 AI 味检测与 Skill 运行记录；仅兼容读取，不再写入
 ```
 

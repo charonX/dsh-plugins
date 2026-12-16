@@ -161,7 +161,6 @@ describe('media-station HTTP API', () => {
     const slug = article.summary.slug
     const draftPath = join(rootDir, 'drafts', slug, 'draft.md')
 
-    // Establish the host baseline through a normal read.
     const loaded = await requestJson<ArticleDetail>(baseUrl, `/dsh-media-station/api/articles/${encodeURIComponent(slug)}`)
     expect(loaded.status).toBe(200)
 

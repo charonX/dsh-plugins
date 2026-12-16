@@ -43,7 +43,7 @@ import {
   IconShieldCheck,
 } from './Icons.tsx'
 import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas.tsx'
-import type { Translate } from './MediaStationPage.tsx'
+import type { Translate } from './locales.ts'
 
 export type KnowledgeSubTab = 'overview' | 'reader' | 'health' | 'search'
 

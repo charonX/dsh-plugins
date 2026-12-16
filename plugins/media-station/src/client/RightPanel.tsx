@@ -9,6 +9,7 @@ import type {
 } from '../shared/api.ts'
 import { renderWechatHtml } from '../shared/wechatHtml.ts'
 import { IconCopy, IconImage, IconLayouts } from './Icons.tsx'
+import type { Translate } from './locales.ts'
 
 export type RightTab = 'platforms' | 'assets'
 
@@ -28,6 +29,7 @@ export interface RightPanelProps {
   readonly onImportExtraAsset: (extraId: string) => Promise<void>
   readonly onDeleteAsset: (assetName: string) => Promise<void>
   readonly onGenerateImage: (prompt: string, aspectRatio: AspectRatio) => Promise<void>
+  readonly t: Translate
   readonly onOpenSettings: () => void
   readonly onNotify: (message: string, type?: 'info' | 'error') => void
 }
@@ -241,12 +243,12 @@ export function RightPanel(props: RightPanelProps): ReactElement {
             {platformTab === 'xiaohongshu' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={rowBetweenStyle}>
-                  <span style={mutedTextStyle}>在「会话」里让 AI 生成小红书版本，再粘贴到这里保存或复制</span>
+                  <span style={mutedTextStyle}>{props.t('rightPanelXhsHint')}</span>
                 </div>
                 <textarea
                   value={xhsValue}
                   onChange={(e) => setXhsDraft(e.target.value)}
-                  placeholder="在会话中生成小红书版本后，粘贴到这里保存..."
+                  placeholder={props.t('rightPanelXhsPlaceholder')}
                   style={platformTextareaStyle}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -278,12 +280,12 @@ export function RightPanel(props: RightPanelProps): ReactElement {
             {platformTab === 'wechat-tuwen' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={rowBetweenStyle}>
-                  <span style={mutedTextStyle}>在「会话」里让 AI 生成小绿书版本，再粘贴到这里保存或复制</span>
+                  <span style={mutedTextStyle}>{props.t('rightPanelTuwenHint')}</span>
                 </div>
                 <textarea
                   value={tuwenValue}
                   onChange={(e) => setTuwenDraft(e.target.value)}
-                  placeholder="在会话中生成小绿书版本后，粘贴到这里保存..."
+                  placeholder={props.t('rightPanelTuwenPlaceholder')}
                   style={platformTextareaStyle}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -332,7 +334,7 @@ export function RightPanel(props: RightPanelProps): ReactElement {
                   <textarea
                     value={imagePrompt}
                     onChange={(e) => setImagePrompt(e.target.value)}
-                    placeholder="输入生图提示词，可先在会话里让 AI 生成后粘贴..."
+                    placeholder={props.t('rightPanelImagePromptPlaceholder')}
                     style={{ ...platformTextareaStyle, minHeight: 72 }}
                   />
                   <div style={rowBetweenStyle}>

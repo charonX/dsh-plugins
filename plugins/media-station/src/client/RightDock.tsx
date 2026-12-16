@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
+import type { MessageKey, Translate } from './locales.ts'
 
 export type DockTab = 'session' | 'products' | 'snapshots'
 
@@ -8,12 +9,13 @@ export interface RightDockProps {
   readonly sessionPane: ReactNode
   readonly productsPane: ReactNode
   readonly snapshotsPane: ReactNode
+  readonly t: Translate
 }
 
-const TABS: readonly { readonly id: DockTab; readonly label: string }[] = [
-  { id: 'session', label: '会话' },
-  { id: 'products', label: '产物' },
-  { id: 'snapshots', label: '快照' },
+const TABS: readonly { readonly id: DockTab; readonly labelKey: MessageKey }[] = [
+  { id: 'session', labelKey: 'dockSession' },
+  { id: 'products', labelKey: 'dockProducts' },
+  { id: 'snapshots', labelKey: 'dockSnapshots' },
 ]
 
 export function RightDock(props: RightDockProps): ReactElement {
@@ -29,7 +31,7 @@ export function RightDock(props: RightDockProps): ReactElement {
               onClick={() => props.onTabChange(tab.id)}
               style={{ ...tabStyle, ...(active ? tabActiveStyle : {}) }}
             >
-              {tab.label}
+              {props.t(tab.labelKey)}
             </button>
           )
         })}

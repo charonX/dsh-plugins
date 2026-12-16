@@ -258,7 +258,6 @@ export class ArticleStore {
     const dirPath = assertInside(root, join(root, slug))
     mkdirSync(join(dirPath, '.history'), { recursive: true })
     mkdirSync(join(dirPath, 'assets'), { recursive: true })
-    mkdirSync(join(dirPath, 'checks'), { recursive: true })
     mkdirSync(join(dirPath, 'platforms'), { recursive: true })
 
     const body = initialContent ?? [
@@ -295,7 +294,6 @@ export class ArticleStore {
     const dirPath = assertInside(root, join(root, targetSlug))
     mkdirSync(join(dirPath, '.history'), { recursive: true })
     mkdirSync(join(dirPath, 'assets'), { recursive: true })
-    mkdirSync(join(dirPath, 'checks'), { recursive: true })
     mkdirSync(join(dirPath, 'platforms'), { recursive: true })
     writeFileSync(join(dirPath, 'draft.md'), content, 'utf8')
     this.writeSnapshot(dirPath, content, '迁移自旧单文件草稿', 'migrate')
@@ -312,7 +310,6 @@ export class ArticleStore {
     }
     mkdirSync(join(entry.dirPath, '.history'), { recursive: true })
     mkdirSync(join(entry.dirPath, 'assets'), { recursive: true })
-    mkdirSync(join(entry.dirPath, 'checks'), { recursive: true })
     mkdirSync(join(entry.dirPath, 'platforms'), { recursive: true })
     return { slug: entry.slug, dirPath: entry.dirPath, draftPath: entry.draftPath }
   }

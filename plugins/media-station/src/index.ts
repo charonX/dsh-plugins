@@ -2,9 +2,12 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { expandHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-workspace'
 import { Config, type Config as ConfigShape } from './config.js'
 import { createMediaStationTools } from './host/agentTools.js'
 import { ArticleStore } from './host/articles.js'
@@ -27,16 +30,13 @@ export const name = LOCALE_NAMESPACE
 export const inject = ['webServer']
 
 function collectWorkspacePaths(ctx: Context): string[] {
-  const registry = (ctx as unknown as {
-    get?: (key: string) => { list?: () => readonly { path?: string; root?: string }[] } | undefined
-  }).get?.('workspaceRegistry')
-  const listed = registry?.list?.() ?? []
-  const dirs: string[] = []
-  for (const ws of listed) {
-    if (typeof ws.path === 'string' && ws.path) dirs.push(ws.path)
-    if (typeof ws.root === 'string' && ws.root) dirs.push(ws.root)
-  }
-  return dirs
+  return ctx.get('workspaceRegistry')?.list().map((workspace) => workspace.path) ?? []
+}
+
+export function resolveAgentSessionCwd(ctx: Context, sessionId: string): string | null {
+  const agent = ctx.get('agents')?.get(sessionId as SessionId)
+  const cwd = agent?.session.header.cwd
+  return typeof cwd === 'string' && cwd !== '' ? cwd : null
 }
 
 function detectHomeReposRoot(ctx: Context): string | null {
@@ -125,14 +125,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   const imageGen = new ImageGenService(settings)
   const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
 
-  const resolveSessionCwd = (sessionId: string): string | null => {
-    const registry = ctx.get('agents') as {
-      get?: (id: string) => { session?: { header?: { cwd?: string } } } | undefined
-    } | undefined
-    const agent = typeof registry?.get === 'function' ? registry.get(sessionId) : undefined
-    const cwd = agent?.session?.header?.cwd
-    return typeof cwd === 'string' && cwd !== '' ? cwd : null
-  }
+  const resolveSessionCwd = (sessionId: string): string | null => resolveAgentSessionCwd(ctx, sessionId)
 
   const tools = createMediaStationTools({ articles, bindings, getHomeRoot })
   ctx.inject(['tools'], (scope) => {

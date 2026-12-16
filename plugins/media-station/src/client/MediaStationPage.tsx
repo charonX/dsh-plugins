@@ -27,15 +27,13 @@ import {
   IconSettings,
 } from './Icons.tsx'
 import { KnowledgeStudio } from './KnowledgeStudio.tsx'
-import type { MessageKey } from './locales.ts'
+import type { MessageKey, Translate } from './locales.ts'
 import { RightDock, type DockTab } from './RightDock.tsx'
 import { RightPanel, type RightTab } from './RightPanel.tsx'
 import { SessionPane, type SessionQuickRequest } from './SessionPane.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { SnapshotHistory } from './SnapshotHistory.tsx'
 import type { MediaStationSessionClient } from './sessionClient.ts'
-
-export type Translate = (key: string, params?: Record<string, unknown>) => string
 
 export interface MediaStationPageInjected {
   readonly sessionClient: MediaStationSessionClient
@@ -97,7 +95,9 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [creatingMode, setCreatingMode] = useState<'article' | 'draft'>('article')
 
   const openSeqRef = useRef(0)
-  const tr: Translate = (key, params) => t(key as MessageKey, params)
+  const activeSlugRef = useRef<string | null>(null)
+  activeSlugRef.current = activeSlug
+  const tr = useCallback<Translate>((key, params) => t(key as MessageKey, params), [t])
 
   const notify = useCallback((text: string, type: 'info' | 'error' = 'info') => {
     setNotice({ type, text })
@@ -197,7 +197,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const saveCurrentDraft = async (): Promise<ArticleDetail | null> => {
     if (!article) return null
     if (syncConflict !== null) {
-      notify('请先处理会话写入与本地未保存内容的冲突', 'error')
+      notify(tr('conflictSaveBlocked'), 'error')
       return null
     }
     const reqSeq = openSeqRef.current
@@ -248,7 +248,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setPendingRequest(mode === 'draft' ? { id: Date.now(), skillId: 'interview-writing', topic: title } : null)
       if (mode === 'draft') setDockTab('session')
       await refreshArticleList()
-      notify(`已新建底稿：${created.summary.title}`)
+      notify(tr('createdDraftNotice', { title: created.summary.title }))
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -277,7 +277,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         setSessionReloadKey((value) => value + 1)
       }
       await refreshArticleList()
-      notify(`已转为独立文章目录：${migrated.summary.slug}/`)
+      notify(tr('migratedLegacyNotice', { slug: migrated.summary.slug }))
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -314,6 +314,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
   const handleArticleSynced = useCallback((detail: ArticleDetail): void => {
     if (article === null || detail.summary.slug !== article.summary.slug) return
+    if (activeSlugRef.current !== detail.summary.slug) return
     const incoming = normalizeLineEndings(detail.content)
     const current = normalizeLineEndings(article.content)
     if (dirty) {
@@ -346,12 +347,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     const reqSeq = openSeqRef.current
     setBusyAction('sync-keep')
     try {
-      const updated = await mediaApi.createSnapshot(article.summary.slug, '保留本地前（会话版本）')
+      const updated = await mediaApi.createSnapshot(article.summary.slug, tr('snapshotKeepLabel'))
       if (reqSeq !== openSeqRef.current) return
       setArticle({ ...updated, content: normalizeLineEndings(updated.content) })
       setSyncConflict(null)
       await refreshArticleList()
-      notify('已为会话版本留存快照，本地修改仍保留')
+      notify(tr('syncKeepNotice'))
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -664,10 +665,10 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
       {syncConflict !== null && (
         <div style={syncConflictBarStyle}>
-          <span>会话已修改 draft.md，当前编辑器有未保存改动。</span>
+          <span>{tr('conflictBar')}</span>
           <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
             <button type="button" onClick={handleLoadConflict} style={docBarBtnStyle}>
-              加载会话版本
+              {tr('conflictLoad')}
             </button>
             <button
               type="button"
@@ -675,7 +676,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               onClick={() => void handleKeepLocal()}
               style={newBtnStyle}
             >
-              {busyAction === 'sync-keep' ? '处理中...' : '保留本地（快照会话版本）'}
+              {busyAction === 'sync-keep' ? tr('conflictWorking') : tr('conflictKeep')}
             </button>
           </div>
         </div>
@@ -737,7 +738,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                   if (e.key === 'Enter') void handleCreateArticle()
                   if (e.key === 'Escape') setCreatingTitle(null)
                 }}
-                placeholder={creatingMode === 'draft' ? '输入底稿主题后回车' : t('createPlaceholder')}
+                placeholder={tr(creatingMode === 'draft' ? 'createDraftPlaceholder' : 'createPlaceholder')}
                 style={createInputStyle}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
@@ -909,10 +910,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         </main>
 
         <RightDock
+          t={tr}
           activeTab={dockTab}
           onTabChange={setDockTab}
           sessionPane={(
             <SessionPane
+              t={tr}
               slug={article?.summary.slug ?? null}
               title={article?.summary.title ?? null}
               skills={skills}
@@ -930,6 +933,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           )}
           productsPane={article && settings ? (
             <RightPanel
+              t={tr}
               embedded
               articleKey={articleKey}
               draftText={draftText}
@@ -953,6 +957,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           )}
           snapshotsPane={(
             <SnapshotHistory
+              t={tr}
               article={article}
               activeSnapshotId={activeSnapshotId}
               busyAction={busyAction}

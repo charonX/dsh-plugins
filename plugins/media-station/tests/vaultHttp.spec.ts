@@ -248,15 +248,16 @@ describe('vaultDir config & path derivation', () => {
     const parsed = Config({ vaultDir: vaultRoot })
     expect(parsed.vaultDir).toBe(vaultRoot)
 
+    const emptyCtx = { get: () => undefined } as never
     const derivedFromDrafts = resolveDefaultPaths(
-      {} as never,
+      emptyCtx,
       { draftsDir: join(vaultRoot, '30_Outputs', 'drafts') },
       join(rootDir, '.dsh'),
     )
     expect(derivedFromDrafts.vaultDir).toBe(vaultRoot)
 
     const explicitWins = resolveDefaultPaths(
-      {} as never,
+      emptyCtx,
       { vaultDir: vaultRoot, draftsDir: join(rootDir, 'other-drafts') },
       join(rootDir, '.dsh'),
     )

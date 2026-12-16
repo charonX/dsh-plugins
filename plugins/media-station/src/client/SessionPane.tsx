@@ -15,6 +15,7 @@ import { buildPrompt } from '../shared/sessionPrompt.ts'
 import { mediaApi } from './api.ts'
 import type { SelectionRange } from './DraftEditor.tsx'
 import type { MediaStationSessionClient } from './sessionClient.ts'
+import type { Translate } from './locales.ts'
 import type {} from './SessionConversation.tsx'
 
 export interface SessionQuickRequest {
@@ -36,6 +37,7 @@ export interface SessionPaneProps {
   readonly reloadKey?: number
   readonly sessionClient: MediaStationSessionClient
   readonly SessionProvider: SessionProviderComponent
+  readonly t: Translate
   readonly renderSlot: PropsRenderSlots<'media-station.conversation'>['renderSlot']
 }
 
@@ -45,9 +47,9 @@ interface EnsuredSession {
 }
 
 const STAGE_ORDER = [
-  { stage: 'polish', label: '打磨' },
-  { stage: 'check', label: '质检' },
-  { stage: 'package', label: '包装' },
+  { stage: 'polish', labelKey: 'sessionStagePolish' },
+  { stage: 'check', labelKey: 'sessionStageCheck' },
+  { stage: 'package', labelKey: 'sessionStagePackage' },
 ] as const
 
 function errorText(error: unknown): string {
@@ -71,6 +73,12 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   const lastPendingRef = useRef<number | null>(null)
   const previousRunningRef = useRef<boolean | null>(null)
   const reconciledSessionRef = useRef<string | null>(null)
+  const slugRef = useRef(props.slug)
+  const onArticleSyncedRef = useRef(props.onArticleSynced)
+  const tRef = useRef(props.t)
+  slugRef.current = props.slug
+  onArticleSyncedRef.current = props.onArticleSynced
+  tRef.current = props.t
 
   const setInfoState = useCallback((next: ArticleSessionInfo | null): void => {
     infoRef.current = next
@@ -135,7 +143,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
             }
             if (!aliveRef.current || seq !== loadSeqRef.current) return
             setInfoState({ ...next, sessionId: null })
-            setNotice('原会话已不存在，快捷指令会为这篇底稿创建新会话')
+            setNotice(tRef.current('sessionMissingNotice'))
           }
         }
       } catch (caught) {
@@ -236,13 +244,16 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   const running = useSyncExternalStore(subscribe, getRunning)
 
   const reconcileNow = useCallback(async (): Promise<void> => {
-    if (props.slug === null) return
+    const slug = props.slug
+    if (slug === null) return
+    const seq = loadSeqRef.current
     try {
-      const detail = await mediaApi.reconcileArticle(props.slug)
-      if (aliveRef.current) props.onArticleSynced(detail)
+      const detail = await mediaApi.reconcileArticle(slug)
+      if (!aliveRef.current || seq !== loadSeqRef.current || slugRef.current !== slug) return
+      onArticleSyncedRef.current(detail)
     } catch {
     }
-  }, [props.slug, props.onArticleSynced])
+  }, [props.slug])
 
   useEffect(() => {
     if (reference === null) {
@@ -306,9 +317,9 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
 
   const handleNewSession = useCallback(async (): Promise<void> => {
     if (referenceRef.current === null) return
-    if (!window.confirm('新建会话？旧会话会保留在 DSH 会话列表。')) return
+    if (!window.confirm(props.t('sessionNewConfirm'))) return
     await ensureSession(true)
-  }, [ensureSession])
+  }, [ensureSession, props.t])
 
   const handleOpenInMain = useCallback((): void => {
     const current = referenceRef.current
@@ -316,28 +327,27 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     props.sessionClient.openInMain(current.sessionId)
   }, [props.sessionClient])
 
-  const groups = useMemo(() => {
-    const dbs = props.skills.map((skill) => ({ id: skill.id, title: skill.title, available: skill.available, description: skill.description }))
-    return STAGE_ORDER.map((entry) => ({
-      key: entry.stage,
-      label: entry.label,
-      skills: dbs.filter((skill) => props.skills.find((candidate) => candidate.id === skill.id)?.stage === entry.stage),
-    }))
-  }, [props.skills])
+  const groups = useMemo(() => STAGE_ORDER.map((entry) => ({
+    key: entry.stage,
+    labelKey: entry.labelKey,
+    skills: props.skills.filter((skill) => skill.stage === entry.stage),
+  })), [props.skills])
 
   const disabled = props.slug === null || loading || busy || error !== null
-  const sessionStatus = reference === null ? (loading ? '加载中' : '未开始') : running ? '运行中' : '空闲'
+  const sessionStatus = reference === null
+    ? (loading ? props.t('sessionStatusLoading') : props.t('sessionStatusNotStarted'))
+    : running ? props.t('sessionStatusRunning') : props.t('sessionStatusIdle')
 
   return (
     <div style={rootStyle}>
       <div style={headerStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span style={titleStyle} title={props.title ?? ''}>{props.title ?? '未选择底稿'}</span>
+          <span style={titleStyle} title={props.title ?? ''}>{props.title ?? props.t('sessionUntitled')}</span>
           <span style={statusStyle}>{sessionStatus}</span>
         </div>
         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
           <button type="button" disabled={reference === null} onClick={handleOpenInMain} style={ghostBtnStyle}>
-            在主页打开
+            {props.t('sessionOpenInMain')}
           </button>
           <button
             type="button"
@@ -345,7 +355,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
             onClick={() => void handleNewSession()}
             style={ghostBtnStyle}
           >
-            新会话
+            {props.t('sessionNew')}
           </button>
         </div>
       </div>
@@ -353,14 +363,14 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
       <div style={quickBoxStyle}>
         <div style={quickHeaderStyle}>
           <button type="button" onClick={() => setExpanded((value) => !value)} style={quickToggleStyle}>
-            <span>快捷指令</span>
-            <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{expanded ? '收起' : '展开'}</span>
+            <span>{props.t('sessionQuick')}</span>
+            <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{expanded ? props.t('sessionCollapse') : props.t('sessionExpand')}</span>
           </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             {props.selection !== null && (
               <>
-                <span style={selectionHintStyle}>已选 {props.selection.text.length} 字</span>
-                <button type="button" onClick={props.onClearSelection} style={linkBtnStyle}>清除</button>
+                <span style={selectionHintStyle}>{props.t('sessionSelected', { count: props.selection.text.length })}</span>
+                <button type="button" onClick={props.onClearSelection} style={linkBtnStyle}>{props.t('sessionClear')}</button>
               </>
             )}
           </div>
@@ -368,16 +378,16 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         {expanded && (
           <div style={quickGroupsStyle}>
             <div style={groupStyle}>
-              <span style={groupLabelStyle}>写底稿</span>
+              <span style={groupLabelStyle}>{props.t('sessionStageDraft')}</span>
               <div style={chipsStyle}>
-                <button type="button" disabled={disabled} onClick={() => void fillQuick('interview-writing')} style={chipStyle} title="按 interview-writing skill 采访并成文">
-                  采访写底稿
+                <button type="button" disabled={disabled} onClick={() => void fillQuick('interview-writing')} style={chipStyle} title={props.t('sessionInterviewHint')}>
+                  {props.t('sessionInterviewAction')}
                 </button>
               </div>
             </div>
             {groups.map((group) => (
               <div key={group.key} style={groupStyle}>
-                <span style={groupLabelStyle}>{group.label}</span>
+                <span style={groupLabelStyle}>{props.t(group.labelKey)}</span>
                 <div style={chipsStyle}>
                   {group.skills.map((skill) => (
                     <button
@@ -402,24 +412,24 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
       {error !== null && (
         <div style={errorStyle}>
           <span>{error}</span>
-          <button type="button" onClick={() => setReloadNonce((value) => value + 1)} style={linkBtnStyle}>重试</button>
+          <button type="button" onClick={() => setReloadNonce((value) => value + 1)} style={linkBtnStyle}>{props.t('sessionRetry')}</button>
         </div>
       )}
 
       <div style={conversationHostStyle}>
         {props.slug === null ? (
-          <div style={emptyStyle}>选择左侧底稿后，可以在这里和 AI 一起推进这篇稿子。</div>
+          <div style={emptyStyle}>{props.t('sessionNoArticleHint')}</div>
         ) : loading ? (
-          <div style={emptyStyle}>正在准备这篇底稿的会话...</div>
+          <div style={emptyStyle}>{props.t('sessionPreparing')}</div>
         ) : reference !== null ? (
           <props.SessionProvider session={reference}>
             {props.renderSlot('media-station.conversation', {})}
           </props.SessionProvider>
         ) : (
           <div style={emptyStyle}>
-            <p style={{ margin: 0 }}>这篇底稿还没有 AI 会话。点击上面的快捷指令开始。</p>
+            <p style={{ margin: 0 }}>{props.t('sessionEmpty')}</p>
             <button type="button" disabled={disabled} onClick={() => void ensureSession()} style={primaryBtnStyle}>
-              开始会话
+              {props.t('sessionStart')}
             </button>
           </div>
         )}

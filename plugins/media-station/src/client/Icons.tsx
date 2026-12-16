@@ -138,23 +138,6 @@ export function IconSettings({ size = 15 }: IconProps): ReactElement {
   )
 }
 
-export function IconSpark({ size = 13 }: IconProps): ReactElement {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6 8 2.2Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-export function IconDiff({ size = 13 }: IconProps): ReactElement {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" stroke="currentColor" strokeWidth="1.25" />
-      <path d="M8 2.75v10.5M4.4 6.5h2M9.8 6.5h2M10.8 5.5v2M4.4 9.8h2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    </svg>
-  )
-}
-
 export function IconChevron({ open, size = 12 }: { readonly open: boolean; readonly size?: number }): ReactElement {
   return (
     <svg

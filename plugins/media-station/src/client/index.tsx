@@ -6,10 +6,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { LOCALE_NAMESPACE } from '../shared/api.ts'
 import { MediaPanelIcon } from './MediaPanelIcon.tsx'
-import { MediaStationPage, type Translate } from './MediaStationPage.tsx'
+import { MediaStationPage } from './MediaStationPage.tsx'
 import { MediaStationConversation } from './SessionConversation.tsx'
 import { createMediaStationSessionClient } from './sessionClient.ts'
-import { en, zh, type MessageKey } from './locales.ts'
+import { en, zh, type MessageKey, type Translate } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
