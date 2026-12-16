@@ -7,8 +7,8 @@ import { Config } from '../src/config.js'
 import { ArticleStore } from '../src/host/articles.js'
 import { createRequestHandler } from '../src/host/http.js'
 import { ImageGenService } from '../src/host/images.js'
-import { WritingAssistantService } from '../src/host/llm.js'
 import { SettingsStore } from '../src/host/settings.js'
+import { SessionBindingStore } from '../src/host/sessionBinding.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
 import { VaultService } from '../src/host/vaultService.js'
 import { resolveDefaultPaths } from '../src/index.js'
@@ -211,11 +211,8 @@ async function startVaultTestServer(vaultRoot: string): Promise<{ baseUrl: strin
     articles,
   )
   const skillLoader = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
-  const assistant = new WritingAssistantService(
-    async () => ({ text: 'ok', modelLabel: 'deepseek/deepseek-chat' }),
-    skillLoader,
-  )
   const imageGen = new ImageGenService(settings)
+  const bindings = new SessionBindingStore(join(vaultRoot, 'ai-sessions-test.json'))
 
   const handler = createRequestHandler({
     prefix,
@@ -223,10 +220,10 @@ async function startVaultTestServer(vaultRoot: string): Promise<{ baseUrl: strin
     vault,
     settings,
     skills: skillLoader,
-    assistant,
     imageGen,
-    catalog: async () => [],
-    resolveEffectiveModel: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+    bindings,
+    getHomeRoot: () => vaultRoot,
+    resolveSessionCwd: () => vaultRoot,
     trustedHosts: () => undefined,
     logger: { warn: () => {}, info: () => {} },
   })

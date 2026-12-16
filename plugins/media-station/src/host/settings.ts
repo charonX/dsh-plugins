@@ -5,7 +5,6 @@ import type {
   ImageGenProvider,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
-  ModelSelectionView,
 } from '../shared/api.js'
 import { MediaStationError } from './errors.js'
 
@@ -24,8 +23,6 @@ export interface StoredSettings {
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
-  followDefaultModel: boolean
-  modelSelection: ModelSelectionView | null
   imageGen: StoredImageGenSettings
 }
 
@@ -55,12 +52,11 @@ export class SettingsStore {
     return {
       ...this.current,
       extraAssetDirs: [...this.current.extraAssetDirs],
-      modelSelection: this.current.modelSelection ? { ...this.current.modelSelection } : null,
       imageGen: { ...this.current.imageGen },
     }
   }
 
-  toView(effectiveModel: ModelSelectionView | null, env: NodeJS.ProcessEnv = process.env): MediaStationSettingsView {
+  toView(env: NodeJS.ProcessEnv = process.env): MediaStationSettingsView {
     const { imageGen } = this.current
     const envName = imageGen.apiKeyEnv.trim()
     const hasEnvKey = envName !== '' && typeof env[envName] === 'string' && env[envName]!.trim() !== ''
@@ -69,9 +65,6 @@ export class SettingsStore {
       draftsDir: this.current.draftsDir,
       dbsSkillsDir: this.current.dbsSkillsDir,
       extraAssetDirs: [...this.current.extraAssetDirs],
-      followDefaultModel: this.current.followDefaultModel,
-      modelSelection: this.current.modelSelection ? { ...this.current.modelSelection } : null,
-      effectiveModel,
       imageGen: {
         enabled: imageGen.enabled,
         provider: imageGen.provider,
@@ -123,30 +116,6 @@ export class SettingsStore {
       next.extraAssetDirs = patch.extraAssetDirs
         .map((item) => item.trim())
         .filter((item) => item !== '')
-    }
-    if (patch.followDefaultModel !== undefined) {
-      if (typeof patch.followDefaultModel !== 'boolean') {
-        throw new MediaStationError(400, 'INVALID_SETTINGS', 'followDefaultModel must be a boolean')
-      }
-      next.followDefaultModel = patch.followDefaultModel
-    }
-    if (patch.modelSelection !== undefined) {
-      if (patch.modelSelection === null) {
-        next.modelSelection = null
-      } else if (
-        typeof patch.modelSelection === 'object'
-        && typeof patch.modelSelection.provider === 'string'
-        && typeof patch.modelSelection.model === 'string'
-        && patch.modelSelection.provider.trim() !== ''
-        && patch.modelSelection.model.trim() !== ''
-      ) {
-        next.modelSelection = {
-          provider: patch.modelSelection.provider.trim(),
-          model: patch.modelSelection.model.trim(),
-        }
-      } else {
-        throw new MediaStationError(400, 'INVALID_SETTINGS', 'modelSelection must specify provider and model')
-      }
     }
     if (patch.imageGen !== undefined) {
       if (typeof patch.imageGen !== 'object' || patch.imageGen === null || Array.isArray(patch.imageGen)) {
@@ -211,8 +180,6 @@ export class SettingsStore {
       draftsDir: this.defaults.draftsDir,
       dbsSkillsDir: this.defaults.dbsSkillsDir,
       extraAssetDirs: [...this.defaults.extraAssetDirs],
-      followDefaultModel: true,
-      modelSelection: null,
       imageGen: {
         enabled: false,
         provider: 'gemini',
@@ -236,10 +203,6 @@ export class SettingsStore {
         extraAssetDirs: Array.isArray(parsed.extraAssetDirs)
           ? parsed.extraAssetDirs.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
           : base.extraAssetDirs,
-        followDefaultModel: typeof parsed.followDefaultModel === 'boolean' ? parsed.followDefaultModel : base.followDefaultModel,
-        modelSelection: parsed.modelSelection && typeof parsed.modelSelection.provider === 'string' && typeof parsed.modelSelection.model === 'string'
-          ? { provider: parsed.modelSelection.provider, model: parsed.modelSelection.model }
-          : null,
         imageGen: {
           ...base.imageGen,
           ...(parsed.imageGen ?? {}),

@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import type { ArticleSessionInfo } from '../src/shared/api.js'
+import { buildPrompt } from '../src/shared/sessionPrompt.js'
+
+const info: ArticleSessionInfo = {
+  slug: '2026-12-16-测试',
+  title: '测试',
+  sessionId: 'sess-1',
+  cwd: '/tmp/home-repos',
+  draftPath: 'repos/knowledge/30_Outputs/drafts/2026-12-16-测试/draft.md',
+  interviewPath: 'repos/knowledge/30_Outputs/drafts/2026-12-16-测试/interview.md',
+}
+
+describe('session quick prompt', () => {
+  it('puts the skill first and includes the draft and interview paths', () => {
+    expect(buildPrompt(info, 'interview-writing', null)).toBe([
+      '/interview-writing',
+      `底稿：${info.draftPath}`,
+      `采访实录：${info.interviewPath}`,
+    ].join('\n'))
+  })
+
+  it('quotes the selected text for dbs skills and includes the topic', () => {
+    const prompt = buildPrompt(
+      info,
+      'dbs-content',
+      { text: '第一行\n第二行' },
+      '选题一',
+    )
+    expect(prompt).toContain('/dbs-content\n选题：选题一')
+    expect(prompt).toContain('选中内容：\n> 第一行\n> 第二行')
+  })
+
+  it('does not attach a selection to the interview skill', () => {
+    const prompt = buildPrompt(info, 'interview-writing', { text: '选区' })
+    expect(prompt).not.toContain('选中内容')
+  })
+})

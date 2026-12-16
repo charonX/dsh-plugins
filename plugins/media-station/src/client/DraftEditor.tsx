@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react'
-import type { DraftSnapshot, SelectionRewriteResponse } from '../shared/api.ts'
+import type { DraftSnapshot } from '../shared/api.ts'
 import { computeLineDiff, diffStats } from '../shared/diff.ts'
 import {
   extractFrontmatterDisplayPills,
@@ -14,7 +14,7 @@ import {
   type DraftBlock,
 } from '../shared/draftBlocks.ts'
 import { mediaApi } from './api.ts'
-import { IconChevron, IconDiff, IconSpark } from './Icons.tsx'
+import { IconChevron } from './Icons.tsx'
 
 export interface SelectionRange {
   start: number
@@ -44,12 +44,7 @@ export interface DraftEditorProps {
   readonly onConsumeFocusRange: () => void
   readonly onRequestSourceMode: () => void
   readonly onSelectSnapshotId: (id: string) => void
-  readonly onRewriteSelection: (
-    range: SelectionRange,
-    instruction: string,
-    skillId?: string,
-  ) => Promise<SelectionRewriteResponse>
-  readonly onAcceptRewrite: (range: SelectionRange, rewrittenText: string, instruction: string) => Promise<boolean>
+  readonly onSelectionChange?: (range: SelectionRange | null) => void
   readonly onRollback: (snapshotId: string) => Promise<void>
   readonly onExitDiff: () => void
   readonly mode?: 'workflow' | 'vault'
@@ -59,13 +54,6 @@ export interface DraftEditorProps {
   readonly onOpenWikilink?: (targetPath: string, rawTarget: string) => void
   readonly assetBaseDir?: string
 }
-
-const QUICK_REWRITE_ACTIONS: readonly { label: string; instruction: string; skillId?: string }[] = [
-  { label: '精简压缩', instruction: '删掉废话和重复铺垫，压缩到更紧凑有力。' },
-  { label: '去 AI 味', instruction: '去掉空泛套话、匀速排比和抽象包装，用第一人称自然表达。', skillId: 'dbs-plain-writing' },
-  { label: '补充案例', instruction: '在不编造虚假数据的前提下，让这段表述落到具体场景或操作细节上。' },
-  { label: '说人话', instruction: '改成更像真人随口聊天的口语表达，保留原意。', skillId: 'dbs-speak-human' },
-]
 
 interface InlineRenderOptions {
   readonly linkResolution?: Record<string, string | null>
@@ -201,7 +189,6 @@ function measureSelectionInContainer(
 export function DraftEditor(props: DraftEditorProps): ReactElement {
   const isVaultMode = props.mode === 'vault'
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const blockTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const blockNodesRef = useRef<Map<number, HTMLDivElement>>(new Map())
   const blockTextNodesRef = useRef<Map<number, HTMLElement>>(new Map())
@@ -209,7 +196,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   contentRef.current = props.content
   const articleKeyRef = useRef(props.articleKey)
   articleKeyRef.current = props.articleKey
-  const rewriteReqIdRef = useRef(0)
   const onConsumeFocusRef = useRef(props.onConsumeFocusRange)
   onConsumeFocusRef.current = props.onConsumeFocusRange
   const onRequestSourceRef = useRef(props.onRequestSourceMode)
@@ -224,14 +210,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   } | null>(null)
   const [hoveredBlockIndex, setHoveredBlockIndex] = useState<number | null>(null)
   const [selection, setSelection] = useState<SelectionRange | null>(null)
-  const [instruction, setInstruction] = useState('')
-  const [rewriting, setRewriting] = useState(false)
-  const [rewriteError, setRewriteError] = useState<string | null>(null)
-  const [pendingRewrite, setPendingRewrite] = useState<{
-    range: SelectionRange
-    instruction: string
-    result: SelectionRewriteResponse
-  } | null>(null)
 
   const normalizedContent = useMemo(() => normalizeLineEndings(props.content), [props.content])
   const parsed = useMemo(() => parseDraftDocument(normalizedContent), [normalizedContent])
@@ -250,30 +228,20 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     })
 
   useEffect(() => {
-    rewriteReqIdRef.current += 1
     setSelection(null)
-    setInstruction('')
-    setRewriting(false)
-    setPendingRewrite(null)
-    setRewriteError(null)
     setEditingBlock(null)
     setFrontmatterOpen(!isVaultMode)
   }, [props.articleKey, isVaultMode])
+
+  useEffect(() => {
+    props.onSelectionChange?.(selection)
+  }, [selection, props.onSelectionChange])
 
   useEffect(() => {
     if (props.sourceMode || (!isVaultMode && props.diffMode)) {
       setEditingBlock(null)
     }
   }, [props.sourceMode, props.diffMode, isVaultMode])
-
-  useLayoutEffect(() => {
-    const el = promptTextareaRef.current
-    if (!el) return
-    el.style.height = '0px'
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 26), 220)
-    el.style.height = `${nextHeight}px`
-    el.style.overflowY = el.scrollHeight > 220 ? 'auto' : 'hidden'
-  }, [instruction, selection, pendingRewrite])
 
   useLayoutEffect(() => {
     const el = blockTextareaRef.current
@@ -300,12 +268,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
         el.scrollTop = Math.max(0, (beforeLines - 4) * 28)
       }
       if (!isVaultMode && selectedText.trim()) {
-        rewriteReqIdRef.current += 1
-        setRewriting(false)
         setSelection({ start: safeStart, end: safeEnd, text: selectedText })
-        if (focus.hint) setInstruction(focus.hint)
-        setPendingRewrite(null)
-        setRewriteError(null)
       }
       onConsumeFocusRef.current()
       return
@@ -316,8 +279,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     if (hitBlock) {
       setEditingBlock(null)
       if (!isVaultMode) {
-        rewriteReqIdRef.current += 1
-        setRewriting(false)
         const targetText = selectedText.trim() ? selectedText : hitBlock.raw
         const targetStart = selectedText.trim() ? safeStart : hitBlock.start
         const targetEnd = selectedText.trim() ? safeEnd : hitBlock.end
@@ -328,9 +289,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
           blockIndex: hitBlock.index,
           paragraphIndex: hitBlock.paragraphIndex,
         })
-        if (focus.hint) setInstruction(focus.hint)
-        setPendingRewrite(null)
-        setRewriteError(null)
       }
       const node = blockNodesRef.current.get(hitBlock.index)
       node?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -341,12 +299,8 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     onRequestSourceRef.current()
   }, [props.focusRange, props.diffMode, props.sourceMode, isVaultMode])
 
-  const cancelRewriteState = (): void => {
-    rewriteReqIdRef.current += 1
-    setRewriting(false)
+  const clearSelection = (): void => {
     setSelection(null)
-    setPendingRewrite(null)
-    setRewriteError(null)
   }
 
   const captureTextareaSelection = (): void => {
@@ -358,17 +312,11 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     if (end > start) {
       const text = normalizedContent.slice(start, end)
       if (text.trim().length > 0) {
-        rewriteReqIdRef.current += 1
-        setRewriting(false)
         setSelection({ start, end, text })
-        setPendingRewrite(null)
-        setRewriteError(null)
         return
       }
     }
-    if (!pendingRewrite) {
-      setSelection(null)
-    }
+    setSelection(null)
   }
 
   const captureBlockSelection = (event: MouseEvent<HTMLDivElement>, block: DraftBlock): void => {
@@ -408,12 +356,8 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
       }
     }
 
-    rewriteReqIdRef.current += 1
-    setRewriting(false)
     setEditingBlock(null)
-    setPendingRewrite(null)
     if (rangeStart !== null && rangeEnd !== null && rangeEnd > rangeStart) {
-      setRewriteError(null)
       setSelection({
         start: rangeStart,
         end: rangeEnd,
@@ -422,7 +366,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
         paragraphIndex: block.paragraphIndex,
       })
     } else {
-      setRewriteError('当前块含复杂多行标记，已改为选中整块供局部改写。')
       setSelection({
         start: block.start,
         end: block.end,
@@ -433,25 +376,9 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     }
   }
 
-  const openBlockRewrite = (block: DraftBlock): void => {
-    if (isVaultMode) return
-    rewriteReqIdRef.current += 1
-    setRewriting(false)
-    setEditingBlock(null)
-    setSelection({
-      start: block.start,
-      end: block.end,
-      text: block.raw,
-      blockIndex: block.index,
-      paragraphIndex: block.paragraphIndex,
-    })
-    setPendingRewrite(null)
-    setRewriteError(null)
-  }
-
   const startEditingBlock = (block: DraftBlock): void => {
     window.getSelection()?.removeAllRanges()
-    cancelRewriteState()
+    clearSelection()
     setEditingBlock({
       index: block.index,
       start: block.start,
@@ -470,47 +397,8 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     handleManualEdit(nextContent)
   }
 
-  const runRewrite = async (customInstruction?: string, skillId?: string): Promise<void> => {
-    if (!selection) return
-    const finalInstruction = (customInstruction ?? instruction).trim() || '优化这段表达，使其更自然直接。'
-    const currentArticleKey = props.articleKey
-    const reqId = ++rewriteReqIdRef.current
-    const targetSelection = { ...selection }
-    setRewriting(true)
-    setRewriteError(null)
-    try {
-      const result = await props.onRewriteSelection(targetSelection, finalInstruction, skillId)
-      if (articleKeyRef.current !== currentArticleKey || rewriteReqIdRef.current !== reqId) return
-      setPendingRewrite({
-        range: targetSelection,
-        instruction: finalInstruction,
-        result,
-      })
-    } catch (error) {
-      if (articleKeyRef.current !== currentArticleKey || rewriteReqIdRef.current !== reqId) return
-      setRewriteError(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (articleKeyRef.current === currentArticleKey && rewriteReqIdRef.current === reqId) {
-        setRewriting(false)
-      }
-    }
-  }
-
-  const acceptPending = async (): Promise<void> => {
-    if (!pendingRewrite) return
-    const ok = await props.onAcceptRewrite(
-      pendingRewrite.range,
-      pendingRewrite.result.rewrittenText,
-      pendingRewrite.instruction,
-    )
-    if (ok) {
-      cancelRewriteState()
-      setInstruction('')
-    }
-  }
-
   const handleManualEdit = (nextContent: string): void => {
-    cancelRewriteState()
+    clearSelection()
     props.onChange(normalizeLineEndings(nextContent))
   }
 
@@ -525,140 +413,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   }, [props.diffMode, activeSnapshot, normalizedContent])
 
   const stats = useMemo(() => diffStats(historyLines), [historyLines])
-
-  const renderInlineRewriteCard = (paragraphLabel?: string, block?: DraftBlock): ReactElement | null => {
-    if (!selection) return null
-    const prefixLen = block ? resolveBlockPrefixLength(block) : 0
-    const blockBodyStart = block ? block.start + prefixLen : selection.start
-    const clampedStart = block
-      ? Math.max(blockBodyStart, Math.min(selection.start, block.end))
-      : selection.start
-    const clampedEnd = block
-      ? Math.max(clampedStart, Math.min(selection.end, block.end))
-      : selection.end
-    const beforeSelection = block ? normalizedContent.slice(blockBodyStart, clampedStart) : ''
-    const afterSelection = block ? normalizedContent.slice(clampedEnd, block.end) : ''
-
-    return (
-      <div style={inlineRewriteCardStyle} data-testid="selection-rewrite-popover">
-        <div style={rewriteCardHeaderStyle}>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-success-primary)' }}>
-            <IconDiff size={13} />
-            <span style={{ fontSize: 12, fontWeight: 600 }}>选区局部改写 Diff</span>
-          </div>
-          <span style={monoMetaStyle}>
-            {paragraphLabel ?? (selection.paragraphIndex ? `第 ${selection.paragraphIndex} 段` : `已选 ${selection.text.length} 字`)}
-          </span>
-        </div>
-
-        <div style={rewriteDiffBodyStyle}>
-          {beforeSelection && (
-            <span style={unselectedContextStyle}>{renderInline(beforeSelection, false)}</span>
-          )}
-          {pendingRewrite ? (
-            pendingRewrite.result.segments.map((seg, idx) => {
-              if (seg.type === 'remove') {
-                return (
-                  <del key={idx} style={diffRemoveInlineStyle}>
-                    {seg.text}
-                  </del>
-                )
-              }
-              if (seg.type === 'add') {
-                return (
-                  <ins key={idx} style={diffAddInlineStyle}>
-                    {seg.text}
-                  </ins>
-                )
-              }
-              return <span key={idx}>{seg.text}</span>
-            })
-          ) : (
-            <span style={selectedPreviewTextStyle}>{selection.text}</span>
-          )}
-          {afterSelection && (
-            <span style={unselectedContextStyle}>{renderInline(afterSelection, false)}</span>
-          )}
-        </div>
-
-        <div style={rewriteControlsBoxStyle}>
-          <div style={promptInputWrapStyle}>
-            <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex', marginTop: 3 }}>
-              <IconSpark size={13} />
-            </span>
-            <textarea
-              ref={promptTextareaRef}
-              rows={1}
-              value={instruction}
-              onChange={(e) => setInstruction(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void runRewrite()
-                }
-              }}
-              placeholder="输入修改意见，例如：去掉 AI 套话，用第一人称讲清「单一底稿」原则（Enter 发送，Shift+Enter 换行）"
-              style={promptTextareaStyle}
-              disabled={rewriting}
-            />
-          </div>
-
-          {rewriteError && (
-            <div style={{ fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' }}>
-              {rewriteError}
-            </div>
-          )}
-
-          <div style={rewriteFooterRowStyle}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {QUICK_REWRITE_ACTIONS.map((act) => (
-                <button
-                  key={act.label}
-                  type="button"
-                  disabled={rewriting}
-                  onClick={() => {
-                    setInstruction(act.instruction)
-                    void runRewrite(act.instruction, act.skillId)
-                  }}
-                  style={quickChipStyle}
-                >
-                  {act.label}
-                </button>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={cancelRewriteState}
-                style={rejectBtnStyle}
-              >
-                拒绝
-              </button>
-              {pendingRewrite ? (
-                <button
-                  type="button"
-                  disabled={props.busy}
-                  onClick={() => void acceptPending()}
-                  style={acceptBtnStyle}
-                >
-                  接受修改
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={rewriting}
-                  onClick={() => void runRewrite()}
-                  style={acceptBtnStyle}
-                >
-                  {rewriting ? '改写中...' : '生成改写'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
 
   if (!isVaultMode && props.diffMode) {
     return (
@@ -744,11 +498,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
   if (props.sourceMode) {
     return (
       <div style={canvasOuterStyle}>
-        {!isVaultMode && selection && (
-          <div style={{ padding: '12px 24px 0', maxWidth: 780, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
-            {renderInlineRewriteCard()}
-          </div>
-        )}
         <textarea
           ref={textareaRef}
           value={normalizedContent}
@@ -819,7 +568,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {parsed.blocks.map((block) => {
-                const isSelectedBlock = !isVaultMode && selection?.blockIndex === block.index
                 const isEditing = editingBlock?.index === block.index
                 const isHovered = hoveredBlockIndex === block.index
 
@@ -854,23 +602,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                         }}
                         style={inlineBlockTextareaStyle}
                       />
-                    </div>
-                  )
-                }
-
-                if (isSelectedBlock) {
-                  return (
-                    <div
-                      key={block.id}
-                      ref={(el) => {
-                        if (el) blockNodesRef.current.set(block.index, el)
-                        else blockNodesRef.current.delete(block.index)
-                      }}
-                    >
-                      {renderInlineRewriteCard(
-                        block.paragraphIndex ? `第 ${block.paragraphIndex} 段` : `L${block.startLine}`,
-                        block,
-                      )}
                     </div>
                   )
                 }
@@ -913,19 +644,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                         >
                           编辑
                         </button>
-                        {!isVaultMode && (
-                          <button
-                            type="button"
-                            onMouseUp={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              openBlockRewrite(block)
-                            }}
-                            style={miniToolAccentBtnStyle}
-                          >
-                            AI 改写
-                          </button>
-                        )}
                       </div>
                     )}
 
@@ -1025,9 +743,6 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
             </div>
           )}
 
-          {!isVaultMode && selection && selection.blockIndex === undefined && (
-            <div style={{ marginTop: 14 }}>{renderInlineRewriteCard()}</div>
-          )}
         </article>
       </div>
     </div>
@@ -1183,17 +898,6 @@ const miniToolBtnStyle: CSSProperties = {
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-secondary)',
   fontSize: 11,
-  cursor: 'pointer',
-}
-
-const miniToolAccentBtnStyle: CSSProperties = {
-  padding: '2px 6px',
-  border: 'none',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-success-primary)',
-  fontSize: 11,
-  fontWeight: 600,
   cursor: 'pointer',
 }
 
@@ -1380,115 +1084,10 @@ const inlineCodeStyle: CSSProperties = {
   color: 'var(--dsw-alias-label-primary)',
 }
 
-const inlineRewriteCardStyle: CSSProperties = {
-  borderRadius: 'var(--dsw-radius-md)',
-  border: '1px solid var(--dsw-alias-border-l3)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  boxShadow: 'var(--dsw-elevation-overlay)',
-  overflow: 'hidden',
-  display: 'flex',
-  flexDirection: 'column',
-}
-
-const rewriteCardHeaderStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  padding: '9px 14px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
 const monoMetaStyle: CSSProperties = {
   fontSize: 11,
   color: 'var(--dsw-alias-label-tertiary)',
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-}
-
-const rewriteDiffBodyStyle: CSSProperties = {
-  padding: '14px 16px',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  fontSize: 15,
-  lineHeight: 1.85,
-  color: 'var(--dsw-alias-label-primary)',
-  whiteSpace: 'pre-wrap',
-}
-
-const selectedPreviewTextStyle: CSSProperties = {
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
-  padding: '1px 2px',
-  borderRadius: 3,
-}
-
-const unselectedContextStyle: CSSProperties = {
-  color: 'var(--dsw-alias-label-secondary)',
-}
-
-const diffRemoveInlineStyle: CSSProperties = {
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-error-primary)',
-  textDecoration: 'line-through',
-  padding: '0 2px',
-  borderRadius: 3,
-}
-
-const diffAddInlineStyle: CSSProperties = {
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-success-primary)',
-  textDecoration: 'none',
-  padding: '0 2px',
-  borderRadius: 3,
-}
-
-const rewriteControlsBoxStyle: CSSProperties = {
-  padding: '10px 14px 12px',
-  borderTop: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 10,
-}
-
-const promptInputWrapStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'flex-start',
-  gap: 8,
-  padding: '7px 10px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-}
-
-const promptTextareaStyle: CSSProperties = {
-  flex: 1,
-  border: 'none',
-  outline: 'none',
-  resize: 'none',
-  overflowY: 'hidden',
-  backgroundColor: 'transparent',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 13,
-  lineHeight: 1.55,
-  fontFamily: 'inherit',
-  padding: 0,
-}
-
-const rewriteFooterRowStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  gap: 8,
-  flexWrap: 'wrap',
-}
-
-const quickChipStyle: CSSProperties = {
-  padding: '4px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 11,
-  cursor: 'pointer',
 }
 
 const rejectBtnStyle: CSSProperties = {

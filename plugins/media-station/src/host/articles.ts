@@ -133,6 +133,7 @@ export class ArticleStore {
   private readonly getDraftsDir: () => string
   private readonly getExtraAssetDirs: () => readonly string[]
   private readonly routePrefix: string
+  private readonly draftBaseline = new Map<string, string>()
 
   constructor(options: ArticleStoreOptions) {
     this.getDraftsDir = options.getDraftsDir
@@ -329,6 +330,7 @@ export class ArticleStore {
   getArticle(slug: string): ArticleDetail {
     const entry = this.resolveArticleEntry(slug)
     const content = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
+    if (!this.draftBaseline.has(entry.slug)) this.draftBaseline.set(entry.slug, content)
     if (entry.kind === 'legacy-file') {
       const st = statSync(entry.draftPath)
       const fm = parseFrontmatter(content)
@@ -398,18 +400,41 @@ export class ArticleStore {
     const entry = this.resolveArticleEntry(slug)
     const previousContent = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
     const normalizedNew = normalizeLineEndings(newContent)
+    const known = this.draftBaseline.get(entry.slug)
 
     if (options?.snapshotLabel) {
       const bundle = this.ensureBundle(slug)
       this.writeSnapshot(bundle.dirPath, previousContent, options.snapshotLabel, options.snapshotSource ?? 'manual')
       writeFileSync(bundle.draftPath, normalizedNew, 'utf8')
       this.syncWechatHtmlIfPresent(bundle.dirPath, normalizedNew)
+      this.draftBaseline.set(bundle.slug, normalizedNew)
       return this.getArticle(bundle.slug)
     }
 
+    if (entry.kind === 'bundle' && known !== undefined && previousContent !== known) {
+      this.writeSnapshot(entry.dirPath, previousContent, '外部修改备份', 'agent')
+    }
     writeFileSync(entry.draftPath, normalizedNew, 'utf8')
     if (entry.kind === 'bundle') {
       this.syncWechatHtmlIfPresent(entry.dirPath, normalizedNew)
+    }
+    this.draftBaseline.set(entry.slug, normalizedNew)
+    return this.getArticle(entry.slug)
+  }
+
+  reconcileDraft(slug: string): ArticleDetail {
+    const entry = this.resolveArticleEntry(slug)
+    if (entry.kind !== 'bundle') return this.getArticle(entry.slug)
+    const content = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
+    const baseline = this.draftBaseline.get(entry.slug)
+    if (baseline === undefined) {
+      this.draftBaseline.set(entry.slug, content)
+      return this.getArticle(entry.slug)
+    }
+    if (baseline !== content) {
+      this.writeSnapshot(entry.dirPath, baseline, '会话修改前', 'agent')
+      this.draftBaseline.set(entry.slug, content)
+      this.syncWechatHtmlIfPresent(entry.dirPath, content)
     }
     return this.getArticle(entry.slug)
   }
@@ -442,21 +467,7 @@ export class ArticleStore {
     this.writeSnapshot(bundle.dirPath, current, `回滚前自动备份（目标：${snap.label}）`, 'rollback')
     writeFileSync(bundle.draftPath, snap.content, 'utf8')
     this.syncWechatHtmlIfPresent(bundle.dirPath, snap.content)
-    return this.getArticle(bundle.slug)
-  }
-
-  saveAiCheck(slug: string, report: AiCheckReport): ArticleDetail {
-    const bundle = this.ensureBundle(slug)
-    writeFileSync(join(bundle.dirPath, 'checks', 'ai-check.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8')
-    return this.getArticle(bundle.slug)
-  }
-
-  saveSkillRun(slug: string, record: SkillRunRecord): ArticleDetail {
-    const bundle = this.ensureBundle(slug)
-    const runsPath = join(bundle.dirPath, 'checks', 'skill-runs.json')
-    const existing = this.readSkillRuns(bundle.dirPath)
-    const next = [record, ...existing.filter((r) => r.skillId !== record.skillId)].slice(0, 12)
-    writeFileSync(runsPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    this.draftBaseline.set(bundle.slug, normalizeLineEndings(snap.content))
     return this.getArticle(bundle.slug)
   }
 

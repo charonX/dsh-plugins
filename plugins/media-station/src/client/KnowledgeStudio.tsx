@@ -75,14 +75,6 @@ const SEARCH_SCOPES: readonly { id: SearchScope; label: string }[] = [
   { id: 'memory', label: 'memory' },
 ]
 
-const NOOP_REWRITE = async () => ({
-  originalText: '',
-  rewrittenText: '',
-  segments: [],
-  model: '',
-})
-
-const NOOP_ACCEPT = async () => false
 const NOOP_ROLLBACK = async () => {}
 
 export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
@@ -754,8 +746,6 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                   onConsumeFocusRange={() => setDocFocusRange(null)}
                   onRequestSourceMode={() => setDocSourceMode(true)}
                   onSelectSnapshotId={() => {}}
-                  onRewriteSelection={NOOP_REWRITE}
-                  onAcceptRewrite={NOOP_ACCEPT}
                   onRollback={NOOP_ROLLBACK}
                   onExitDiff={() => {}}
                   mode="vault"

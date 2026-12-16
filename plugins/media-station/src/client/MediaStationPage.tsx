@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
-  AiCheckFinding,
   ArticleDetail,
   ArticleSummary,
   AspectRatio,
@@ -10,13 +10,12 @@ import type {
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
-  ProviderGroupView,
   WechatStyleId,
   WechatStyleOption,
 } from '../shared/api.ts'
 import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
 import { mediaApi } from './api.ts'
-import { DraftEditor, type FocusTarget, type SelectionRange } from './DraftEditor.tsx'
+import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
 import {
   IconArchive,
   IconBook,
@@ -27,14 +26,25 @@ import {
   IconSearch,
   IconSettings,
 } from './Icons.tsx'
-import { InterviewPanel } from './InterviewPanel.tsx'
 import { KnowledgeStudio } from './KnowledgeStudio.tsx'
 import type { MessageKey } from './locales.ts'
+import { RightDock, type DockTab } from './RightDock.tsx'
 import { RightPanel, type RightTab } from './RightPanel.tsx'
+import { SessionPane, type SessionQuickRequest } from './SessionPane.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
-import { WorkflowColumn, type WorkflowTab } from './WorkflowColumn.tsx'
+import { SnapshotHistory } from './SnapshotHistory.tsx'
+import type { MediaStationSessionClient } from './sessionClient.ts'
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string
+
+export interface MediaStationPageInjected {
+  readonly sessionClient: MediaStationSessionClient
+}
+
+export type MediaStationPageProps = PropsRuntime<'main'>
+  & InjectFace<MediaStationPageInjected>
+  & PropsRenderSlots<'media-station.conversation'>
+  & { readonly t: TranslateNS<'media-station'> }
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso)
@@ -52,11 +62,10 @@ function shortDraftsLabel(draftsDir: string): string {
   return `${clean}/`
 }
 
-export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): ReactElement {
+export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider }: MediaStationPageProps): ReactElement {
   const [articles, setArticles] = useState<ArticleSummary[]>([])
   const [skills, setSkills] = useState<DbsSkillInfo[]>([])
   const [settings, setSettings] = useState<MediaStationSettingsView | null>(null)
-  const [catalog, setCatalog] = useState<ProviderGroupView[]>([])
   const [wechatStyles, setWechatStyles] = useState<WechatStyleOption[]>([])
 
   const [filterText, setFilterText] = useState('')
@@ -66,12 +75,15 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   const [draftText, setDraftText] = useState('')
   const [dirty, setDirty] = useState(false)
 
-  const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('rail')
   const [diffMode, setDiffMode] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null)
   const [rightTab, setRightTab] = useState<RightTab>('platforms')
-  const [focusRange, setFocusRange] = useState<FocusTarget | null>(null)
+  const [dockTab, setDockTab] = useState<DockTab>('session')
+  const [selection, setSelection] = useState<SelectionRange | null>(null)
+  const [pendingRequest, setPendingRequest] = useState<SessionQuickRequest | null>(null)
+  const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
+  const [sessionReloadKey, setSessionReloadKey] = useState(0)
 
   const [activeView, setActiveView] = useState<'studio' | 'knowledge'>('studio')
   const [knowledgeMounted, setKnowledgeMounted] = useState(false)
@@ -82,11 +94,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   const [notice, setNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [creatingTitle, setCreatingTitle] = useState<string | null>(null)
-  const [interviewTarget, setInterviewTarget] = useState<
-    | { mode: 'new' }
-    | { mode: 'article'; slug: string; title: string }
-    | null
-  >(null)
+  const [creatingMode, setCreatingMode] = useState<'article' | 'draft'>('article')
 
   const openSeqRef = useRef(0)
   const tr: Translate = (key, params) => t(key as MessageKey, params)
@@ -134,7 +142,9 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       setDirty(false)
       setDiffMode(false)
       setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
-      setFocusRange(null)
+      setSelection(null)
+      setPendingRequest(null)
+      setSyncConflict(null)
     } catch (error) {
       if (seq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -155,7 +165,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         setArticles(boot.articles)
         setSkills(boot.skills)
         setSettings(boot.settings)
-        setCatalog(boot.catalog)
         setWechatStyles(boot.wechatStyles)
         if (boot.articles.length > 0) {
           const seq = ++openSeqRef.current
@@ -168,6 +177,9 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           setDraftText(normalized)
           setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
           setDirty(false)
+          setSelection(null)
+          setPendingRequest(null)
+          setSyncConflict(null)
         }
       } catch (error) {
         if (alive) {
@@ -184,6 +196,10 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
 
   const saveCurrentDraft = async (): Promise<ArticleDetail | null> => {
     if (!article) return null
+    if (syncConflict !== null) {
+      notify('请先处理会话写入与本地未保存内容的冲突', 'error')
+      return null
+    }
     const reqSeq = openSeqRef.current
     setBusyAction('save')
     try {
@@ -211,6 +227,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   const handleCreateArticle = async (): Promise<void> => {
     const title = (creatingTitle ?? '').trim()
     if (!title) return
+    const mode = creatingMode
     const reqSeq = ++openSeqRef.current
     setBusyAction('create')
     try {
@@ -218,14 +235,18 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       if (reqSeq !== openSeqRef.current) return
       const normalized = normalizeLineEndings(created.content)
       setCreatingTitle(null)
+      setCreatingMode('article')
       setArticle({ ...created, content: normalized })
       setActiveSlug(created.summary.slug)
       setArticleKey((k) => k + 1)
       setDraftText(normalized)
       setDirty(false)
       setDiffMode(false)
-      setFocusRange(null)
       setActiveSnapshotId(null)
+      setSelection(null)
+      setSyncConflict(null)
+      setPendingRequest(mode === 'draft' ? { id: Date.now(), skillId: 'interview-writing', topic: title } : null)
+      if (mode === 'draft') setDockTab('session')
       await refreshArticleList()
       notify(`已新建底稿：${created.summary.title}`)
     } catch (error) {
@@ -250,6 +271,10 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         setDraftText(normalized)
         setDirty(false)
         setActiveSnapshotId(migrated.snapshots[0]?.id ?? null)
+        setSyncConflict(null)
+        setSelection(null)
+        setPendingRequest(null)
+        setSessionReloadKey((value) => value + 1)
       }
       await refreshArticleList()
       notify(`已转为独立文章目录：${migrated.summary.slug}/`)
@@ -260,7 +285,20 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     }
   }
 
-  const handleInterviewArticleReady = async (detail: ArticleDetail): Promise<void> => {
+  const beginCreate = async (mode: 'article' | 'draft'): Promise<void> => {
+    if (dirty) {
+      const saved = await saveCurrentDraft()
+      if (!saved) return
+    }
+    setCreatingMode(mode)
+    setCreatingTitle('')
+  }
+
+  const handlePendingConsumed = useCallback((): void => {
+    setPendingRequest(null)
+  }, [])
+
+  const applyArticleDetail = useCallback((detail: ArticleDetail): void => {
     const normalized = normalizeLineEndings(detail.content)
     setArticle({ ...detail, content: normalized })
     setActiveSlug(detail.summary.slug)
@@ -268,21 +306,59 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     setDraftText(normalized)
     setDirty(false)
     setDiffMode(false)
-    setFocusRange(null)
     setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
-    await refreshArticleList()
-  }
+    setSelection(null)
+    setSyncConflict(null)
+    void refreshArticleList()
+  }, [refreshArticleList])
 
-  const openInterview = async (mode: 'new' | 'article'): Promise<void> => {
+  const handleArticleSynced = useCallback((detail: ArticleDetail): void => {
+    if (article === null || detail.summary.slug !== article.summary.slug) return
+    const incoming = normalizeLineEndings(detail.content)
+    const current = normalizeLineEndings(article.content)
     if (dirty) {
-      const saved = await saveCurrentDraft()
-      if (!saved) return
-    }
-    if (mode === 'new' || !article) {
-      setInterviewTarget({ mode: 'new' })
+      if (incoming !== current) {
+        setSyncConflict(detail)
+      } else {
+        setArticle({ ...detail, content: incoming })
+      }
       return
     }
-    setInterviewTarget({ mode: 'article', slug: article.summary.slug, title: article.summary.title })
+    if (incoming !== current) {
+      applyArticleDetail(detail)
+      return
+    }
+    setArticle({ ...detail, content: incoming })
+    setActiveSnapshotId((previous) => (
+      previous !== null && detail.snapshots.some((snapshot) => snapshot.id === previous)
+        ? previous
+        : detail.snapshots[0]?.id ?? null
+    ))
+    void refreshArticleList()
+  }, [article, dirty, applyArticleDetail, refreshArticleList])
+
+  const handleLoadConflict = useCallback((): void => {
+    if (syncConflict !== null) applyArticleDetail(syncConflict)
+  }, [syncConflict, applyArticleDetail])
+
+  const handleKeepLocal = async (): Promise<void> => {
+    if (article === null || syncConflict === null) return
+    const reqSeq = openSeqRef.current
+    setBusyAction('sync-keep')
+    try {
+      const updated = await mediaApi.createSnapshot(article.summary.slug, '保留本地前（会话版本）')
+      if (reqSeq !== openSeqRef.current) return
+      setArticle({ ...updated, content: normalizeLineEndings(updated.content) })
+      setSyncConflict(null)
+      await refreshArticleList()
+      notify('已为会话版本留存快照，本地修改仍保留')
+    } catch (error) {
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+    } finally {
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
+    }
   }
 
   const handleCreateSnapshot = async (): Promise<void> => {
@@ -312,68 +388,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     }
   }
 
-  const handleRewriteSelection = async (
-    range: SelectionRange,
-    instruction: string,
-    skillId?: string,
-  ) => {
-    if (!article) throw new Error('请先选择文章')
-    const reqSeq = openSeqRef.current
-    let targetSlug = article.summary.slug
-    if (dirty) {
-      const saved = await mediaApi.saveDraft(article.summary.slug, draftText)
-      if (reqSeq !== openSeqRef.current) throw new Error('已切换文章')
-      const normalized = normalizeLineEndings(saved.content)
-      setArticle({ ...saved, content: normalized })
-      setActiveSlug(saved.summary.slug)
-      setDirty(false)
-      targetSlug = saved.summary.slug
-    }
-    return await mediaApi.rewriteSelection(targetSlug, {
-      start: range.start,
-      end: range.end,
-      selectedText: range.text,
-      instruction,
-      skillId,
-    })
-  }
-
-  const handleAcceptRewrite = async (
-    range: SelectionRange,
-    rewrittenText: string,
-    instruction: string,
-  ): Promise<boolean> => {
-    if (!article) return false
-    const reqSeq = openSeqRef.current
-    const normalized = normalizeLineEndings(draftText)
-    const nextContent = `${normalized.slice(0, range.start)}${rewrittenText}${normalized.slice(range.end)}`
-    setBusyAction('accept-rewrite')
-    try {
-      const label = `选区改写：${instruction.slice(0, 24)}`
-      const updated = await mediaApi.saveDraft(article.summary.slug, nextContent, {
-        snapshotLabel: label,
-        snapshotSource: 'selection-rewrite',
-      })
-      if (reqSeq !== openSeqRef.current) return false
-      const nextNormalized = normalizeLineEndings(updated.content)
-      setArticle({ ...updated, content: nextNormalized })
-      setActiveSlug(updated.summary.slug)
-      setDraftText(nextNormalized)
-      setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
-      setDirty(false)
-      await refreshArticleList()
-      notify('已接受局部改写并自动存档改前快照')
-      return true
-    } catch (error) {
-      if (reqSeq === openSeqRef.current) {
-        notify(error instanceof Error ? error.message : String(error), 'error')
-      }
-      return false
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
   const handleRollback = async (snapshotId: string): Promise<void> => {
     if (!article) return
     const reqSeq = openSeqRef.current
@@ -389,6 +403,8 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
       setDirty(false)
       setDiffMode(false)
+      setSelection(null)
+      setSyncConflict(null)
       await refreshArticleList()
       notify('已回滚到所选快照（回滚前版本已自动备份）')
     } catch (error) {
@@ -400,92 +416,22 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     }
   }
 
-  const handleRunAiCheck = async (): Promise<void> => {
-    if (!article) return
-    const reqSeq = openSeqRef.current
-    setBusyAction('ai-check')
-    setWorkflowTab('rail')
-    try {
-      const res = await mediaApi.runAiCheck(article.summary.slug, draftText)
-      if (reqSeq !== openSeqRef.current) return
-      setArticle(res.article)
-      setActiveSlug(res.article.summary.slug)
-      await refreshArticleList()
-      notify(`AI 味检测完成：命中 ${res.report.findings.length} 处`)
-    } catch (error) {
-      if (reqSeq === openSeqRef.current) {
-        notify(error instanceof Error ? error.message : String(error), 'error')
-      }
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
-  const handleRunSkill = async (skill: DbsSkillInfo): Promise<void> => {
-    if (!article) return
-    if (skill.id === 'dbs-ai-check') {
-      await handleRunAiCheck()
-      return
-    }
-    const reqSeq = openSeqRef.current
-    setBusyAction(`skill-${skill.id}`)
-    try {
-      const res = await mediaApi.runSkill(article.summary.slug, skill.id, draftText)
-      if (reqSeq !== openSeqRef.current) return
-      setArticle(res.article)
-      setActiveSlug(res.article.summary.slug)
-      if (res.mode === 'wechat-html') {
-        setRightTab('platforms')
-        notify('已按 dbs-wechat-html 更新公众号排版')
-      } else {
-        notify(`${skill.title} 已完成`)
-      }
-      await refreshArticleList()
-    } catch (error) {
-      if (reqSeq === openSeqRef.current) {
-        notify(error instanceof Error ? error.message : String(error), 'error')
-      }
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
-  const handleLocateFinding = (finding: AiCheckFinding): void => {
-    if (finding.start !== null && finding.end !== null) {
-      setDiffMode(false)
-      setFocusRange({
-        start: finding.start,
-        end: finding.end,
-        hint: finding.issue,
-        nonce: Date.now(),
-      })
-      return
-    }
-    void navigator.clipboard
-      .writeText(finding.quote)
-      .then(() => notify('未精确匹配到位置，已复制该原句'))
-      .catch(() => notify('未精确匹配到位置且复制失败', 'error'))
-  }
-
   const handleSelectSnapshot = (snapshot: DraftSnapshot): void => {
     setActiveSnapshotId(snapshot.id)
     setDiffMode(true)
   }
 
-  const handleGeneratePlatform = async (platform: PlatformId, styleId?: WechatStyleId): Promise<boolean> => {
+  const handleRenderWechat = async (styleId: WechatStyleId): Promise<boolean> => {
     if (!article) return false
     const reqSeq = openSeqRef.current
-    setBusyAction(`platform-${platform}`)
+    setBusyAction('platform-wechat')
     try {
-      const updated = await mediaApi.generatePlatform(article.summary.slug, platform, {
-        styleId,
-        draftContent: draftText,
-      })
+      const updated = await mediaApi.renderWechat(article.summary.slug, styleId, draftText)
       if (reqSeq !== openSeqRef.current) return false
       setArticle(updated)
       setActiveSlug(updated.summary.slug)
       await refreshArticleList()
-      notify(platform === 'wechat' ? '已切换公众号排版风格' : '已生成平台衍生内容')
+      notify('已切换公众号排版风格')
       return true
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
@@ -578,24 +524,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     }
   }
 
-  const handleSuggestImagePrompt = async (usage: 'cover' | 'inline' | 'card'): Promise<string | null> => {
-    if (!article) return null
-    const reqSeq = openSeqRef.current
-    setBusyAction('suggest-prompt')
-    try {
-      const res = await mediaApi.suggestImagePrompt(article.summary.slug, usage)
-      if (reqSeq !== openSeqRef.current) return null
-      return res.prompt
-    } catch (error) {
-      if (reqSeq === openSeqRef.current) {
-        notify(error instanceof Error ? error.message : String(error), 'error')
-      }
-      return null
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
   const handleGenerateImage = async (prompt: string, aspectRatio: AspectRatio): Promise<void> => {
     if (!article) return
     const reqSeq = openSeqRef.current
@@ -653,7 +581,9 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
     setDraftText(normalized)
     setDirty(false)
     setDiffMode(false)
-    setFocusRange(null)
+    setSelection(null)
+    setPendingRequest(null)
+    setSyncConflict(null)
     setActiveSnapshotId(created.snapshots[0]?.id ?? null)
     setActiveView('studio')
   }, [dirty, refreshArticleList])
@@ -661,8 +591,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
   if (loading) {
     return <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
   }
-
-  const modelName = settings?.effectiveModel?.model ?? '未选择模型'
 
   return (
     <div style={pageShellStyle}>
@@ -706,15 +634,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           <button
             type="button"
             onClick={() => setShowSettings(true)}
-            style={modelPillBtnStyle}
-            title="点击配置写作模型与生图参数"
-          >
-            <span style={modelDotStyle} />
-            <span>{modelName}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSettings(true)}
             style={iconBtnStyle}
             aria-label={t('settings')}
             title={t('settings')}
@@ -743,6 +662,25 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
         </div>
       )}
 
+      {syncConflict !== null && (
+        <div style={syncConflictBarStyle}>
+          <span>会话已修改 draft.md，当前编辑器有未保存改动。</span>
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+            <button type="button" onClick={handleLoadConflict} style={docBarBtnStyle}>
+              加载会话版本
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => void handleKeepLocal()}
+              style={newBtnStyle}
+            >
+              {busyAction === 'sync-keep' ? '处理中...' : '保留本地（快照会话版本）'}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={{ ...fourColGridStyle, display: activeView === 'studio' ? 'flex' : 'none' }}>
         <aside style={col1Style}>
           <div style={col1HeaderStyle}>
@@ -751,7 +689,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
             </span>
             <button
               type="button"
-              onClick={() => setCreatingTitle('')}
+              onClick={() => void beginCreate('article')}
               style={newBtnStyle}
             >
               <IconPlus size={12} />
@@ -762,7 +700,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           <button
             type="button"
             disabled={busyAction !== null}
-            onClick={() => void openInterview('new')}
+            onClick={() => void beginCreate('draft')}
             style={writeDraftBtnStyle}
           >
             <IconPen size={12} />
@@ -799,11 +737,18 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
                   if (e.key === 'Enter') void handleCreateArticle()
                   if (e.key === 'Escape') setCreatingTitle(null)
                 }}
-                placeholder={t('createPlaceholder')}
+                placeholder={creatingMode === 'draft' ? '输入底稿主题后回车' : t('createPlaceholder')}
                 style={createInputStyle}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <button type="button" onClick={() => setCreatingTitle(null)} style={ghostBtnStyle}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingTitle(null)
+                    setCreatingMode('article')
+                  }}
+                  style={ghostBtnStyle}
+                >
                   {t('cancel')}
                 </button>
                 <button type="button" onClick={() => void handleCreateArticle()} style={newBtnStyle}>
@@ -889,26 +834,6 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           </div>
         </aside>
 
-        <WorkflowColumn
-          t={tr}
-          activeTab={workflowTab}
-          onTabChange={(tab) => {
-            setWorkflowTab(tab)
-            if (tab === 'rail' && diffMode) setDiffMode(false)
-          }}
-          article={article}
-          skills={skills}
-          busyAction={busyAction}
-          activeSnapshotId={activeSnapshotId}
-          onRunAiCheck={handleRunAiCheck}
-          onRunSkill={handleRunSkill}
-          onLocateFinding={handleLocateFinding}
-          onSelectSnapshot={handleSelectSnapshot}
-          onRollbackSnapshot={handleRollback}
-          onOpenInterview={(mode) => void openInterview(mode)}
-          onNotify={notify}
-        />
-
         <main style={col3Style}>
           {article && settings ? (
             <>
@@ -925,7 +850,7 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
                   {dirty && (
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || syncConflict !== null}
                       onClick={() => void saveCurrentDraft()}
                       style={saveInlineBtnStyle}
                     >
@@ -964,17 +889,16 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
                 diffMode={diffMode}
                 sourceMode={sourceMode}
                 activeSnapshotId={activeSnapshotId}
-                focusRange={focusRange}
+                focusRange={null}
                 busy={busyAction !== null}
                 onChange={(next) => {
                   setDraftText(next)
                   setDirty(next !== article.content)
                 }}
-                onConsumeFocusRange={() => setFocusRange(null)}
+                onConsumeFocusRange={() => {}}
                 onRequestSourceMode={() => setSourceMode(true)}
                 onSelectSnapshotId={setActiveSnapshotId}
-                onRewriteSelection={handleRewriteSelection}
-                onAcceptRewrite={handleAcceptRewrite}
+                onSelectionChange={setSelection}
                 onRollback={handleRollback}
                 onExitDiff={() => setDiffMode(false)}
               />
@@ -984,27 +908,59 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
           )}
         </main>
 
-        {article && settings && (
-          <RightPanel
-            articleKey={articleKey}
-            draftText={draftText}
-            activeTab={rightTab}
-            onTabChange={setRightTab}
-            article={article}
-            settings={settings}
-            wechatStyles={wechatStyles}
-            busyAction={busyAction}
-            onGeneratePlatform={handleGeneratePlatform}
-            onSavePlatform={handleSavePlatform}
-            onUploadAsset={handleUploadAsset}
-            onImportExtraAsset={handleImportExtraAsset}
-            onDeleteAsset={handleDeleteAsset}
-            onSuggestImagePrompt={handleSuggestImagePrompt}
-            onGenerateImage={handleGenerateImage}
-            onOpenSettings={() => setShowSettings(true)}
-            onNotify={notify}
-          />
-        )}
+        <RightDock
+          activeTab={dockTab}
+          onTabChange={setDockTab}
+          sessionPane={(
+            <SessionPane
+              slug={article?.summary.slug ?? null}
+              title={article?.summary.title ?? null}
+              skills={skills}
+              selection={selection}
+              onClearSelection={() => setSelection(null)}
+              pendingRequest={pendingRequest}
+              onPendingConsumed={handlePendingConsumed}
+              reloadKey={sessionReloadKey}
+              onArticleSynced={handleArticleSynced}
+              onNotify={notify}
+              sessionClient={sessionClient}
+              SessionProvider={SessionProvider}
+              renderSlot={renderSlot}
+            />
+          )}
+          productsPane={article && settings ? (
+            <RightPanel
+              embedded
+              articleKey={articleKey}
+              draftText={draftText}
+              activeTab={rightTab}
+              onTabChange={setRightTab}
+              article={article}
+              settings={settings}
+              wechatStyles={wechatStyles}
+              busyAction={busyAction}
+              onRenderWechat={handleRenderWechat}
+              onSavePlatform={handleSavePlatform}
+              onUploadAsset={handleUploadAsset}
+              onImportExtraAsset={handleImportExtraAsset}
+              onDeleteAsset={handleDeleteAsset}
+              onGenerateImage={handleGenerateImage}
+              onOpenSettings={() => setShowSettings(true)}
+              onNotify={notify}
+            />
+          ) : (
+            <div style={dockEmptyStyle}>选择底稿后查看平台成品与素材</div>
+          )}
+          snapshotsPane={(
+            <SnapshotHistory
+              article={article}
+              activeSnapshotId={activeSnapshotId}
+              busyAction={busyAction}
+              onSelectSnapshot={handleSelectSnapshot}
+              onRollbackSnapshot={handleRollback}
+            />
+          )}
+        />
       </div>
 
       {knowledgeMounted && (
@@ -1028,22 +984,8 @@ export function MediaStationPage({ t }: { t: TranslateNS<'media-station'> }): Re
       {showSettings && settings && (
         <SettingsModal
           settings={settings}
-          catalog={catalog}
           onSave={handleSaveSettings}
           onClose={() => setShowSettings(false)}
-        />
-      )}
-
-      {interviewTarget && (
-        <InterviewPanel
-          key={interviewTarget.mode === 'new' ? 'new' : interviewTarget.slug}
-          t={tr}
-          mode={interviewTarget.mode}
-          slug={interviewTarget.mode === 'article' ? interviewTarget.slug : null}
-          initialTitle={interviewTarget.mode === 'article' ? interviewTarget.title : undefined}
-          onClose={() => setInterviewTarget(null)}
-          onArticleReady={handleInterviewArticleReady}
-          onNotify={notify}
         />
       )}
     </div>
@@ -1117,25 +1059,28 @@ const viewSwitcherBtnActiveStyle: CSSProperties = {
   boxShadow: 'var(--dsw-elevation-panel)',
 }
 
-const modelPillBtnStyle: CSSProperties = {
-  display: 'inline-flex',
+const syncConflictBarStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
   alignItems: 'center',
-  gap: 6,
-  padding: '4px 10px',
-  borderRadius: 999,
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  color: 'var(--dsw-alias-label-primary)',
+  gap: 12,
+  flexShrink: 0,
+  padding: '8px 16px',
   fontSize: 12,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  cursor: 'pointer',
+  borderBottom: '1px solid var(--dsw-alias-border-l1)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, var(--dsw-alias-bg-layer-2))',
+  color: 'var(--dsw-alias-state-warn-primary)',
 }
 
-const modelDotStyle: CSSProperties = {
-  width: 7,
-  height: 7,
-  borderRadius: '50%',
-  backgroundColor: 'var(--dsw-alias-state-success-primary)',
+const dockEmptyStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 18,
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-tertiary)',
+  textAlign: 'center',
 }
 
 const iconBtnStyle: CSSProperties = {

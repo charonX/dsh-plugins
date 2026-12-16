@@ -15,18 +15,18 @@ export type RightTab = 'platforms' | 'assets'
 export interface RightPanelProps {
   readonly articleKey: number
   readonly draftText: string
+  readonly embedded?: boolean
   readonly activeTab: RightTab
   readonly onTabChange: (tab: RightTab) => void
   readonly article: ArticleDetail
   readonly settings: MediaStationSettingsView
   readonly wechatStyles: readonly WechatStyleOption[]
   readonly busyAction: string | null
-  readonly onGeneratePlatform: (platform: PlatformId, styleId?: WechatStyleId) => Promise<boolean>
+  readonly onRenderWechat: (styleId: WechatStyleId) => Promise<boolean>
   readonly onSavePlatform: (platform: Exclude<PlatformId, 'wechat'>, content: string) => Promise<boolean>
   readonly onUploadAsset: (filename: string, dataBase64: string) => Promise<void>
   readonly onImportExtraAsset: (extraId: string) => Promise<void>
   readonly onDeleteAsset: (assetName: string) => Promise<void>
-  readonly onSuggestImagePrompt: (usage: 'cover' | 'inline' | 'card') => Promise<string | null>
   readonly onGenerateImage: (prompt: string, aspectRatio: AspectRatio) => Promise<void>
   readonly onOpenSettings: () => void
   readonly onNotify: (message: string, type?: 'info' | 'error') => void
@@ -112,7 +112,7 @@ export function RightPanel(props: RightPanelProps): ReactElement {
   }
 
   return (
-    <aside style={panelStyle}>
+    <aside style={props.embedded === true ? embeddedPanelStyle : panelStyle}>
       <div style={headerRowStyle}>
         <div style={segmentedStyle}>
           <button
@@ -179,7 +179,7 @@ export function RightPanel(props: RightPanelProps): ReactElement {
                           key={style.id}
                           type="button"
                           disabled={props.busyAction !== null}
-                          onClick={() => void props.onGeneratePlatform('wechat', style.id)}
+                          onClick={() => void props.onRenderWechat(style.id)}
                           style={{
                             ...stylePillStyle,
                             ...(active ? stylePillActiveStyle : {}),
@@ -241,23 +241,12 @@ export function RightPanel(props: RightPanelProps): ReactElement {
             {platformTab === 'xiaohongshu' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={rowBetweenStyle}>
-                  <span style={mutedTextStyle}>基于当前底稿衍生小红书标题、封面字、短正文与标签</span>
-                  <button
-                    type="button"
-                    disabled={props.busyAction !== null}
-                    onClick={async () => {
-                      const ok = await props.onGeneratePlatform('xiaohongshu')
-                      if (ok) setXhsDraft(null)
-                    }}
-                    style={copyPrimaryBtnStyle}
-                  >
-                    {props.busyAction === 'platform-xiaohongshu' ? '生成中...' : '生成小红书'}
-                  </button>
+                  <span style={mutedTextStyle}>在「会话」里让 AI 生成小红书版本，再粘贴到这里保存或复制</span>
                 </div>
                 <textarea
                   value={xhsValue}
                   onChange={(e) => setXhsDraft(e.target.value)}
-                  placeholder="点击「生成小红书」，按底稿生成可直接复制的小红书版本..."
+                  placeholder="在会话中生成小红书版本后，粘贴到这里保存..."
                   style={platformTextareaStyle}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -289,23 +278,12 @@ export function RightPanel(props: RightPanelProps): ReactElement {
             {platformTab === 'wechat-tuwen' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={rowBetweenStyle}>
-                  <span style={mutedTextStyle}>基于当前底稿衍生公众号小绿书多图卡片与配文</span>
-                  <button
-                    type="button"
-                    disabled={props.busyAction !== null}
-                    onClick={async () => {
-                      const ok = await props.onGeneratePlatform('wechat-tuwen')
-                      if (ok) setTuwenDraft(null)
-                    }}
-                    style={copyPrimaryBtnStyle}
-                  >
-                    {props.busyAction === 'platform-wechat-tuwen' ? '生成中...' : '生成小绿书'}
-                  </button>
+                  <span style={mutedTextStyle}>在「会话」里让 AI 生成小绿书版本，再粘贴到这里保存或复制</span>
                 </div>
                 <textarea
                   value={tuwenValue}
                   onChange={(e) => setTuwenDraft(e.target.value)}
-                  placeholder="点击「生成小绿书」，产出多图卡片文案与短配文..."
+                  placeholder="在会话中生成小绿书版本后，粘贴到这里保存..."
                   style={platformTextareaStyle}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -354,7 +332,7 @@ export function RightPanel(props: RightPanelProps): ReactElement {
                   <textarea
                     value={imagePrompt}
                     onChange={(e) => setImagePrompt(e.target.value)}
-                    placeholder="输入生图提示词，或点「提炼提示词」自动生成..."
+                    placeholder="输入生图提示词，可先在会话里让 AI 生成后粘贴..."
                     style={{ ...platformTextareaStyle, minHeight: 72 }}
                   />
                   <div style={rowBetweenStyle}>
@@ -368,29 +346,14 @@ export function RightPanel(props: RightPanelProps): ReactElement {
                       <option value="3:4">3:4 小红书／小绿书</option>
                       <option value="16:9">16:9 通用横图</option>
                     </select>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        disabled={props.busyAction !== null}
-                        onClick={async () => {
-                          const suggested = await props.onSuggestImagePrompt('cover')
-                          if (suggested !== null && suggested.trim() !== '') {
-                            setImagePrompt(suggested)
-                          }
-                        }}
-                        style={secondaryBtnStyle}
-                      >
-                        {props.busyAction === 'suggest-prompt' ? '提炼中...' : '提炼提示词'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={props.busyAction !== null || !imagePrompt.trim()}
-                        onClick={() => void props.onGenerateImage(imagePrompt, aspectRatio)}
-                        style={copyPrimaryBtnStyle}
-                      >
-                        {props.busyAction === 'generate-image' ? '生成中...' : '生成图片'}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={props.busyAction !== null || !imagePrompt.trim()}
+                      onClick={() => void props.onGenerateImage(imagePrompt, aspectRatio)}
+                      style={copyPrimaryBtnStyle}
+                    >
+                      {props.busyAction === 'generate-image' ? '生成中...' : '生成图片'}
+                    </button>
                   </div>
                 </div>
               )}
@@ -501,6 +464,16 @@ const panelStyle: CSSProperties = {
   minHeight: 0,
   borderLeft: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+}
+
+const embeddedPanelStyle: CSSProperties = {
+  width: '100%',
+  flex: 1,
+  minHeight: 0,
+  minWidth: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'hidden',
 }
 
 const headerRowStyle: CSSProperties = {

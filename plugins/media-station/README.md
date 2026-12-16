@@ -6,13 +6,30 @@
 
 ## 视角一：创作台（Studio）
 
-以底稿为中心，解决单篇文章从打磨、AI 味检测到多平台衍生与图片归集的核心摩擦：
+创作台以底稿为中心，AI 协作全部发生在 DSH 原生会话中。插件不再内置直连模型的采访、选区改写、AI 质检或平台文案生成表单，也不保存模型选择；模型与 reasoning effort 在会话输入框中选择。
 
-1. **底稿居中 + 选区弹框改写**：直接编辑 Markdown 底稿，划选任意段落或句子弹出修改意见框，针对局部调用宿主模型改写。
-2. **可视化 Diff 与自动快照**：局部改写提供词级红删绿增 Diff 确认；每次接受改写或手动存档自动在 `.history/` 留档，支持任意历史版本逐行对比与回滚。
-3. **写作步骤轨**：侧边栏固化 0 写底稿 + 打磨、质检、包装阶段。0 写底稿打开采访面板，加载 `home-repos/skills/interview-writing` 多轮追问并按作者原话成文；打磨/质检/包装动态读取本地 `skills/dbs/subskills/<name>/SKILL.md` 执行，`dbs-ai-check` 支持点击命中条目直接高亮定位底稿原句。
-4. **本地闭环多平台成品**：基于同一份底稿产出可直接复制的**公众号行内样式 HTML**（内置 `dbs-wechat-html` 6 套精选风格与实时预览）、**小红书版**、**公众号图文（小绿书）版**。
-5. **图片产物统一归集与可配置生图**：文章目录 `assets/` 平铺预览与上传，支持从知识库既有图片目录一键归集，并支持在设置中配置 Gemini 或 OpenAI-compatible 生图接口（密钥仅存本机 `~/.dsh/media-station/settings.json`，权限 `0600`，前端脱敏不回显）。
+### 会话与右侧 dock
+
+- 一篇 bundle 底稿对应一个 DSH session，映射保存在 `~/.dsh/media-station/ai-sessions.json`。会话 cwd 必须是 home-repos 工作区根，host 会校验存活会话的 cwd。
+- 右侧 dock 默认「会话」tab，嵌入 DSH 原生 Conversation（显示思考、流式输出、工具调用与截断提示）。切换底稿切换 session；切到「产物」「快照」tab 不卸载会话。会话缺失时可重建，「在主页打开」可跳到主会话视图。
+- 快捷指令分为「写底稿 / 打磨 / 质检 / 包装」，只把一条以 `/<skill-id>` 开头的消息预填进 composer（带底稿路径、可选采访实录与选区引用），不会自动发送或直接调用模型。
+- 会话 turn 结束后插件 reconcile 外部 `draft.md` 修改并补快照；编辑器有未保存改动时显示冲突栏，由用户选择加载会话版本或保留本地并另存快照。
+- 每篇文章会话创建后，插件会尝试用文章标题命名该会话，便于在左侧会话列表识别。
+
+### 宿主工具与技能
+
+- 全局注册、按当前 session 绑定解析文章的工具：`media_station_current_article`、`media_station_save_draft`、`media_station_save_platform_copy`。未绑定 session 的调用返回明确错误；`save_draft` 会写入快照。
+- `skills/dbs/subskills/<id>/SKILL.md` 的 8 个 dbs 子技能注册为运行时技能（`modelInvocable: false`、`userInvocable: true`），可通过 composer 的 `/` 菜单调用。
+- `/interview-writing`、`/dbs` 由项目 skill 发现机制从 `home-repos/.dsh/skills`（指向 `skills/`）发现；会话 cwd 为 home-repos 根时生效。
+- 要求 DSH >= `0.2.3-alpha.3`，以提供共享 Conversation 嵌入与 session 创建能力。
+
+### 编辑器、快照与平台成品
+
+1. **直接编辑与选区联动**：直接编辑 Markdown 底稿；选区会同步到会话快捷指令（`interview-writing` 不附选区）。
+2. **可视化 Diff 与快照**：手动存档、手动快照、版本历史、逐行对比与回滚；回滚前自动备份。每轮会话结束后的 reconcile 也会为外部修改补快照。
+3. **公众号 HTML**：保留内置 6 套风格的确定性渲染，支持实时预览与复制富文本。
+4. **小红书 / 小绿书**：在「会话」中由 AI 技能生成，再粘贴到「产物」tab 保存或复制；插件不再调用模型生成平台文案。
+5. **图片产物**：文章 `assets/` 平铺预览、上传与知识库图片归集；设置仅保留生图接口与默认画幅（密钥仅存本机 `~/.dsh/media-station/settings.json`，权限 `0600`，前端脱敏不回显）。
 
 ## 视角二：知识库（Knowledge Studio）
 
@@ -59,16 +76,18 @@ node repos/dsh/plugins/media-station/lib/cli.js raw-ledger --root repos/knowledg
 ```text
 <draftsDir>/<article-slug>/
 ├── draft.md            # 主底稿
-├── interview.md        # 采访实录（逐轮作者原话 + 采访者回复）
-├── interview.json      # 采访面板结构化会话状态
+├── interview.md        # 采访实录（可选，由 interview-writing skill/会话写入）
 ├── .history/           # 版本快照 JSON
 ├── assets/             # 本篇封面与配图
-├── checks/             # AI 味检测与 Skill 运行记录
-└── platforms/
-    ├── wechat.html     # 公众号粘贴安全行内样式 HTML
-    ├── xiaohongshu.md  # 小红书版本
-    └── wechat-tuwen.md # 公众号图文（小绿书）版本
+├── platforms/
+│   ├── wechat.html     # 公众号粘贴安全行内样式 HTML
+│   ├── xiaohongshu.md  # 小红书版本
+│   └── wechat-tuwen.md # 公众号图文（小绿书）版本
+├── interview.json      # 旧版采访面板结构化状态；仅在旧数据中读取，不再写入
+└── checks/             # 旧版 AI 味检测与 Skill 运行记录；仅兼容读取，不再写入
 ```
+
+旧数据不会被删除或迁移；新会话的对话记录保存在 DSH session 中。
 
 ## 开发与验证
 

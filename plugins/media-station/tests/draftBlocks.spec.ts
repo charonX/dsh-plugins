@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { locateQuoteRange } from '../src/host/llm.js'
 import {
   countDraftWords,
   extractFrontmatterDisplayPills,
@@ -64,7 +63,9 @@ describe('parseDraftDocument, locateOffsetPosition, and inline range mapping', (
       '第三段补充说明。',
     ].join('\r\n')
 
-    const range = locateQuoteRange(crlfDoc, '目标句子')
+    const normalizedRangeSource = normalizeLineEndings(crlfDoc)
+    const rangeStart = normalizedRangeSource.indexOf('目标句子')
+    const range = { start: rangeStart, end: rangeStart + '目标句子'.length }
     expect(range.start).not.toBeNull()
     expect(range.end).not.toBeNull()
 

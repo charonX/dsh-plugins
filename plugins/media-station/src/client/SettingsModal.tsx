@@ -4,12 +4,10 @@ import type {
   ImageGenProvider,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
-  ProviderGroupView,
 } from '../shared/api.ts'
 
 export interface SettingsModalProps {
   readonly settings: MediaStationSettingsView
-  readonly catalog: readonly ProviderGroupView[]
   readonly onSave: (patch: MediaStationSettingsPatch) => Promise<void>
   readonly onClose: () => void
 }
@@ -19,11 +17,6 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
   const [draftsDir, setDraftsDir] = useState(props.settings.draftsDir)
   const [dbsSkillsDir, setDbsSkillsDir] = useState(props.settings.dbsSkillsDir)
   const [extraDirsText, setExtraDirsText] = useState(props.settings.extraAssetDirs.join('\n'))
-  const [followDefaultModel, setFollowDefaultModel] = useState(props.settings.followDefaultModel)
-  const [selectedModelKey, setSelectedModelKey] = useState(() => {
-    const sel = props.settings.modelSelection ?? props.settings.effectiveModel
-    return sel ? `${sel.provider}::${sel.model}` : ''
-  })
 
   const [imgEnabled, setImgEnabled] = useState(props.settings.imageGen.enabled)
   const [imgProvider, setImgProvider] = useState<ImageGenProvider>(props.settings.imageGen.provider)
@@ -40,7 +33,6 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
     setSaving(true)
     setError(null)
     try {
-      const [provider, model] = selectedModelKey.split('::')
       const patch: MediaStationSettingsPatch = {
         vaultDir: vaultDir.trim(),
         draftsDir: draftsDir.trim(),
@@ -49,8 +41,6 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean),
-        followDefaultModel,
-        modelSelection: !followDefaultModel && provider && model ? { provider, model } : null,
         imageGen: {
           enabled: imgEnabled,
           provider: imgProvider,
@@ -110,41 +100,6 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                 style={{ ...inputStyle, resize: 'vertical' }}
               />
             </label>
-          </div>
-
-          <div style={groupStyle}>
-            <div style={groupTitleStyle}>文本改稿与检测模型（动态读取 DSH 宿主配置）</div>
-            <label style={checkboxLabelStyle}>
-              <input
-                type="checkbox"
-                checked={followDefaultModel}
-                onChange={(e) => setFollowDefaultModel(e.target.checked)}
-              />
-              <span>
-                跟随 DeepSeek Harness 默认模型
-                {props.settings.effectiveModel
-                  ? `（当前：${props.settings.effectiveModel.provider}/${props.settings.effectiveModel.model}）`
-                  : ''}
-              </span>
-            </label>
-            {!followDefaultModel && (
-              <select
-                value={selectedModelKey}
-                onChange={(e) => setSelectedModelKey(e.target.value)}
-                style={inputStyle}
-              >
-                <option value="">请选择宿主已配置的模型</option>
-                {props.catalog.map((group) => (
-                  <optgroup key={group.id} label={group.name}>
-                    {group.models.map((m) => (
-                      <option key={`${group.id}::${m.id}`} value={`${group.id}::${m.id}`}>
-                        {m.name} ({m.id})
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            )}
           </div>
 
           <div style={groupStyle}>

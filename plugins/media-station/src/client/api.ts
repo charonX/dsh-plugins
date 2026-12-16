@@ -1,7 +1,7 @@
 import type {
-  AiCheckReport,
   ApiErrorBody,
   ArticleDetail,
+  ArticleSessionInfo,
   ArticleSummary,
   AspectRatio,
   AssembleTopicResult,
@@ -9,17 +9,10 @@ import type {
   DbsSkillInfo,
   DraftFromDocRequest,
   InboxTriageResult,
-  InterviewDraftResponse,
-  InterviewSessionResponse,
-  InterviewStartResponse,
-  InterviewTurnResponse,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
   SearchScope,
-  SelectionRewriteRequest,
-  SelectionRewriteResponse,
-  SkillRunRecord,
   SnapshotSource,
   SyncVaultIndexResult,
   TriageInboxRequest,
@@ -72,32 +65,20 @@ export const mediaApi = {
   createArticle: (title: string, content?: string): Promise<ArticleDetail> =>
     requestJson('/api/articles', { method: 'POST', body: JSON.stringify({ title, content }) }),
 
-  startInterview: (topic: string, signal?: AbortSignal): Promise<InterviewStartResponse> =>
-    requestJson('/api/interviews', { method: 'POST', body: JSON.stringify({ topic }), signal }),
+  getArticleSession: (slug: string, signal?: AbortSignal): Promise<ArticleSessionInfo> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/session`, { method: 'GET', signal }),
 
-  getInterview: (slug: string, signal?: AbortSignal): Promise<InterviewSessionResponse> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview`, { method: 'GET', signal }),
-
-  startArticleInterview: (slug: string, topic?: string, signal?: AbortSignal): Promise<InterviewStartResponse> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview`, {
-      method: 'POST',
-      body: JSON.stringify({ topic }),
-      signal,
+  bindArticleSession: (slug: string, sessionId: string): Promise<ArticleSessionInfo> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/session`, {
+      method: 'PUT',
+      body: JSON.stringify({ sessionId }),
     }),
 
-  sendInterviewMessage: (slug: string, content: string, signal?: AbortSignal): Promise<InterviewTurnResponse> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-      signal,
-    }),
+  unbindArticleSession: (slug: string): Promise<{ ok: boolean }> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/session`, { method: 'DELETE' }),
 
-  generateInterviewDraft: (slug: string, signal?: AbortSignal): Promise<InterviewDraftResponse> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/interview/draft`, {
-      method: 'POST',
-      body: '{}',
-      signal,
-    }),
+  reconcileArticle: (slug: string): Promise<ArticleDetail> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/reconcile`, { method: 'POST', body: '{}' }),
 
   getArticle: (slug: string): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}`, { method: 'GET' }),
@@ -127,43 +108,14 @@ export const mediaApi = {
       body: JSON.stringify({ snapshotId }),
     }),
 
-  rewriteSelection: (slug: string, payload: SelectionRewriteRequest): Promise<SelectionRewriteResponse> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/rewrite-selection`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  runAiCheck: (slug: string, content?: string): Promise<{ report: AiCheckReport; article: ArticleDetail }> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/ai-check`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    }),
-
-  runSkill: (
+  renderWechat: (
     slug: string,
-    skillId: string,
-    content?: string,
-    extraInstruction?: string,
-  ): Promise<{
-    mode: 'ai-check' | 'wechat-html' | 'skill-run'
-    report?: AiCheckReport
-    html?: string
-    record?: SkillRunRecord
-    article: ArticleDetail
-  }> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/skills`, {
-      method: 'POST',
-      body: JSON.stringify({ skillId, content, extraInstruction }),
-    }),
-
-  generatePlatform: (
-    slug: string,
-    platform: PlatformId,
-    options?: { styleId?: WechatStyleId; draftContent?: string },
+    styleId: WechatStyleId,
+    draftContent?: string,
   ): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/platforms`, {
       method: 'POST',
-      body: JSON.stringify({ platform, ...options }),
+      body: JSON.stringify({ platform: 'wechat', styleId, draftContent }),
     }),
 
   savePlatform: (
@@ -191,15 +143,6 @@ export const mediaApi = {
     requestJson(`/api/articles/${encodeURIComponent(slug)}/assets`, {
       method: 'POST',
       body: JSON.stringify({ action: 'import', extraId }),
-    }),
-
-  suggestImagePrompt: (
-    slug: string,
-    usage: 'cover' | 'inline' | 'card',
-  ): Promise<{ prompt: string; model: string }> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/assets`, {
-      method: 'POST',
-      body: JSON.stringify({ action: 'suggest-prompt', usage }),
     }),
 
   generateImage: (

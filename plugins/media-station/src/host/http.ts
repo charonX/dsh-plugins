@@ -1,13 +1,11 @@
 import { createReadStream, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { extname } from 'node:path'
+import { extname, resolve } from 'node:path'
 import type {
   ApiErrorBody,
   AspectRatio,
   MediaStationSettingsPatch,
-  ModelSelectionView,
   PlatformId,
-  ProviderGroupView,
   SnapshotSource,
   WechatStyleId,
 } from '../shared/api.js'
@@ -15,8 +13,8 @@ import { renderWechatHtml, WECHAT_STYLE_OPTIONS } from '../shared/wechatHtml.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
-import type { InterviewService } from './interview.js'
-import type { WritingAssistantService } from './llm.js'
+import type { SessionBindingStore } from './sessionBinding.js'
+import { getArticleSessionInfo } from './sessionInfo.js'
 import type { SettingsStore } from './settings.js'
 import type { DbsSkillLoader } from './skills.js'
 import type { VaultService } from './vaultService.js'
@@ -25,13 +23,12 @@ export interface HttpDeps {
   readonly prefix: string
   readonly articles: ArticleStore
   readonly vault?: VaultService
-  readonly interview?: InterviewService
   readonly settings: SettingsStore
   readonly skills: DbsSkillLoader
-  readonly assistant: WritingAssistantService
   readonly imageGen: ImageGenService
-  readonly catalog: (signal?: AbortSignal) => Promise<ProviderGroupView[]>
-  readonly resolveEffectiveModel: () => ModelSelectionView | null
+  readonly bindings: SessionBindingStore
+  readonly getHomeRoot: () => string | null
+  readonly resolveSessionCwd: (sessionId: string) => string | null
   readonly trustedHosts: () => readonly string[] | undefined
   readonly logger: { warn: (message: string) => void; info: (message: string) => void }
 }
@@ -39,8 +36,7 @@ export interface HttpDeps {
 const MAX_JSON_BYTES = 12 * 1024 * 1024
 const VALID_RATIOS = new Set<AspectRatio>(['21:9', '1:1', '3:4', '16:9'])
 const VALID_STYLES = new Set<WechatStyleId>(['warm', 'minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
-const VALID_SNAPSHOT_SOURCES = new Set<SnapshotSource>(['manual', 'selection-rewrite', 'skill', 'rollback', 'migrate'])
-const VALID_USAGES = new Set<'cover' | 'inline' | 'card'>(['cover', 'inline', 'card'])
+const VALID_SNAPSHOT_SOURCES = new Set<SnapshotSource>(['manual', 'selection-rewrite', 'skill', 'agent', 'rollback', 'migrate'])
 
 function mimeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
@@ -293,12 +289,10 @@ async function dispatch(
 
   if (res === 'bootstrap' && segments.length === 2) {
     requireMethod(method, ['GET', 'HEAD'])
-    const catalog = await deps.catalog(signal)
     sendJson(response, 200, {
       articles: deps.articles.listArticles(),
       skills: deps.skills.listSkills(),
-      settings: deps.settings.toView(deps.resolveEffectiveModel()),
-      catalog,
+      settings: deps.settings.toView(),
       wechatStyles: WECHAT_STYLE_OPTIONS,
     })
     return
@@ -306,28 +300,17 @@ async function dispatch(
 
   if (res === 'settings' && segments.length === 2) {
     if (method === 'GET' || method === 'HEAD') {
-      sendJson(response, 200, deps.settings.toView(deps.resolveEffectiveModel()))
+      sendJson(response, 200, deps.settings.toView())
       return
     }
     requireMethod(method, ['PUT', 'PATCH'])
     const patch = (await readJsonObject(request)) as MediaStationSettingsPatch
     deps.settings.update(patch)
     sendJson(response, 200, {
-      settings: deps.settings.toView(deps.resolveEffectiveModel()),
+      settings: deps.settings.toView(),
       articles: deps.articles.listArticles(),
       skills: deps.skills.listSkills(),
     })
-    return
-  }
-
-  if (res === 'interviews' && segments.length === 2) {
-    if (!deps.interview) {
-      throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
-    }
-    requireMethod(method, ['POST'])
-    const body = await readJsonObject(request)
-    const topic = reqString(body, 'topic')
-    sendJson(response, 201, await deps.interview.startNew(topic, signal))
     return
   }
 
@@ -480,6 +463,55 @@ async function dispatch(
       return
     }
 
+    if (sub === 'session' && segments.length === 4) {
+      const sessionInfo = () => getArticleSessionInfo(
+        { articles: deps.articles, bindings: deps.bindings, getHomeRoot: deps.getHomeRoot },
+        id,
+      )
+      if (method === 'GET' || method === 'HEAD') {
+        sendJson(response, 200, sessionInfo())
+        return
+      }
+      if (method === 'PUT') {
+        const body = await readJsonObject(request)
+        const sessionId = reqString(body, 'sessionId').trim()
+        if (sessionId === '') {
+          throw new MediaStationError(400, 'INVALID_FIELD', 'sessionId must be a non-empty string')
+        }
+        if (deps.articles.getBundleDirectory(id) === null) {
+          throw new MediaStationError(409, 'ARTICLE_NOT_BUNDLE', '先把单文件底稿转为文章目录，再使用会话')
+        }
+        const homeRoot = deps.getHomeRoot()
+        if (homeRoot === null || homeRoot === '') {
+          throw new MediaStationError(503, 'SESSION_CWD_UNAVAILABLE', '无法定位 home-repos 工作区，会话不可用')
+        }
+        const cwd = deps.resolveSessionCwd(sessionId)
+        if (cwd === null) {
+          throw new MediaStationError(400, 'SESSION_NOT_FOUND', '会话不存在或尚未激活')
+        }
+        if (resolve(cwd) !== resolve(homeRoot)) {
+          throw new MediaStationError(400, 'SESSION_CWD_MISMATCH', '会话必须位于 home-repos 工作区')
+        }
+        deps.bindings.bind(id, sessionId)
+        sendJson(response, 200, sessionInfo())
+        return
+      }
+      requireMethod(method, ['DELETE'])
+      deps.articles.getArticle(id)
+      deps.bindings.unbind(id)
+      sendJson(response, 200, { ok: true })
+      return
+    }
+
+    if (sub === 'reconcile' && segments.length === 4) {
+      requireMethod(method, ['POST'])
+      if (deps.articles.getBundleDirectory(id) === null) {
+        throw new MediaStationError(409, 'ARTICLE_NOT_BUNDLE', '先把单文件底稿转为文章目录')
+      }
+      sendJson(response, 200, deps.articles.reconcileDraft(id))
+      return
+    }
+
     if (sub === 'snapshots' && segments.length === 4) {
       requireMethod(method, ['POST'])
       const body = await readJsonObject(request)
@@ -493,111 +525,6 @@ async function dispatch(
       const body = await readJsonObject(request)
       const snapshotId = reqString(body, 'snapshotId')
       sendJson(response, 200, deps.articles.rollbackSnapshot(id, snapshotId))
-      return
-    }
-
-    if (sub === 'interview' && segments.length === 4) {
-      if (!deps.interview) {
-        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
-      }
-      if (method === 'GET' || method === 'HEAD') {
-        sendJson(response, 200, { interview: deps.interview.getSession(id) })
-        return
-      }
-      requireMethod(method, ['POST'])
-      const body = await readJsonObject(request)
-      const topic = optString(body, 'topic')
-      sendJson(response, 200, await deps.interview.startForArticle(id, topic, signal))
-      return
-    }
-
-    if (sub === 'interview' && item === 'messages' && segments.length === 5) {
-      if (!deps.interview) {
-        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
-      }
-      requireMethod(method, ['POST'])
-      const body = await readJsonObject(request)
-      const content = reqString(body, 'content')
-      sendJson(response, 200, { interview: await deps.interview.addMessage(id, content, signal) })
-      return
-    }
-
-    if (sub === 'interview' && item === 'draft' && segments.length === 5) {
-      if (!deps.interview) {
-        throw new MediaStationError(503, 'INTERVIEW_NOT_CONFIGURED', 'Interview service is not configured')
-      }
-      requireMethod(method, ['POST'])
-      sendJson(response, 200, await deps.interview.generateDraft(id, signal))
-      return
-    }
-
-    if (sub === 'rewrite-selection' && segments.length === 4) {
-      requireMethod(method, ['POST'])
-      const body = await readJsonObject(request)
-      const start = optNumber(body, 'start') ?? 0
-      const end = optNumber(body, 'end') ?? 0
-      const selectedText = reqString(body, 'selectedText')
-      const instruction = optString(body, 'instruction') ?? ''
-      const skillId = optString(body, 'skillId')
-      const article = deps.articles.getArticle(id)
-      const result = await deps.assistant.rewriteSelection({
-        draft: article.content,
-        start,
-        end,
-        selectedText,
-        instruction,
-        skillId,
-        signal,
-      })
-      sendJson(response, 200, result)
-      return
-    }
-
-    if (sub === 'ai-check' && segments.length === 4) {
-      requireMethod(method, ['POST'])
-      const body = await readJsonObject(request)
-      const article = deps.articles.getArticle(id)
-      const targetContent = optString(body, 'content') ?? article.content
-      const report = await deps.assistant.runAiCheck(targetContent, signal)
-      const updated = deps.articles.saveAiCheck(id, report)
-      sendJson(response, 200, { report, article: updated })
-      return
-    }
-
-    if (sub === 'skills' && segments.length === 4) {
-      requireMethod(method, ['POST'])
-      const body = await readJsonObject(request)
-      const skillId = reqString(body, 'skillId')
-      const extraInstruction = optString(body, 'extraInstruction')
-      const article = deps.articles.getArticle(id)
-      const targetContent = optString(body, 'content') ?? article.content
-      if (skillId === 'dbs-ai-check') {
-        const report = await deps.assistant.runAiCheck(targetContent, signal)
-        const updated = deps.articles.saveAiCheck(id, report)
-        sendJson(response, 200, { mode: 'ai-check', report, article: updated })
-        return
-      }
-      if (skillId === 'dbs-wechat-html') {
-        const html = renderWechatHtml(targetContent, { styleId: article.platforms.wechatStyleId })
-        const updated = deps.articles.savePlatformOutput(id, 'wechat', html, article.platforms.wechatStyleId)
-        sendJson(response, 200, { mode: 'wechat-html', html, article: updated })
-        return
-      }
-      const { outputMarkdown, model } = await deps.assistant.runDbsSkill({
-        skillId,
-        draft: targetContent,
-        extraInstruction,
-        signal,
-      })
-      const record = {
-        id: `skill-${Date.now()}`,
-        skillId,
-        createdAt: new Date().toISOString(),
-        outputMarkdown,
-        model,
-      }
-      const updated = deps.articles.saveSkillRun(id, record)
-      sendJson(response, 200, { mode: 'skill-run', record, article: updated })
       return
     }
 
@@ -623,20 +550,13 @@ async function dispatch(
         return
       }
 
-      if (platform === 'wechat') {
-        const effectiveStyle = styleId ?? article.platforms.wechatStyleId
-        const html = renderWechatHtml(draftSource, { styleId: effectiveStyle })
-        const updated = deps.articles.savePlatformOutput(id, 'wechat', html, effectiveStyle)
-        sendJson(response, 200, updated)
-        return
+      if (platform !== 'wechat') {
+        throw new MediaStationError(400, 'PLATFORM_COPY_IN_SESSION', '平台文案请在 AI 会话中生成，再通过 PUT 保存')
       }
 
-      const generated = await deps.assistant.generatePlatformCopy({
-        platform: platform as Exclude<PlatformId, 'wechat'>,
-        draft: draftSource,
-        signal,
-      })
-      const updated = deps.articles.savePlatformOutput(id, platform as PlatformId, generated.content)
+      const effectiveStyle = styleId ?? article.platforms.wechatStyleId
+      const html = renderWechatHtml(draftSource, { styleId: effectiveStyle })
+      const updated = deps.articles.savePlatformOutput(id, 'wechat', html, effectiveStyle)
       sendJson(response, 200, updated)
       return
     }
@@ -646,21 +566,6 @@ async function dispatch(
         requireMethod(method, ['POST'])
         const body = await readJsonObject(request)
         const action = optString(body, 'action') ?? 'upload'
-
-        if (action === 'suggest-prompt') {
-          const rawUsage = optString(body, 'usage') ?? 'cover'
-          if (!VALID_USAGES.has(rawUsage as 'cover' | 'inline' | 'card')) {
-            throw new MediaStationError(400, 'INVALID_USAGE', 'Invalid usage value')
-          }
-          const article = deps.articles.getArticle(id)
-          const suggested = await deps.assistant.suggestImagePrompt({
-            draft: article.content,
-            usage: rawUsage as 'cover' | 'inline' | 'card',
-            signal,
-          })
-          sendJson(response, 200, suggested)
-          return
-        }
 
         if (action === 'import') {
           const extraId = reqString(body, 'extraId')

@@ -25,8 +25,6 @@ describe('SettingsStore', () => {
     })
 
     store.update({
-      followDefaultModel: false,
-      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
       imageGen: {
         enabled: true,
         provider: 'gemini',
@@ -36,7 +34,7 @@ describe('SettingsStore', () => {
       },
     })
 
-    const view = store.toView({ provider: 'deepseek', model: 'deepseek-chat' }, {})
+    const view = store.toView({})
     expect(view.imageGen.enabled).toBe(true)
     expect(view.imageGen.hasApiKey).toBe(true)
     expect(JSON.stringify(view)).not.toContain('secret-test-key-123')

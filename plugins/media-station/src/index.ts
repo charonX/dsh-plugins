@@ -1,20 +1,21 @@
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { expandHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type {} from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-tools'
 import { Config, type Config as ConfigShape } from './config.js'
+import { createMediaStationTools } from './host/agentTools.js'
 import { ArticleStore } from './host/articles.js'
 import { createRequestHandler } from './host/http.js'
 import { ImageGenService } from './host/images.js'
-import { InterviewService } from './host/interview.js'
-import { createHostTextRunner, listLlmCatalog, WritingAssistantService } from './host/llm.js'
+import { SessionBindingStore } from './host/sessionBinding.js'
 import { SettingsStore } from './host/settings.js'
+import { registerDbsSkills } from './host/skillRegistration.js'
 import { DbsSkillLoader } from './host/skills.js'
 import { VaultService } from './host/vaultService.js'
-import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE, type ModelSelectionView } from './shared/api.js'
+import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from './shared/api.js'
 
 export { Config } from './config.js'
 export type { Config as MediaStationConfig } from './config.js'
@@ -104,15 +105,6 @@ export function resolveDefaultPaths(ctx: Context, config: ConfigShape, dshHome: 
   return { vaultDir, draftsDir, dbsSkillsDir, extraAssetDirs }
 }
 
-function extractSelection(value: unknown): ModelSelectionView | null {
-  if (typeof value !== 'object' || value === null) return null
-  const record = value as Record<string, unknown>
-  if (typeof record.provider === 'string' && typeof record.model === 'string') {
-    return { provider: record.provider, model: record.model }
-  }
-  return null
-}
-
 export function apply(ctx: Context, config: ConfigShape = {}): void {
   const dshHome = resolveDshHome()
   const routePrefix = (config.routePrefix || DEFAULT_ROUTE_PREFIX).replace(/\/+$/, '')
@@ -120,6 +112,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     ? expandHomePath(config.statePath)
     : join(dshHome, 'media-station', 'settings.json')
   const defaults = resolveDefaultPaths(ctx, config, dshHome)
+  const getHomeRoot = (): string | null => detectHomeReposRoot(ctx)
 
   const settings = new SettingsStore(statePath, defaults)
   const articles = new ArticleStore({
@@ -130,49 +123,35 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   const vault = new VaultService(() => settings.getRaw().vaultDir, articles)
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
+  const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
 
-  const resolveEffectiveModel = (): ModelSelectionView | null => {
-    const raw = settings.getRaw()
-    if (!raw.followDefaultModel && raw.modelSelection) {
-      return raw.modelSelection
-    }
-    const defaultModelSvc = ctx.get('agentDefaultModel')
-    const current = defaultModelSvc ? extractSelection(defaultModelSvc.currentSelection()) : null
-    return current ?? raw.modelSelection
+  const resolveSessionCwd = (sessionId: string): string | null => {
+    const registry = ctx.get('agents') as {
+      get?: (id: string) => { session?: { header?: { cwd?: string } } } | undefined
+    } | undefined
+    const agent = typeof registry?.get === 'function' ? registry.get(sessionId) : undefined
+    const cwd = agent?.session?.header?.cwd
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null
   }
 
-  const runText = createHostTextRunner(() => ctx.get('llm'), resolveEffectiveModel)
-  const assistant = new WritingAssistantService(runText, skills)
-  const homeRoot = detectHomeReposRoot(ctx)
-  const interview = new InterviewService({
-    articles,
-    runText,
-    getSkillDir: () => {
-      if (homeRoot) {
-        const homeSkillDir = join(homeRoot, 'skills', 'interview-writing')
-        if (existsSync(join(homeSkillDir, 'SKILL.md'))) {
-          return homeSkillDir
-        }
-      }
-      return resolve(settings.getRaw().dbsSkillsDir, '..', '..', 'interview-writing')
-    },
-    getVaultDir: () => settings.getRaw().vaultDir,
+  const tools = createMediaStationTools({ articles, bindings, getHomeRoot })
+  ctx.inject(['tools'], (scope) => {
+    for (const tool of tools) {
+      scope.effect(() => scope.tools.register(tool), `media-station: tool ${tool.name}`)
+    }
   })
+  ctx.inject(['skills'], (scope) => { registerDbsSkills(scope, skills) })
 
   const handler = createRequestHandler({
     prefix: routePrefix,
     articles,
     vault,
-    interview,
     settings,
     skills,
-    assistant,
     imageGen,
-    catalog: async (signal) => {
-      const llm = ctx.get('llm')
-      return llm ? await listLlmCatalog(llm, signal) : []
-    },
-    resolveEffectiveModel,
+    bindings,
+    getHomeRoot,
+    resolveSessionCwd,
     trustedHosts: () => config.trustedHosts,
     logger: {
       warn: (msg) => ctx.logger.warn(msg),

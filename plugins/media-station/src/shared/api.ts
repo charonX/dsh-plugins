@@ -2,29 +2,13 @@ export const LOCALE_NAMESPACE = 'media-station'
 export const DEFAULT_ROUTE_PREFIX = '/dsh-media-station'
 
 export type ArticleKind = 'bundle' | 'legacy-file'
-export type SnapshotSource = 'manual' | 'selection-rewrite' | 'skill' | 'rollback' | 'migrate'
+export type SnapshotSource = 'manual' | 'selection-rewrite' | 'skill' | 'agent' | 'rollback' | 'migrate'
 export type DbsSkillStage = 'polish' | 'check' | 'package'
 export type AiSeverity = 'high' | 'medium' | 'low'
 export type PlatformId = 'wechat' | 'xiaohongshu' | 'wechat-tuwen'
 export type WechatStyleId = 'warm' | 'minimal' | 'medium' | 'wired' | 'stripe' | 'ft' | 'notion'
 export type ImageGenProvider = 'gemini' | 'openai-compatible'
 export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
-
-export interface ModelSelectionView {
-  provider: string
-  model: string
-}
-
-export interface ModelView {
-  id: string
-  name: string
-}
-
-export interface ProviderGroupView {
-  id: string
-  name: string
-  models: ModelView[]
-}
 
 export interface DiffLine {
   type: 'equal' | 'add' | 'remove'
@@ -193,9 +177,6 @@ export interface MediaStationSettingsView {
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
-  followDefaultModel: boolean
-  modelSelection: ModelSelectionView | null
-  effectiveModel: ModelSelectionView | null
   imageGen: ImageGenSettingsView
 }
 
@@ -204,8 +185,6 @@ export interface MediaStationSettingsPatch {
   draftsDir?: string
   dbsSkillsDir?: string
   extraAssetDirs?: string[]
-  followDefaultModel?: boolean
-  modelSelection?: ModelSelectionView | null
   imageGen?: {
     enabled?: boolean
     provider?: ImageGenProvider
@@ -238,11 +217,19 @@ export interface WechatStyleOption {
   description: string
 }
 
+export interface ArticleSessionInfo {
+  readonly slug: string
+  readonly title: string
+  readonly sessionId: string | null
+  readonly cwd: string
+  readonly draftPath: string
+  readonly interviewPath: string | null
+}
+
 export interface WorkbenchBootstrap {
   articles: ArticleSummary[]
   skills: DbsSkillInfo[]
   settings: MediaStationSettingsView
-  catalog: ProviderGroupView[]
   wechatStyles: WechatStyleOption[]
 }
 
