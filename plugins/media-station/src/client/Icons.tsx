@@ -197,3 +197,39 @@ export function IconLayers({ size = 14 }: IconProps): ReactElement {
     </svg>
   )
 }
+
+export function IconGrid({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="4.4" height="4.4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="9.1" y="2.5" width="4.4" height="4.4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="2.5" y="9.1" width="4.4" height="4.4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="9.1" y="9.1" width="4.4" height="4.4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  )
+}
+
+export function IconArrowLeft({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M12.5 8H3.8M7.3 4.3 3.6 8l3.7 3.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function IconSidebar({ size = 14 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.6" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M6 2.75v10.5" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  )
+}
+
+export function IconMaximize({ size = 13 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M10 2.75h3.25V6M6 13.25H2.75V10M13.25 2.75 9.5 6.5M2.75 13.25 6.5 9.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}

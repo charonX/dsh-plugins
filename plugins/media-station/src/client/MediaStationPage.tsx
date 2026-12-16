@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+} from 'react'
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
@@ -14,16 +23,23 @@ import type {
   WechatStyleOption,
 } from '../shared/api.ts'
 import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
+import {
+  DOCK_DEFAULT_WIDTH,
+  DOCK_MAX_WIDTH,
+  DOCK_MIN_WIDTH,
+  DOCK_WIDTH_STORAGE_KEY,
+  clampDockWidth,
+  parseStoredDockWidth,
+} from '../shared/layoutHelpers.ts'
 import { mediaApi } from './api.ts'
+import { DraftCatalog } from './DraftCatalog.tsx'
 import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
 import {
   IconArchive,
+  IconArrowLeft,
   IconBook,
-  IconFile,
-  IconFolder,
+  IconGrid,
   IconPen,
-  IconPlus,
-  IconSearch,
   IconSettings,
 } from './Icons.tsx'
 import { KnowledgeStudio } from './KnowledgeStudio.tsx'
@@ -44,20 +60,19 @@ export type MediaStationPageProps = PropsRuntime<'main'>
   & PropsRenderSlots<'media-station.conversation'>
   & { readonly t: TranslateNS<'media-station'> }
 
-function formatShortDate(iso: string): string {
-  const d = new Date(iso)
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${mm}/${dd}`
+function readStoredDockWidth(): number {
+  try {
+    return parseStoredDockWidth(window.localStorage.getItem(DOCK_WIDTH_STORAGE_KEY))
+  } catch {
+    return DOCK_DEFAULT_WIDTH
+  }
 }
 
-function shortDraftsLabel(draftsDir: string): string {
-  const clean = draftsDir.replace(/\/+$/, '')
-  const parts = clean.split('/')
-  if (parts.length >= 2) {
-    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}/`
+function writeStoredDockWidth(width: number): void {
+  try {
+    window.localStorage.setItem(DOCK_WIDTH_STORAGE_KEY, String(width))
+  } catch {
   }
-  return `${clean}/`
 }
 
 export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider }: MediaStationPageProps): ReactElement {
@@ -83,9 +98,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
   const [sessionReloadKey, setSessionReloadKey] = useState(0)
 
-  const [activeView, setActiveView] = useState<'studio' | 'knowledge'>('studio')
+  const [activeView, setActiveView] = useState<'catalog' | 'editor' | 'knowledge'>('catalog')
   const [knowledgeMounted, setKnowledgeMounted] = useState(false)
   const [vaultRefreshKey, setVaultRefreshKey] = useState(0)
+  const [dockWidth, setDockWidth] = useState<number>(() => readStoredDockWidth())
+  const [splitterHovered, setSplitterHovered] = useState(false)
+  const [splitterDragging, setSplitterDragging] = useState(false)
 
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -96,8 +114,67 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
   const openSeqRef = useRef(0)
   const activeSlugRef = useRef<string | null>(null)
+  const twoColBodyRef = useRef<HTMLDivElement | null>(null)
+  const dragStateRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    maxWidth: number
+  } | null>(null)
   activeSlugRef.current = activeSlug
   const tr = useCallback<Translate>((key, params) => t(key as MessageKey, params), [t])
+
+  const updateDockWidth = useCallback((nextWidth: number): void => {
+    const clamped = clampDockWidth(nextWidth)
+    setDockWidth(clamped)
+    writeStoredDockWidth(clamped)
+  }, [])
+
+  const handleSplitterPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const containerWidth = twoColBodyRef.current?.getBoundingClientRect().width
+      ?? event.currentTarget.parentElement?.getBoundingClientRect().width
+      ?? 0
+    const maxWidth = containerWidth > 0
+      ? Math.max(DOCK_MIN_WIDTH, Math.round(containerWidth - 380))
+      : DOCK_MAX_WIDTH
+    const renderedWidth = event.currentTarget.nextElementSibling?.getBoundingClientRect().width ?? 0
+    const startWidth = renderedWidth > 0
+      ? Math.min(Math.round(renderedWidth), maxWidth)
+      : Math.min(dockWidth, maxWidth)
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      maxWidth,
+    }
+    setSplitterDragging(true)
+  }, [dockWidth])
+
+  const handleSplitterPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = dragStateRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const containerWidth = twoColBodyRef.current?.getBoundingClientRect().width
+      ?? event.currentTarget.parentElement?.getBoundingClientRect().width
+      ?? 0
+    const maxWidth = containerWidth > 0
+      ? Math.max(DOCK_MIN_WIDTH, Math.round(containerWidth - 380))
+      : drag.maxWidth
+    const delta = drag.startX - event.clientX
+    updateDockWidth(Math.min(maxWidth, drag.startWidth + delta))
+  }, [updateDockWidth])
+
+  const finishSplitterDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = dragStateRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    dragStateRef.current = null
+    setSplitterDragging(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }, [])
 
   const notify = useCallback((text: string, type: 'info' | 'error' = 'info') => {
     setNotice({ type, text })
@@ -109,14 +186,6 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  const filteredArticles = useMemo(() => {
-    const q = filterText.trim().toLowerCase()
-    if (!q) return articles
-    return articles.filter(
-      (item) => item.slug.toLowerCase().includes(q) || item.title.toLowerCase().includes(q),
-    )
-  }, [articles, filterText])
-
   const liveWordCount = useMemo(() => countDraftWords(draftText), [draftText])
 
   const refreshArticleList = useCallback(async () => {
@@ -125,6 +194,10 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   }, [])
 
   const openArticle = useCallback(async (slug: string, options?: { skipDirtyPrompt?: boolean }) => {
+    if (slug === activeSlug && article !== null) {
+      setActiveView('editor')
+      return
+    }
     if (!options?.skipDirtyPrompt && dirty && slug !== activeSlug) {
       const ok = window.confirm('当前底稿有未保存改动，切换文章将丢弃未保存内容，是否继续？')
       if (!ok) return
@@ -145,6 +218,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setSelection(null)
       setPendingRequest(null)
       setSyncConflict(null)
+      setActiveView('editor')
     } catch (error) {
       if (seq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -154,7 +228,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         setBusyAction(null)
       }
     }
-  }, [activeSlug, dirty, notify])
+  }, [activeSlug, article, dirty, notify])
 
   useEffect(() => {
     let alive = true
@@ -180,6 +254,9 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           setSelection(null)
           setPendingRequest(null)
           setSyncConflict(null)
+          setActiveView('editor')
+        } else {
+          setActiveView('catalog')
         }
       } catch (error) {
         if (alive) {
@@ -247,6 +324,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setSyncConflict(null)
       setPendingRequest(mode === 'draft' ? { id: Date.now(), skillId: 'interview-writing', topic: title } : null)
       if (mode === 'draft') setDockTab('session')
+      setActiveView('editor')
       await refreshArticleList()
       notify(tr('createdDraftNotice', { title: created.summary.title }))
     } catch (error) {
@@ -586,7 +664,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setPendingRequest(null)
     setSyncConflict(null)
     setActiveSnapshotId(created.snapshots[0]?.id ?? null)
-    setActiveView('studio')
+    setActiveView('editor')
   }, [dirty, refreshArticleList])
 
   if (loading) {
@@ -604,15 +682,28 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'studio'}
-            onClick={() => setActiveView('studio')}
+            aria-selected={activeView === 'catalog'}
+            onClick={() => setActiveView('catalog')}
             style={{
               ...viewSwitcherBtnStyle,
-              ...(activeView === 'studio' ? viewSwitcherBtnActiveStyle : {}),
+              ...(activeView === 'catalog' ? viewSwitcherBtnActiveStyle : {}),
+            }}
+          >
+            <IconGrid size={12} />
+            <span>{t('viewCatalog')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'editor'}
+            onClick={() => setActiveView('editor')}
+            style={{
+              ...viewSwitcherBtnStyle,
+              ...(activeView === 'editor' ? viewSwitcherBtnActiveStyle : {}),
             }}
           >
             <IconPen size={12} />
-            <span>{t('viewStudio')}</span>
+            <span>{t('viewEditor')}</span>
           </button>
           <button
             type="button"
@@ -682,164 +773,50 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         </div>
       )}
 
-      <div style={{ ...fourColGridStyle, display: activeView === 'studio' ? 'flex' : 'none' }}>
-        <aside style={col1Style}>
-          <div style={col1HeaderStyle}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-              {t('draftLibrary')}
-            </span>
-            <button
-              type="button"
-              onClick={() => void beginCreate('article')}
-              style={newBtnStyle}
-            >
-              <IconPlus size={12} />
-              <span>{t('newArticle')}</span>
-            </button>
-          </div>
+      {activeView === 'catalog' && (
+        <DraftCatalog
+          t={tr}
+          articles={articles}
+          activeSlug={activeSlug}
+          settings={settings}
+          filterText={filterText}
+          onFilterChange={setFilterText}
+          creatingTitle={creatingTitle}
+          creatingMode={creatingMode}
+          onCreatingTitleChange={(value) => {
+            setCreatingTitle(value)
+            if (value === null) setCreatingMode('article')
+          }}
+          onBeginCreate={beginCreate}
+          onSubmitCreate={handleCreateArticle}
+          onOpenArticle={(slug) => openArticle(slug)}
+          onMigrateLegacy={handleMigrateLegacy}
+          busyAction={busyAction}
+        />
+      )}
 
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => void beginCreate('draft')}
-            style={writeDraftBtnStyle}
-          >
-            <IconPen size={12} />
-            <span>{tr('writeDraft')}</span>
-          </button>
-
-          <div style={searchWrapStyle}>
-            <span style={{ color: 'var(--dsw-alias-label-tertiary)', display: 'inline-flex' }}>
-              <IconSearch size={12} />
-            </span>
-            <input
-              type="text"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder={t('filterPlaceholder')}
-              style={searchInputStyle}
-            />
-          </div>
-
-          {settings && (
-            <div style={draftsPathHintStyle} title={settings.draftsDir}>
-              {shortDraftsLabel(settings.draftsDir)}
-            </div>
-          )}
-
-          {creatingTitle !== null && (
-            <div style={createBoxStyle}>
-              <input
-                type="text"
-                autoFocus
-                value={creatingTitle}
-                onChange={(e) => setCreatingTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreateArticle()
-                  if (e.key === 'Escape') setCreatingTitle(null)
-                }}
-                placeholder={tr(creatingMode === 'draft' ? 'createDraftPlaceholder' : 'createPlaceholder')}
-                style={createInputStyle}
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreatingTitle(null)
-                    setCreatingMode('article')
-                  }}
-                  style={ghostBtnStyle}
-                >
-                  {t('cancel')}
-                </button>
-                <button type="button" onClick={() => void handleCreateArticle()} style={newBtnStyle}>
-                  {t('create')}
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div style={articleListStyle}>
-            {filteredArticles.length === 0 ? (
-              <div style={emptyListStyle}>{t('emptyListHint')}</div>
-            ) : (
-              filteredArticles.map((item) => {
-                const selected = item.slug === activeSlug
-                const isLegacy = item.kind === 'legacy-file'
-                return (
-                  <div
-                    key={item.slug}
-                    onClick={() => void openArticle(item.slug)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void openArticle(item.slug)
-                    }}
-                    style={{
-                      ...articleCardStyle,
-                      ...(selected ? articleCardSelectedStyle : {}),
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <span
-                        style={{
-                          color: isLegacy
-                            ? 'var(--dsw-alias-state-warn-primary)'
-                            : selected
-                              ? 'var(--dsw-alias-state-success-primary)'
-                              : 'var(--dsw-alias-label-secondary)',
-                          display: 'inline-flex',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {isLegacy ? <IconFile size={13} /> : <IconFolder size={13} />}
-                      </span>
-                      <span style={articleSlugStyle} title={item.slug}>
-                        {item.slug}
-                      </span>
-                    </div>
-
-                    <div style={articleSubStyle} title={item.title}>
-                      {isLegacy ? t('legacyHint') : item.title}
-                    </div>
-
-                    <div style={articleFooterRowStyle}>
-                      {isLegacy ? (
-                        <>
-                          <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' }}>
-                            {t('legacyTag')}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void handleMigrateLegacy(item.slug)
-                            }}
-                            style={migratePillBtnStyle}
-                          >
-                            {busyAction === `migrate-${item.slug}` ? '转换中...' : t('migrateLegacy')}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span style={monoMetaStyle}>draft.md</span>
-                          <span style={monoMetaStyle}>{formatShortDate(item.updatedAt)}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </aside>
-
-        <main style={col3Style}>
+      <div
+        ref={twoColBodyRef}
+        style={{
+          ...editorTwoColStyle,
+          display: activeView === 'editor' ? 'flex' : 'none',
+          userSelect: splitterDragging ? 'none' : undefined,
+        }}
+      >
+        <main style={editorColStyle}>
           {article && settings ? (
             <>
               <div style={docTopBarStyle}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('catalog')}
+                    style={docBarBtnStyle}
+                    title={t('viewCatalog')}
+                  >
+                    <IconArrowLeft size={12} />
+                    <span>{t('backToCatalog')}</span>
+                  </button>
                   <span style={docPathStyle} title={article.summary.slug}>
                     {article.summary.kind === 'bundle'
                       ? `${article.summary.slug}/draft.md`
@@ -905,14 +882,44 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               />
             </>
           ) : (
-            <div style={centerMessageStyle}>{t('emptyArticleHint')}</div>
+            <div style={emptyEditorStateStyle}>
+              <span>{t('emptyArticleHint')}</span>
+              <button type="button" onClick={() => setActiveView('catalog')} style={newBtnStyle}>
+                <IconGrid size={12} />
+                <span>{t('goToCatalog')}</span>
+              </button>
+            </div>
           )}
         </main>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={handleSplitterPointerDown}
+          onPointerMove={handleSplitterPointerMove}
+          onPointerUp={finishSplitterDrag}
+          onPointerCancel={finishSplitterDrag}
+          onDoubleClick={() => updateDockWidth(DOCK_DEFAULT_WIDTH)}
+          onMouseEnter={() => setSplitterHovered(true)}
+          onMouseLeave={() => setSplitterHovered(false)}
+          style={splitterStyle}
+        >
+          <span
+            style={{
+              ...splitterIndicatorStyle,
+              backgroundColor: splitterDragging || splitterHovered
+                ? 'var(--dsw-alias-state-success-primary)'
+                : 'var(--dsw-alias-border-l3)',
+            }}
+          />
+        </div>
 
         <RightDock
           t={tr}
           activeTab={dockTab}
           onTabChange={setDockTab}
+          width={dockWidth}
+          onWidthChange={updateDockWidth}
           sessionPane={(
             <SessionPane
               t={tr}
@@ -1111,30 +1118,12 @@ const noticeBarStyle: CSSProperties = {
   flexShrink: 0,
 }
 
-const fourColGridStyle: CSSProperties = {
+const editorTwoColStyle: CSSProperties = {
   flex: 1,
   display: 'flex',
   minHeight: 0,
   minWidth: 0,
-  overflowX: 'auto',
-  overflowY: 'hidden',
-}
-
-const col1Style: CSSProperties = {
-  width: 210,
-  flexShrink: 0,
-  display: 'flex',
-  flexDirection: 'column',
-  minHeight: 0,
-  borderRight: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
-const col1HeaderStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  padding: '10px 12px',
+  overflow: 'hidden',
 }
 
 const newBtnStyle: CSSProperties = {
@@ -1151,151 +1140,42 @@ const newBtnStyle: CSSProperties = {
   cursor: 'pointer',
 }
 
-const writeDraftBtnStyle: CSSProperties = {
-  display: 'inline-flex',
+const editorColStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 360,
+  minHeight: 0,
+  overflow: 'hidden',
+}
+
+const emptyEditorStateStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  flexDirection: 'column',
   alignItems: 'center',
   justifyContent: 'center',
-  gap: 6,
-  margin: '0 12px 10px',
-  padding: '7px 10px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, var(--dsw-alias-border-l2))',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, var(--dsw-alias-bg-layer-1))',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  fontWeight: 600,
-  cursor: 'pointer',
+  gap: 12,
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontSize: 13,
 }
 
-const searchWrapStyle: CSSProperties = {
+const splitterStyle: CSSProperties = {
+  width: 6,
+  flexShrink: 0,
+  cursor: 'col-resize',
   display: 'flex',
   alignItems: 'center',
-  gap: 6,
-  margin: '0 10px 8px',
-  padding: '6px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-}
-
-const searchInputStyle: CSSProperties = {
-  flex: 1,
-  minWidth: 0,
-  border: 'none',
-  outline: 'none',
-  backgroundColor: 'transparent',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-}
-
-const draftsPathHintStyle: CSSProperties = {
-  padding: '0 12px 6px',
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const createBoxStyle: CSSProperties = {
-  margin: '0 10px 8px',
-  padding: 8,
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 6,
-}
-
-const createInputStyle: CSSProperties = {
-  padding: '6px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
+  justifyContent: 'center',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  outline: 'none',
+  touchAction: 'none',
 }
 
-const articleListStyle: CSSProperties = {
-  flex: 1,
-  overflowY: 'auto',
-  padding: '0 10px 12px',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 6,
-}
-
-const emptyListStyle: CSSProperties = {
-  padding: 12,
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-tertiary)',
-  lineHeight: 1.5,
-}
-
-const articleCardStyle: CSSProperties = {
-  padding: '9px 10px',
-  borderRadius: 'var(--dsw-radius-md)',
-  border: '1px solid var(--dsw-alias-border-l1)',
-  borderLeftWidth: 3,
-  borderLeftColor: 'transparent',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  cursor: 'pointer',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-}
-
-const articleCardSelectedStyle: CSSProperties = {
-  borderColor: 'var(--dsw-alias-border-l2)',
-  borderLeftColor: 'var(--dsw-alias-state-success-primary)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 7%, var(--dsw-alias-bg-layer-1))',
-}
-
-const articleSlugStyle: CSSProperties = {
-  fontSize: 12,
-  fontWeight: 600,
-  color: 'var(--dsw-alias-label-primary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const articleSubStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-secondary)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const articleFooterRowStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  marginTop: 2,
-}
-
-const migratePillBtnStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-warn-primary)',
-  fontSize: 10,
-  fontWeight: 600,
-  cursor: 'pointer',
-}
-
-const col3Style: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  flexDirection: 'column',
-  minWidth: 420,
-  minHeight: 0,
+const splitterIndicatorStyle: CSSProperties = {
+  width: 2,
+  height: 36,
+  borderRadius: 999,
+  transition: 'background-color 120ms ease',
 }
 
 const docTopBarStyle: CSSProperties = {
