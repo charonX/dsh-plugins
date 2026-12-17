@@ -14,6 +14,8 @@ import type { ArticleSessionInfo, DbsSkillInfo, PlatformId } from '../shared/api
 import { buildPlatformPrompt, buildPrompt } from '../shared/sessionPrompt.ts'
 import { mediaApi } from './api.ts'
 import type { SelectionRange } from './DraftEditor.tsx'
+import type { NotifyOptions } from './FloatingToast.tsx'
+import { IconPlus } from './Icons.tsx'
 import { InlineActionMenu } from './InlineActionMenu.tsx'
 import type { Translate } from './locales.ts'
 import type { MediaStationSessionClient } from './sessionClient.ts'
@@ -38,7 +40,7 @@ export interface SessionPaneProps {
   readonly pendingRequest: SessionQuickRequest | null
   readonly onPendingConsumed: () => void
   readonly onArticleSynced: (detail: import('../shared/api.ts').ArticleDetail) => void
-  readonly onNotify: (text: string, type?: 'info' | 'error') => void
+  readonly onNotify: (text: string, type?: 'info' | 'error', options?: NotifyOptions) => void
   readonly reloadKey?: number
   readonly sessionClient: MediaStationSessionClient
   readonly SessionProvider: SessionProviderComponent
@@ -177,8 +179,12 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     if (!forceNew && referenceRef.current !== null && infoRef.current?.sessionId === referenceRef.current.sessionId) {
       return { reference: referenceRef.current, info: infoRef.current }
     }
-    if (ensurePromiseRef.current !== null) return await ensurePromiseRef.current
     const seq = loadSeqRef.current
+    if (ensurePromiseRef.current !== null) {
+      const inflight = await ensurePromiseRef.current
+      if (!forceNew) return inflight
+      if (!aliveRef.current || seq !== loadSeqRef.current) return null
+    }
     const task = (async (): Promise<EnsuredSession | null> => {
       setBusy(true)
       setError(null)
@@ -351,13 +357,55 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     })()
   }, [props.pendingRequest, props.slug, props.sessionClient, info, loading, error, ensureSession, props.onPendingConsumed, props.onNotify])
 
+  const handleRestoreSession = useCallback((targetSlug: string, previousSessionId: string): void => {
+    void mediaApi.bindArticleSession(targetSlug, previousSessionId).then(() => {
+      if (aliveRef.current && slugRef.current === targetSlug) {
+        setReloadNonce((value) => value + 1)
+      }
+      props.onNotify(props.t('sessionRestoredNotice'))
+    }).catch((caught) => {
+      props.onNotify(errorText(caught), 'error')
+    })
+  }, [props])
+
   const handleNewSession = useCallback(async (): Promise<void> => {
-    if (referenceRef.current === null) return
+    const targetSlug = props.slug
+    if (targetSlug === null) return
+    const previousSessionId = referenceRef.current?.sessionId ?? infoRef.current?.sessionId ?? null
+    if (previousSessionId === null) return
     const ensured = await ensureSession(true)
-    if (ensured !== null) {
-      props.onNotify(props.t('sessionResetNotice'))
+    if (ensured === null) return
+    props.onNotify(props.t('sessionResetNotice'), 'info', {
+      undoLabel: props.t('undo'),
+      onUndo: () => handleRestoreSession(targetSlug, previousSessionId),
+    })
+  }, [ensureSession, handleRestoreSession, props])
+
+  const handleUnbindSession = useCallback(async (): Promise<void> => {
+    const targetSlug = props.slug
+    if (targetSlug === null) return
+    const previousSessionId = referenceRef.current?.sessionId ?? infoRef.current?.sessionId ?? null
+    if (previousSessionId === null) return
+    const seq = loadSeqRef.current
+    setBusy(true)
+    setError(null)
+    try {
+      await mediaApi.unbindArticleSession(targetSlug)
+      if (!aliveRef.current || seq !== loadSeqRef.current || slugRef.current !== targetSlug) return
+      releaseReference()
+      setInfoState(infoRef.current ? { ...infoRef.current, sessionId: null } : null)
+      props.onNotify(props.t('sessionUnboundNotice'), 'info', {
+        undoLabel: props.t('undo'),
+        onUndo: () => handleRestoreSession(targetSlug, previousSessionId),
+      })
+    } catch (caught) {
+      if (aliveRef.current && seq === loadSeqRef.current) {
+        props.onNotify(errorText(caught), 'error')
+      }
+    } finally {
+      if (aliveRef.current && seq === loadSeqRef.current) setBusy(false)
     }
-  }, [ensureSession, props])
+  }, [handleRestoreSession, props, releaseReference, setInfoState])
 
   const handleOpenInMain = useCallback((): void => {
     const current = referenceRef.current
@@ -374,6 +422,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     }))
   }, [props.skills, props.mode])
 
+  const hasBoundSession = reference !== null || (info !== null && info.sessionId !== null)
   const disabled = props.slug === null || loading || busy || error !== null
   const sessionStatus = reference === null
     ? (loading ? props.t('sessionStatusLoading') : props.t('sessionStatusNotStarted'))
@@ -387,24 +436,38 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
           <span style={titleStyle} title={props.title ?? ''}>{props.title ?? props.t('sessionUntitled')}</span>
           <span style={statusStyle}>{sessionStatus}</span>
         </div>
-        <InlineActionMenu
-          ariaLabel={props.t('dockAssistant')}
-          compact
-          items={[
-            {
-              id: 'open-main',
-              label: props.t('sessionOpenInMain'),
-              disabled: reference === null,
-              onSelect: handleOpenInMain,
-            },
-            {
-              id: 'reset',
-              label: props.t('sessionNew'),
-              disabled: reference === null || busy || running,
-              onSelect: handleNewSession,
-            },
-          ]}
-        />
+        <div style={headerActionsStyle}>
+          {hasBoundSession && (
+            <button
+              type="button"
+              disabled={props.slug === null || loading || busy}
+              onClick={() => void handleNewSession()}
+              style={newSessionBtnStyle}
+              title={props.t('sessionNewHint')}
+            >
+              <IconPlus size={12} />
+              <span>{props.t('sessionNewBtn')}</span>
+            </button>
+          )}
+          <InlineActionMenu
+            ariaLabel={props.t('dockAssistant')}
+            compact
+            items={[
+              {
+                id: 'open-main',
+                label: props.t('sessionOpenInMain'),
+                disabled: reference === null,
+                onSelect: handleOpenInMain,
+              },
+              {
+                id: 'unbind',
+                label: props.t('sessionUnbind'),
+                disabled: !hasBoundSession || loading || busy,
+                onSelect: handleUnbindSession,
+              },
+            ]}
+          />
+        </div>
       </div>
 
       <div style={quickBoxStyle}>
@@ -551,6 +614,28 @@ const headerStyle: CSSProperties = {
   gap: 8,
   minWidth: 0,
   flexShrink: 0,
+}
+
+const headerActionsStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  flexShrink: 0,
+}
+
+const newSessionBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '3px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 11.5,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }
 
 const titleStyle: CSSProperties = {

@@ -10,6 +10,7 @@ import {
 import type { ArticleDetail, TopicDetail, TopicStatus, TopicSummary } from '../shared/api.ts'
 import { formatShortTimestamp } from '../shared/layoutHelpers.ts'
 import { filterTopicsByStatus, type TopicStatusFilter } from '../shared/navigation.ts'
+import type { NotifyOptions } from './FloatingToast.tsx'
 import { IconPlus, IconSearch, IconTarget } from './Icons.tsx'
 import { InlineActionMenu } from './InlineActionMenu.tsx'
 import { mediaApi } from './api.ts'
@@ -104,10 +105,7 @@ function statusPillStyle(status: TopicStatus): CSSProperties {
   }
 }
 
-export interface TopicNotifyOptions {
-  readonly undoLabel?: string
-  readonly onUndo?: () => void
-}
+export type TopicNotifyOptions = NotifyOptions
 
 export interface TopicBoardProps {
   readonly active: boolean

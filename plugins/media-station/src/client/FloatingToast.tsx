@@ -1,11 +1,14 @@
 import type { CSSProperties, ReactElement } from 'react'
 
-export interface ToastState {
+export interface NotifyOptions {
+  readonly undoLabel?: string
+  readonly onUndo?: () => void
+}
+
+export interface ToastState extends NotifyOptions {
   readonly id: number
   readonly type: 'info' | 'error'
   readonly text: string
-  readonly undoLabel?: string
-  readonly onUndo?: () => void
 }
 
 export interface FloatingToastProps {
