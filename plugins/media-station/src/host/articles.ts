@@ -25,6 +25,7 @@ import type {
 } from '../shared/api.js'
 import { renderWechatHtml } from '../shared/wechatHtml.js'
 import { normalizeLineEndings } from '../shared/draftBlocks.js'
+import { extractFrontmatter } from '../vault/frontmatter.js'
 import { MediaStationError } from './errors.js'
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
@@ -84,16 +85,10 @@ function sanitizeSlug(rawTitle: string): string {
 }
 
 function parseFrontmatter(content: string): { title?: string; status?: string } {
-  const normalized = content.replace(/\r\n/g, '\n')
-  if (!normalized.startsWith('---\n')) return {}
-  const endIdx = normalized.indexOf('\n---\n', 4)
-  if (endIdx === -1) return {}
-  const block = normalized.slice(4, endIdx)
-  const titleMatch = /^title:\s*(.+)$/m.exec(block)
-  const statusMatch = /^status:\s*(.+)$/m.exec(block)
+  const { frontmatter } = extractFrontmatter(content)
   return {
-    title: titleMatch?.[1]?.trim().replace(/^["']|["']$/g, ''),
-    status: statusMatch?.[1]?.trim().replace(/^["']|["']$/g, ''),
+    title: typeof frontmatter.title === 'string' ? frontmatter.title : undefined,
+    status: typeof frontmatter.status === 'string' ? frontmatter.status : undefined,
   }
 }
 

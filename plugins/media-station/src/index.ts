@@ -17,6 +17,7 @@ import { SessionBindingStore } from './host/sessionBinding.js'
 import { SettingsStore } from './host/settings.js'
 import { registerDbsSkills } from './host/skillRegistration.js'
 import { DbsSkillLoader } from './host/skills.js'
+import { TopicStore } from './host/topics.js'
 import { VaultService } from './host/vaultService.js'
 import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from './shared/api.js'
 
@@ -121,13 +122,16 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     routePrefix,
   })
   const vault = new VaultService(() => settings.getRaw().vaultDir, articles)
+  const topics = new TopicStore({
+    getTopicsDir: () => join(settings.getRaw().vaultDir, '30_Outputs', 'topics'),
+  })
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
   const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
 
   const resolveSessionCwd = (sessionId: string): string | null => resolveAgentSessionCwd(ctx, sessionId)
 
-  const tools = createMediaStationTools({ articles, bindings, getHomeRoot })
+  const tools = createMediaStationTools({ articles, topics, bindings, getHomeRoot })
   ctx.inject(['tools'], (scope) => {
     for (const tool of tools) {
       scope.effect(() => scope.tools.register(tool), `media-station: tool ${tool.name}`)
@@ -138,6 +142,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   const handler = createRequestHandler({
     prefix: routePrefix,
     articles,
+    topics,
     vault,
     settings,
     skills,

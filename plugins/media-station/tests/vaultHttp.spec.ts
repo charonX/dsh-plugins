@@ -10,6 +10,7 @@ import { ImageGenService } from '../src/host/images.js'
 import { SettingsStore } from '../src/host/settings.js'
 import { SessionBindingStore } from '../src/host/sessionBinding.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
+import { TopicStore } from '../src/host/topics.js'
 import { VaultService } from '../src/host/vaultService.js'
 import { resolveDefaultPaths } from '../src/index.js'
 import type {
@@ -206,6 +207,9 @@ async function startVaultTestServer(vaultRoot: string): Promise<{ baseUrl: strin
     getExtraAssetDirs: () => settings.getRaw().extraAssetDirs,
     routePrefix: prefix,
   })
+  const topics = new TopicStore({
+    getTopicsDir: () => join(settings.getRaw().vaultDir, '30_Outputs', 'topics'),
+  })
   const vault = new VaultService(
     () => settings.getRaw().vaultDir,
     articles,
@@ -217,6 +221,7 @@ async function startVaultTestServer(vaultRoot: string): Promise<{ baseUrl: strin
   const handler = createRequestHandler({
     prefix,
     articles,
+    topics,
     vault,
     settings,
     skills: skillLoader,

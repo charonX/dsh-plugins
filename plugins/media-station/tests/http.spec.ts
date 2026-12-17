@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,7 +9,15 @@ import { ImageGenService } from '../src/host/images.js'
 import { SessionBindingStore } from '../src/host/sessionBinding.js'
 import { SettingsStore } from '../src/host/settings.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
-import type { ArticleDetail, ArticleSessionInfo, WorkbenchBootstrap } from '../src/shared/api.js'
+import { TopicStore } from '../src/host/topics.js'
+import type {
+  ArticleDetail,
+  ArticleSessionInfo,
+  PromoteTopicResult,
+  TopicDetail,
+  TopicSummary,
+  WorkbenchBootstrap,
+} from '../src/shared/api.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -36,12 +44,16 @@ async function startFixture(): Promise<{ baseUrl: string; rootDir: string; draft
     getExtraAssetDirs: () => settings.getRaw().extraAssetDirs,
     routePrefix: prefix,
   })
+  const topics = new TopicStore({
+    getTopicsDir: () => join(rootDir, '30_Outputs', 'topics'),
+  })
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
   const bindings = new SessionBindingStore(join(rootDir, 'ai-sessions.json'))
   const handler = createRequestHandler({
     prefix,
     articles,
+    topics,
     settings,
     skills,
     imageGen,
@@ -212,5 +224,88 @@ describe('media-station HTTP API', () => {
       body: JSON.stringify({ title: 'CSRF' }),
     })
     expect(cross.status).toBe(403)
+  })
+
+  it('manages independent topics and promotes one into a draft', async () => {
+    const { baseUrl, rootDir } = await startFixture()
+    const created = await requestJson<TopicDetail>(baseUrl, '/dsh-media-station/api/topics', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: '边界与权限',
+        angle: '权限边界怎么划',
+        audience: '写代码的独立开发者',
+        source: '知识库：20_Wiki/ai.md',
+        tags: ['AI', '权限'],
+        body: '素材线索：仓库权限模型',
+      }),
+    })
+    expect(created.status).toBe(201)
+    expect(created.body.status).toBe('candidate')
+    expect(created.body.source).toBe('知识库：20_Wiki/ai.md')
+    expect(existsSync(join(rootDir, '30_Outputs', 'topics', `${created.body.id}.md`))).toBe(true)
+
+    const list = await requestJson<{ topics: TopicSummary[] }>(baseUrl, '/dsh-media-station/api/topics')
+    expect(list.status).toBe(200)
+    expect(list.body.topics).toHaveLength(1)
+
+    const topicPath = `/dsh-media-station/api/topics/${encodeURIComponent(created.body.id)}`
+    const updated = await requestJson<TopicDetail>(baseUrl, topicPath, {
+      method: 'PUT',
+      body: JSON.stringify({ status: 'planned', angle: '新的切入角度' }),
+    })
+    expect(updated.status).toBe(200)
+    expect(updated.body.status).toBe('planned')
+    expect(updated.body.angle).toBe('新的切入角度')
+
+    const invalid = await requestJson<{ code: string }>(baseUrl, topicPath, {
+      method: 'PUT',
+      body: JSON.stringify({ status: 'nope' }),
+    })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.code).toBe('INVALID_TOPIC_STATUS')
+
+    const promoted = await requestJson<PromoteTopicResult>(baseUrl, `${topicPath}/promote`, {
+      method: 'POST',
+      body: '{}',
+    })
+    expect(promoted.status).toBe(201)
+    expect(promoted.body.topic.status).toBe('drafted')
+    expect(promoted.body.topic.articleSlug).toBe(promoted.body.article.summary.slug)
+    expect(promoted.body.article.summary.title).toBe('边界与权限')
+    expect(promoted.body.article.content).toContain('选题角度：新的切入角度')
+    expect(promoted.body.article.content).toContain('素材线索：仓库权限模型')
+
+    const again = await requestJson<PromoteTopicResult>(baseUrl, `${topicPath}/promote`, {
+      method: 'POST',
+      body: '{}',
+    })
+    expect(again.status).toBe(200)
+    expect(again.body.article.summary.slug).toBe(promoted.body.article.summary.slug)
+
+    const deleted = await requestJson<{ ok: boolean }>(baseUrl, topicPath, { method: 'DELETE' })
+    expect(deleted.status).toBe(200)
+    const listAfterDelete = await requestJson<{ topics: TopicSummary[] }>(baseUrl, '/dsh-media-station/api/topics')
+    expect(listAfterDelete.body.topics).toHaveLength(0)
+
+    const missing = await requestJson<TopicDetail>(baseUrl, topicPath)
+    expect(missing.status).toBe(404)
+  })
+
+  it('keeps quoted and backslash titles intact when promoting a topic', async () => {
+    const { baseUrl } = await startFixture()
+    const title = '他说"别"用\\斜杠'
+    const created = await requestJson<TopicDetail>(baseUrl, '/dsh-media-station/api/topics', {
+      method: 'POST',
+      body: JSON.stringify({ title, angle: '引号与反斜杠' }),
+    })
+    expect(created.status).toBe(201)
+    const promoted = await requestJson<PromoteTopicResult>(
+      baseUrl,
+      `/dsh-media-station/api/topics/${encodeURIComponent(created.body.id)}/promote`,
+      { method: 'POST', body: '{}' },
+    )
+    expect(promoted.status).toBe(201)
+    expect(promoted.body.article.summary.title).toBe(title)
+    expect(promoted.body.article.content).toContain(`# ${title}`)
   })
 })

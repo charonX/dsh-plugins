@@ -17,6 +17,7 @@ describe('session quick prompt', () => {
       '/interview-writing',
       `底稿：${info.draftPath}`,
       `采访实录：${info.interviewPath}`,
+      '如果本轮拆出多个候选选题，用 media_station_save_topics 存入选题库（source 记当前底稿）。',
     ].join('\n'))
   })
 

@@ -2,11 +2,17 @@
 
 > 面向 **DeepSeek Harness (dsh)** 的个人轻量自媒体内容创作与知识库工作台插件（本地闭环）。
 
-插件顶部提供**双视角切换**（「创作台」与「知识库」），打通从知识沉淀、盘料起草到底稿打磨、多平台成型的完整闭环：
+插件顶部提供**多视角切换**（「选题」「创作台」「知识库」），打通从选题承接、知识沉淀、盘料起草到底稿打磨、多平台成型的完整闭环：
 
 ## 视角一：创作台（Studio）
 
 创作台以底稿为中心，AI 协作全部发生在 DSH 原生会话中。插件不再内置直连模型的采访、选区改写、AI 质检或平台文案生成表单，也不保存模型选择；模型与 reasoning effort 在会话输入框中选择。
+
+### 选题（Topics）
+
+- 独立于底稿的「选题」视角，选题可来源于底稿拆分、知识库素材、链接或用户想法；skill 在任意会话中调用 `media_station_save_topics` 写入，或在「选题」视角手动新建/编辑。
+- 选题存为 `30_Outputs/topics/<YYYY-MM-DD-slug>.md`，一题一文件；正文字段承载切入角度、目标受众、来源、标签与素材提纲。
+- 「立项写底稿」会新建一份底稿（把选题标题、角度、受众、来源与正文带入 draft.md），回写选题的 `status: drafted` 与 `article` 字段，并预填 `/interview-writing` 快捷指令；重复立项返回已关联的底稿。
 
 ### 会话与右侧 dock
 
@@ -20,6 +26,7 @@
 ### 宿主工具与技能
 
 - 全局注册、按当前 session 绑定解析文章的工具：`media_station_current_article`、`media_station_save_draft`、`media_station_save_platform_copy`。未绑定 session 的调用返回明确错误；`save_draft` 会写入快照。
+- 选题工具 `media_station_list_topics` 与 `media_station_save_topics` 不要求 session 绑定文章；`save_topics` 按「标题 + 来源」去重，重复调用会更新已有选题而不是产生副本。会话已绑定底稿且未显式给出来源时，来源默认记为当前底稿 slug。
 - `skills/dbs/subskills/<id>/SKILL.md` 的 8 个 dbs 子技能注册为运行时技能（`modelInvocable: false`、`userInvocable: true`），可通过 composer 的 `/` 菜单调用。
 - `/interview-writing`、`/dbs` 由项目 skill 发现机制从 `home-repos/.dsh/skills`（指向 `skills/`）发现；会话 cwd 为 home-repos 根时生效。
 - 要求 DSH >= `0.2.3-alpha.3`，以提供共享 Conversation 嵌入与 session 创建能力。
@@ -89,6 +96,16 @@ node repos/dsh/plugins/media-station/lib/cli.js raw-ledger --root repos/knowledg
 ```
 
 旧数据不会被删除或迁移；新会话的对话记录保存在 DSH session 中。
+
+## 选题目录约定（`repos/knowledge/30_Outputs/topics`）
+
+每个选题一个 Markdown 文件，文件名 `<YYYY-MM-DD-slug>.md`，与底稿契约一致由 Git 持久化：
+
+```text
+<topicsDir>/<topic-slug>.md
+```
+
+frontmatter 字段：`title`（必填）、`status`（`candidate` / `planned` / `drafted` / `archived`）、`source`、`angle`、`audience`、`article`（立项后的底稿 slug）、`tags`；正文为 Markdown 素材与提纲。
 
 ## 开发与验证
 

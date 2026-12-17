@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type {
   AspectRatio,
   ImageGenProvider,
@@ -63,6 +63,7 @@ export class SettingsStore {
     return {
       vaultDir: this.current.vaultDir,
       draftsDir: this.current.draftsDir,
+      topicsDir: join(this.current.vaultDir, '30_Outputs', 'topics'),
       dbsSkillsDir: this.current.dbsSkillsDir,
       extraAssetDirs: [...this.current.extraAssetDirs],
       imageGen: {

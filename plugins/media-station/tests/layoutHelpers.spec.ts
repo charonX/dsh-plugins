@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ArticleSummary } from '../src/shared/api.js'
+import type { ArticleSummary, TopicSummary } from '../src/shared/api.js'
 import {
   DOCK_DEFAULT_WIDTH,
   DOCK_EXPANDED_WIDTH,
@@ -8,6 +8,7 @@ import {
   DOCK_WIDTH_STORAGE_KEY,
   clampDockWidth,
   filterDraftArticles,
+  filterTopics,
   formatShortTimestamp,
   getArticlePlatformBadges,
   getNextDockToggleWidth,
@@ -31,6 +32,23 @@ function makeArticle(overrides: Partial<ArticleSummary> = {}): ArticleSummary {
     hasWechatHtml: false,
     hasXiaohongshu: false,
     hasWechatTuwen: false,
+    ...overrides,
+  }
+}
+
+function makeTopic(overrides: Partial<TopicSummary> = {}): TopicSummary {
+  return {
+    id: '2026-12-16-topic',
+    title: 'Agent Workflow Design',
+    status: 'candidate',
+    source: 'draft',
+    angle: 'workflow angle',
+    audience: 'developers',
+    tags: ['AI'],
+    articleSlug: null,
+    excerpt: 'topic excerpt',
+    createdAt: '2026-12-16T10:30:00.000Z',
+    updatedAt: '2026-12-16T10:30:00.000Z',
     ...overrides,
   }
 }
@@ -72,6 +90,21 @@ describe('dock width helpers', () => {
 
     expect(isDockExpandedWidth(480)).toBe(false)
     expect(getNextDockToggleWidth(480)).toBe(700)
+  })
+})
+
+describe('topic filters', () => {
+  it('matches title, source, angle, audience, excerpt, and tags', () => {
+    const items = [
+      makeTopic({ id: 'a', title: '权限边界' }),
+      makeTopic({ id: 'b', title: 'Other', source: '知识库：20_Wiki/ai.md' }),
+      makeTopic({ id: 'c', title: 'Third', audience: '独立开发者', tags: ['权限'] }),
+    ]
+    expect(filterTopics(items, '')).toHaveLength(3)
+    expect(filterTopics(items, '权限边界')).toEqual([items[0]])
+    expect(filterTopics(items, '20_WIKI')).toEqual([items[1]])
+    expect(filterTopics(items, '独立开发')).toEqual([items[2]])
+    expect(filterTopics(items, 'missing')).toEqual([])
   })
 })
 

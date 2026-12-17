@@ -7,6 +7,7 @@ import type {
   MediaStationSettingsPatch,
   PlatformId,
   SnapshotSource,
+  TopicStatus,
   WechatStyleId,
 } from '../shared/api.js'
 import { renderWechatHtml, WECHAT_STYLE_OPTIONS } from '../shared/wechatHtml.js'
@@ -17,11 +18,13 @@ import type { SessionBindingStore } from './sessionBinding.js'
 import { getArticleSessionInfo } from './sessionInfo.js'
 import type { SettingsStore } from './settings.js'
 import type { DbsSkillLoader } from './skills.js'
+import { renderTopicSeed, type TopicStore } from './topics.js'
 import type { VaultService } from './vaultService.js'
 
 export interface HttpDeps {
   readonly prefix: string
   readonly articles: ArticleStore
+  readonly topics: TopicStore
   readonly vault?: VaultService
   readonly settings: SettingsStore
   readonly skills: DbsSkillLoader
@@ -319,6 +322,78 @@ async function dispatch(
     const filePath = deps.articles.resolveExtraAssetPath(id)
     streamImageFile(response, filePath, method)
     return
+  }
+
+  if (res === 'topics') {
+    if (segments.length === 2) {
+      if (method === 'GET' || method === 'HEAD') {
+        sendJson(response, 200, { topics: deps.topics.listTopics() })
+        return
+      }
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const created = deps.topics.createTopic({
+        title: reqString(body, 'title'),
+        status: optString(body, 'status') as TopicStatus | undefined,
+        source: optString(body, 'source'),
+        angle: optString(body, 'angle'),
+        audience: optString(body, 'audience'),
+        tags: optStringArray(body, 'tags'),
+        body: optString(body, 'body'),
+      })
+      sendJson(response, 201, created)
+      return
+    }
+
+    if (!id) {
+      throw new MediaStationError(404, 'NOT_FOUND', 'Missing topic id')
+    }
+
+    if (segments.length === 3) {
+      if (method === 'GET' || method === 'HEAD') {
+        sendJson(response, 200, deps.topics.getTopic(id))
+        return
+      }
+      if (method === 'DELETE') {
+        deps.topics.deleteTopic(id)
+        sendJson(response, 200, { ok: true })
+        return
+      }
+      requireMethod(method, ['PUT'])
+      const body = await readJsonObject(request)
+      const status = optString(body, 'status')
+      const updated = deps.topics.updateTopic(id, {
+        title: optString(body, 'title'),
+        status: status as TopicStatus | undefined,
+        source: optString(body, 'source'),
+        angle: optString(body, 'angle'),
+        audience: optString(body, 'audience'),
+        tags: optStringArray(body, 'tags'),
+        body: optString(body, 'body'),
+      })
+      sendJson(response, 200, updated)
+      return
+    }
+
+    if (sub === 'promote' && segments.length === 4) {
+      requireMethod(method, ['POST'])
+      const topic = deps.topics.getTopic(id)
+      if (topic.articleSlug !== null) {
+        try {
+          const article = deps.articles.getArticle(topic.articleSlug)
+          sendJson(response, 200, { topic, article })
+          return
+        } catch (error) {
+          if (!(error instanceof MediaStationError) || error.code !== 'ARTICLE_NOT_FOUND') {
+            throw error
+          }
+        }
+      }
+      const article = deps.articles.createArticle(topic.title, renderTopicSeed(topic))
+      const updated = deps.topics.markDrafted(id, article.summary.slug)
+      sendJson(response, 201, { topic: updated, article })
+      return
+    }
   }
 
   if (res === 'vault') {
