@@ -10,23 +10,28 @@ import {
 } from 'react'
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRenderSlots, SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { ArticleSessionInfo, DbsSkillInfo } from '../shared/api.ts'
-import { buildPrompt } from '../shared/sessionPrompt.ts'
+import type { ArticleSessionInfo, DbsSkillInfo, PlatformId } from '../shared/api.ts'
+import { buildPlatformPrompt, buildPrompt } from '../shared/sessionPrompt.ts'
 import { mediaApi } from './api.ts'
 import type { SelectionRange } from './DraftEditor.tsx'
-import type { MediaStationSessionClient } from './sessionClient.ts'
+import { InlineActionMenu } from './InlineActionMenu.tsx'
 import type { Translate } from './locales.ts'
+import type { MediaStationSessionClient } from './sessionClient.ts'
 import type {} from './SessionConversation.tsx'
 
 export interface SessionQuickRequest {
   readonly id: number
-  readonly skillId: string
+  readonly skillId?: string
   readonly topic?: string
+  readonly platform?: Exclude<PlatformId, 'wechat'>
+  readonly customPrompt?: string
 }
 
 export interface SessionPaneProps {
   readonly slug: string | null
   readonly title: string | null
+  readonly mode: 'writing' | 'publish'
+  readonly isEmptyDraft: boolean
   readonly skills: readonly DbsSkillInfo[]
   readonly selection: SelectionRange | null
   readonly onClearSelection: () => void
@@ -46,9 +51,12 @@ interface EnsuredSession {
   readonly info: ArticleSessionInfo
 }
 
-const STAGE_ORDER = [
+const WRITING_STAGE_ORDER = [
   { stage: 'polish', labelKey: 'sessionStagePolish' },
   { stage: 'check', labelKey: 'sessionStageCheck' },
+] as const
+
+const PUBLISH_STAGE_ORDER = [
   { stage: 'package', labelKey: 'sessionStagePackage' },
 ] as const
 
@@ -297,6 +305,21 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     }
   }, [ensureSession, props.sessionClient, props.selection, props.onNotify])
 
+  const fillPlatformPrompt = useCallback(async (platform: Exclude<PlatformId, 'wechat'>): Promise<void> => {
+    const ensured = await ensureSession()
+    if (ensured === null) return
+    try {
+      await props.sessionClient.fillDraft(
+        ensured.reference,
+        buildPlatformPrompt(ensured.info, platform),
+      )
+    } catch (caught) {
+      const text = errorText(caught)
+      setError(text)
+      props.onNotify(text, 'error')
+    }
+  }, [ensureSession, props.sessionClient, props.onNotify])
+
   useEffect(() => {
     if (props.pendingRequest === null || props.slug === null) return
     if (lastPendingRef.current === props.pendingRequest.id) return
@@ -306,6 +329,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
       props.onPendingConsumed()
       return
     }
+    const req = props.pendingRequest
     void (async () => {
       const ensured = await ensureSession()
       if (ensured === null) {
@@ -313,10 +337,12 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         return
       }
       try {
-        await props.sessionClient.fillDraft(
-          ensured.reference,
-          buildPrompt(ensured.info, props.pendingRequest!.skillId, null, props.pendingRequest!.topic),
-        )
+        const draftPrompt = req.customPrompt !== undefined
+          ? req.customPrompt
+          : req.platform !== undefined
+            ? buildPlatformPrompt(ensured.info, req.platform)
+            : buildPrompt(ensured.info, req.skillId ?? 'draft-writing', null, req.topic)
+        await props.sessionClient.fillDraft(ensured.reference, draftPrompt)
       } catch (caught) {
         props.onNotify(errorText(caught), 'error')
       } finally {
@@ -327,9 +353,11 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
 
   const handleNewSession = useCallback(async (): Promise<void> => {
     if (referenceRef.current === null) return
-    if (!window.confirm(props.t('sessionNewConfirm'))) return
-    await ensureSession(true)
-  }, [ensureSession, props.t])
+    const ensured = await ensureSession(true)
+    if (ensured !== null) {
+      props.onNotify(props.t('sessionResetNotice'))
+    }
+  }, [ensureSession, props])
 
   const handleOpenInMain = useCallback((): void => {
     const current = referenceRef.current
@@ -337,11 +365,14 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     props.sessionClient.openInMain(current.sessionId)
   }, [props.sessionClient])
 
-  const groups = useMemo(() => STAGE_ORDER.map((entry) => ({
-    key: entry.stage,
-    labelKey: entry.labelKey,
-    skills: props.skills.filter((skill) => skill.stage === entry.stage),
-  })), [props.skills])
+  const groups = useMemo(() => {
+    const order = props.mode === 'publish' ? PUBLISH_STAGE_ORDER : WRITING_STAGE_ORDER
+    return order.map((entry) => ({
+      key: entry.stage,
+      labelKey: entry.labelKey,
+      skills: props.skills.filter((skill) => skill.stage === entry.stage),
+    }))
+  }, [props.skills, props.mode])
 
   const disabled = props.slug === null || loading || busy || error !== null
   const sessionStatus = reference === null
@@ -356,19 +387,24 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
           <span style={titleStyle} title={props.title ?? ''}>{props.title ?? props.t('sessionUntitled')}</span>
           <span style={statusStyle}>{sessionStatus}</span>
         </div>
-        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-          <button type="button" disabled={reference === null} onClick={handleOpenInMain} style={ghostBtnStyle}>
-            {props.t('sessionOpenInMain')}
-          </button>
-          <button
-            type="button"
-            disabled={reference === null || busy || running}
-            onClick={() => void handleNewSession()}
-            style={ghostBtnStyle}
-          >
-            {props.t('sessionNew')}
-          </button>
-        </div>
+        <InlineActionMenu
+          ariaLabel={props.t('dockAssistant')}
+          compact
+          items={[
+            {
+              id: 'open-main',
+              label: props.t('sessionOpenInMain'),
+              disabled: reference === null,
+              onSelect: handleOpenInMain,
+            },
+            {
+              id: 'reset',
+              label: props.t('sessionNew'),
+              disabled: reference === null || busy || running,
+              onSelect: handleNewSession,
+            },
+          ]}
+        />
       </div>
 
       <div style={quickBoxStyle}>
@@ -388,32 +424,64 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         </div>
         {expanded && (
           <div style={quickGroupsStyle}>
-            <div style={groupStyle}>
-              <span style={groupLabelStyle}>{props.t('sessionStageDraft')}</span>
-              <div style={chipsStyle}>
-                <button type="button" disabled={disabled} onClick={() => void fillQuick('draft-writing')} style={chipStyle} title={props.t('sessionInterviewHint')}>
-                  {props.t('sessionInterviewAction')}
-                </button>
-              </div>
-            </div>
-            {groups.map((group) => (
-              <div key={group.key} style={groupStyle}>
-                <span style={groupLabelStyle}>{props.t(group.labelKey)}</span>
+            {props.mode === 'writing' ? (
+              <div style={groupStyle}>
+                <span style={groupLabelStyle}>{props.t('sessionStageDraft')}</span>
                 <div style={chipsStyle}>
-                  {group.skills.map((skill) => (
-                    <button
-                      key={skill.id}
-                      type="button"
-                      disabled={disabled || !skill.available}
-                      onClick={() => void fillQuick(skill.id)}
-                      style={chipStyle}
-                      title={skill.description}
-                    >
-                      {skill.title}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillQuick('draft-writing')}
+                    style={chipStyle}
+                    title={props.t('sessionInterviewHint')}
+                  >
+                    {props.t('sessionInterviewAction')}
+                  </button>
                 </div>
               </div>
+            ) : (
+              <div style={groupStyle}>
+                <span style={groupLabelStyle}>{props.t('sessionStagePackage')}</span>
+                <div style={chipsStyle}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillPlatformPrompt('xiaohongshu')}
+                    style={chipStyle}
+                  >
+                    {props.t('publishGenerateWithAi', { platform: props.t('platformXiaohongshu') })}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillPlatformPrompt('wechat-tuwen')}
+                    style={chipStyle}
+                  >
+                    {props.t('publishGenerateWithAi', { platform: props.t('platformWechatTuwen') })}
+                  </button>
+                </div>
+              </div>
+            )}
+            {groups.map((group) => (
+              group.skills.length > 0 ? (
+                <div key={group.key} style={groupStyle}>
+                  <span style={groupLabelStyle}>{props.t(group.labelKey)}</span>
+                  <div style={chipsStyle}>
+                    {group.skills.map((skill) => (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        disabled={disabled || !skill.available}
+                        onClick={() => void fillQuick(skill.id)}
+                        style={chipStyle}
+                        title={skill.description}
+                      >
+                        {skill.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null
             ))}
           </div>
         )}
@@ -439,9 +507,26 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         ) : (
           <div style={emptyStyle}>
             <p style={{ margin: 0 }}>{props.t('sessionEmpty')}</p>
-            <button type="button" disabled={disabled} onClick={() => void ensureSession()} style={primaryBtnStyle}>
-              {props.t('sessionStart')}
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              {props.mode === 'writing' && props.isEmptyDraft ? (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => void fillQuick('draft-writing', props.title ?? undefined)}
+                  style={primaryBtnStyle}
+                >
+                  {props.t('sessionDraftFromVault')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => void ensureSession()}
+                style={props.mode === 'writing' && props.isEmptyDraft ? secondaryBtnStyle : primaryBtnStyle}
+              >
+                {props.t('sessionStart')}
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -463,7 +548,6 @@ const headerStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
-  flexWrap: 'wrap',
   gap: 8,
   minWidth: 0,
   flexShrink: 0,
@@ -480,25 +564,20 @@ const titleStyle: CSSProperties = {
 
 const statusStyle: CSSProperties = {
   fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
+  padding: '1px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  color: 'var(--dsw-alias-label-secondary)',
+  whiteSpace: 'nowrap',
   flexShrink: 0,
 }
 
-const ghostBtnStyle: CSSProperties = {
-  padding: '4px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 11,
-  cursor: 'pointer',
-}
-
 const quickBoxStyle: CSSProperties = {
-  border: '1px solid var(--dsw-alias-border-l2)',
   borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  padding: 8,
+  padding: '7px 10px',
   display: 'flex',
   flexDirection: 'column',
   gap: 8,
@@ -509,9 +588,7 @@ const quickHeaderStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
-  flexWrap: 'wrap',
   gap: 8,
-  minWidth: 0,
 }
 
 const quickToggleStyle: CSSProperties = {
@@ -519,7 +596,7 @@ const quickToggleStyle: CSSProperties = {
   alignItems: 'center',
   gap: 8,
   border: 'none',
-  background: 'transparent',
+  backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-primary)',
   fontSize: 12,
   fontWeight: 600,
@@ -529,79 +606,89 @@ const quickToggleStyle: CSSProperties = {
 
 const selectionHintStyle: CSSProperties = {
   fontSize: 11,
-  color: 'var(--dsw-alias-label-secondary)',
-}
-
-const linkBtnStyle: CSSProperties = {
-  border: 'none',
-  background: 'transparent',
-  color: 'var(--dsw-alias-state-success-primary)',
-  fontSize: 11,
-  cursor: 'pointer',
-  padding: 0,
-  flexShrink: 0,
+  color: 'var(--dsw-alias-brand-primary)',
+  whiteSpace: 'nowrap',
 }
 
 const quickGroupsStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 8,
+  paddingTop: 6,
+  borderTop: '1px solid var(--dsw-alias-border-l1)',
 }
 
 const groupStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  gap: 4,
+  gap: 5,
 }
 
 const groupLabelStyle: CSSProperties = {
   fontSize: 11,
   color: 'var(--dsw-alias-label-tertiary)',
+  fontWeight: 600,
 }
 
 const chipsStyle: CSSProperties = {
   display: 'flex',
   flexWrap: 'wrap',
-  gap: 5,
+  gap: 6,
 }
 
 const chipStyle: CSSProperties = {
-  padding: '4px 8px',
+  padding: '4px 9px',
   borderRadius: 'var(--dsw-radius-sm)',
   border: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
   color: 'var(--dsw-alias-label-primary)',
-  fontSize: 11,
+  fontSize: 11.5,
   cursor: 'pointer',
-  textAlign: 'left',
+}
+
+const linkBtnStyle: CSSProperties = {
+  border: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-brand-primary)',
+  fontSize: 11.5,
+  cursor: 'pointer',
+  padding: 0,
 }
 
 const noticeStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-state-warn-primary)',
-  lineHeight: 1.6,
+  padding: '7px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
   flexShrink: 0,
 }
 
 const errorStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'flex-start',
-  gap: 8,
-  fontSize: 12,
+  padding: '8px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-1))',
   color: 'var(--dsw-alias-state-error-primary)',
-  lineHeight: 1.6,
+  fontSize: 12,
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: 8,
   flexShrink: 0,
 }
 
 const conversationHostStyle: CSSProperties = {
   flex: 1,
-  width: '100%',
-  maxWidth: '100%',
   minHeight: 0,
   minWidth: 0,
-  overflow: 'hidden',
   display: 'flex',
   flexDirection: 'column',
+  overflow: 'hidden',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
 }
 
 const emptyStyle: CSSProperties = {
@@ -610,20 +697,32 @@ const emptyStyle: CSSProperties = {
   flexDirection: 'column',
   alignItems: 'center',
   justifyContent: 'center',
-  gap: 10,
-  padding: 18,
+  gap: 12,
+  padding: 20,
   textAlign: 'center',
-  fontSize: 12,
-  lineHeight: 1.8,
-  color: 'var(--dsw-alias-label-tertiary)',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12.5,
+  lineHeight: 1.6,
 }
 
 const primaryBtnStyle: CSSProperties = {
-  padding: '7px 14px',
+  padding: '6px 13px',
   borderRadius: 'var(--dsw-radius-sm)',
   border: 'none',
-  backgroundColor: 'var(--dsw-alias-state-success-primary)',
+  backgroundColor: 'var(--dsw-alias-brand-primary)',
   color: 'var(--dsw-alias-label-primary-foreground)',
-  fontSize: 12,
+  fontSize: 12.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const secondaryBtnStyle: CSSProperties = {
+  padding: '6px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12.5,
+  fontWeight: 500,
   cursor: 'pointer',
 }

@@ -41,6 +41,7 @@ export interface DraftEditorProps {
   readonly focusRange: FocusTarget | null
   readonly busy: boolean
   readonly onChange: (nextContent: string) => void
+  readonly onBlur?: () => void
   readonly onConsumeFocusRange: () => void
   readonly onRequestSourceMode: () => void
   readonly onSelectSnapshotId: (id: string) => void
@@ -420,11 +421,11 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
         <div style={diffTopBarStyle}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-              历史版本 Diff 对比
+              历史版本对比
             </span>
             {props.snapshots.length === 0 ? (
               <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' }}>
-                暂无历史快照
+                暂无历史版本
               </span>
             ) : (
               <select
@@ -464,9 +465,9 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
         <div style={diffScrollStyle}>
           {activeSnapshot === null ? (
-            <div style={emptyDiffStyle}>还没有可对比的历史快照。</div>
+            <div style={emptyDiffStyle}>还没有可对比的历史版本。</div>
           ) : historyLines.length === 0 ? (
-            <div style={emptyDiffStyle}>当前底稿与所选快照内容完全一致。</div>
+            <div style={emptyDiffStyle}>当前底稿与所选版本内容完全一致。</div>
           ) : (
             historyLines.map((line, index) => {
               const rowBg = line.type === 'add'
@@ -502,6 +503,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
           ref={textareaRef}
           value={normalizedContent}
           onChange={(e) => handleManualEdit(e.target.value)}
+          onBlur={() => props.onBlur?.()}
           onMouseUp={captureTextareaSelection}
           onKeyUp={captureTextareaSelection}
           spellCheck={false}
@@ -512,7 +514,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
     )
   }
 
-  const frontmatterHeaderText = props.frontmatterLabel ?? 'YAML Frontmatter (draft.md)'
+  const frontmatterHeaderText = props.frontmatterLabel ?? '文档属性'
 
   return (
     <div style={canvasOuterStyle}>
@@ -589,7 +591,10 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                         onChange={(e) =>
                           setEditingBlock((curr) => (curr ? { ...curr, draftValue: e.target.value } : null))
                         }
-                        onBlur={() => commitEditingBlock(editingBlock)}
+                        onBlur={() => {
+                          commitEditingBlock(editingBlock)
+                          props.onBlur?.()
+                        }}
                         onKeyDown={(e) => {
                           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                             e.preventDefault()

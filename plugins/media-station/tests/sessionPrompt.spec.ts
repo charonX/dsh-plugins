@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ArticleSessionInfo } from '../src/shared/api.js'
-import { buildPrompt } from '../src/shared/sessionPrompt.js'
+import { buildPlatformPrompt, buildPrompt } from '../src/shared/sessionPrompt.js'
 
 const info: ArticleSessionInfo = {
   slug: '2026-12-16-测试',
@@ -35,5 +35,17 @@ describe('session quick prompt', () => {
   it('does not attach a selection to the draft-writing skill', () => {
     const prompt = buildPrompt(info, 'draft-writing', { text: '选区' })
     expect(prompt).not.toContain('选中内容')
+  })
+
+  it('builds platform generation prompt that instructs saving via media_station_save_platform_copy', () => {
+    const xhs = buildPlatformPrompt(info, 'xiaohongshu')
+    expect(xhs).toContain('小红书')
+    expect(xhs).toContain(info.draftPath)
+    expect(xhs).toContain('media_station_save_platform_copy')
+    expect(xhs).toContain('xiaohongshu')
+
+    const tuwen = buildPlatformPrompt(info, 'wechat-tuwen')
+    expect(tuwen).toContain('小绿书')
+    expect(tuwen).toContain('wechat-tuwen')
   })
 })
