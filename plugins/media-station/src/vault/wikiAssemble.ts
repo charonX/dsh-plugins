@@ -53,7 +53,7 @@ export function assessReadiness(buckets: AssembleBuckets): AssembleAssessment {
 
   let verdict: string
   if (meCount >= 3) {
-    verdict = '料够写长篇（已有 >=3 条个人经历/观点/日更锚点，可由 personal-writing 串稿）'
+    verdict = '料够写长篇（已有 >=3 条个人经历/观点/日更锚点，可由 draft-writing 串稿）'
   } else if (meCount >= 1) {
     verdict = '料够写短篇（400–800 字，或先追问补 1–2 个亲历场景）'
   } else {
@@ -150,9 +150,9 @@ export function renderAssembleMarkdown(
 
   lines.push('', '## 6. 下一步建议', '')
   if (counts.me_and_daily === 0) {
-    lines.push('- 先回答 1–2 个具体问题补出真实经历或态度，再交给 `personal-writing` 串稿。')
+    lines.push('- 先回答 1–2 个具体问题补出真实经历或态度，再交给 `draft-writing` 串稿。')
   } else {
-    lines.push('- 可直接带着以上素材路径调用 `personal-writing` 过素材闸门并串出初稿。')
+    lines.push('- 可直接带着以上素材路径调用 `draft-writing` 过素材闸门并串出初稿。')
   }
 
   return `${lines.join('\n').trimEnd()}\n`

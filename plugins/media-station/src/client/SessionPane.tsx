@@ -391,7 +391,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
             <div style={groupStyle}>
               <span style={groupLabelStyle}>{props.t('sessionStageDraft')}</span>
               <div style={chipsStyle}>
-                <button type="button" disabled={disabled} onClick={() => void fillQuick('interview-writing')} style={chipStyle} title={props.t('sessionInterviewHint')}>
+                <button type="button" disabled={disabled} onClick={() => void fillQuick('draft-writing')} style={chipStyle} title={props.t('sessionInterviewHint')}>
                   {props.t('sessionInterviewAction')}
                 </button>
               </div>

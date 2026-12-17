@@ -13,8 +13,8 @@ const info: ArticleSessionInfo = {
 
 describe('session quick prompt', () => {
   it('puts the skill first and includes the draft and interview paths', () => {
-    expect(buildPrompt(info, 'interview-writing', null)).toBe([
-      '/interview-writing',
+    expect(buildPrompt(info, 'draft-writing', null)).toBe([
+      '/draft-writing',
       `底稿：${info.draftPath}`,
       `采访实录：${info.interviewPath}`,
       '如果本轮拆出多个候选选题，用 media_station_save_topics 存入选题库（source 记当前底稿）。',
@@ -32,8 +32,8 @@ describe('session quick prompt', () => {
     expect(prompt).toContain('选中内容：\n> 第一行\n> 第二行')
   })
 
-  it('does not attach a selection to the interview skill', () => {
-    const prompt = buildPrompt(info, 'interview-writing', { text: '选区' })
+  it('does not attach a selection to the draft-writing skill', () => {
+    const prompt = buildPrompt(info, 'draft-writing', { text: '选区' })
     expect(prompt).not.toContain('选中内容')
   })
 })
