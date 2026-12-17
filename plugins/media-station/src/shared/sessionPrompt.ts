@@ -1,4 +1,4 @@
-import type { ArticleSessionInfo } from './api.ts'
+import type { ArticleSessionInfo, PlatformId } from './api.js'
 
 export interface PromptSelection {
   readonly text: string
@@ -20,4 +20,16 @@ export function buildPrompt(
   }
   lines.push('如果本轮拆出多个候选选题，用 media_station_save_topics 存入选题库（source 记当前底稿）。')
   return lines.join('\n')
+}
+
+export function buildPlatformPrompt(
+  info: ArticleSessionInfo,
+  platform: Exclude<PlatformId, 'wechat'>,
+): string {
+  const platformName = platform === 'xiaohongshu' ? '小红书' : '小绿书'
+  return [
+    `请根据当前底稿生成适合${platformName}发布的版本。`,
+    `底稿：${info.draftPath}`,
+    `完成后直接调用 media_station_save_platform_copy（platform: "${platform}"）保存，无需让我手动复制粘贴。`,
+  ].join('\n')
 }

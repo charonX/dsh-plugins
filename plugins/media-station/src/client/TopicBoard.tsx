@@ -8,8 +8,10 @@ import {
   type ReactElement,
 } from 'react'
 import type { ArticleDetail, TopicDetail, TopicStatus, TopicSummary } from '../shared/api.ts'
-import { filterTopics, formatShortTimestamp, shortDraftsDirLabel } from '../shared/layoutHelpers.ts'
-import { IconArchive, IconFile, IconPlus, IconRefresh, IconSearch, IconTarget } from './Icons.tsx'
+import { formatShortTimestamp } from '../shared/layoutHelpers.ts'
+import { filterTopicsByStatus, type TopicStatusFilter } from '../shared/navigation.ts'
+import { IconPlus, IconSearch, IconTarget } from './Icons.tsx'
+import { InlineActionMenu } from './InlineActionMenu.tsx'
 import { mediaApi } from './api.ts'
 import type { Translate } from './locales.ts'
 
@@ -74,16 +76,16 @@ function statusPillStyle(status: TopicStatus): CSSProperties {
     return {
       ...statusTagBaseStyle,
       color: 'var(--dsw-alias-state-success-primary)',
-      borderColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent)',
-      backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent)',
+      borderColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent)',
+      backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent)',
     }
   }
   if (status === 'planned') {
     return {
       ...statusTagBaseStyle,
       color: 'var(--dsw-alias-brand-primary)',
-      borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent)',
-      backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)',
+      borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent)',
+      backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent)',
     }
   }
   if (status === 'archived') {
@@ -97,73 +99,172 @@ function statusPillStyle(status: TopicStatus): CSSProperties {
   return {
     ...statusTagBaseStyle,
     color: 'var(--dsw-alias-state-warn-primary)',
-    borderColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, transparent)',
-    backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent)',
+    borderColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent)',
   }
+}
+
+export interface TopicNotifyOptions {
+  readonly undoLabel?: string
+  readonly onUndo?: () => void
 }
 
 export interface TopicBoardProps {
   readonly active: boolean
-  readonly topicsDir: string | null
+  readonly createSignal: number
+  readonly focusTopicId: string | null
+  readonly onFocusTopicConsumed: () => void
+  readonly onTopicsCountChange?: (activeCount: number) => void
+  readonly onGoKnowledge?: () => void
   readonly onOpenArticle: (slug: string) => Promise<void> | void
   readonly onPromoted: (article: ArticleDetail) => Promise<void> | void
-  readonly onNotify: (text: string, type?: 'info' | 'error') => void
+  readonly onNotify: (text: string, type?: 'info' | 'error', options?: TopicNotifyOptions) => void
   readonly t: Translate
 }
 
 export function TopicBoard(props: TopicBoardProps): ReactElement {
-  const { active, t, onNotify, onOpenArticle, onPromoted } = props
+  const { active, t, onNotify, onOpenArticle, onPromoted, onTopicsCountChange } = props
   const [topics, setTopics] = useState<TopicSummary[]>([])
+  const [statusFilter, setStatusFilter] = useState<TopicStatusFilter>('active')
   const [filter, setFilter] = useState('')
   const [loading, setLoading] = useState(true)
   const [detail, setDetail] = useState<TopicDetail | null>(null)
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState<TopicForm | null>(null)
   const [baseForm, setBaseForm] = useState<TopicForm | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
   const didMountRefreshRef = useRef(false)
+  const lastCreateSignalRef = useRef(props.createSignal)
+  const saveTimerRef = useRef<number | null>(null)
+  const savingPromiseRef = useRef<Promise<TopicDetail | null> | null>(null)
+  const formRef = useRef<TopicForm | null>(null)
+  const baseFormRef = useRef<TopicForm | null>(null)
+  const detailRef = useRef<TopicDetail | null>(null)
+  const creatingRef = useRef(false)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+
+  formRef.current = form
+  baseFormRef.current = baseForm
+  detailRef.current = detail
+  creatingRef.current = creating
 
   const dirty = form !== null && baseForm !== null && !sameForm(form, baseForm)
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (): Promise<TopicSummary[]> => {
     try {
       const res = await mediaApi.listTopics()
-      if (!aliveRef.current) return
+      if (!aliveRef.current) return []
       setTopics(res.topics)
+      onTopicsCountChange?.(res.topics.filter((item) => item.status !== 'archived').length)
+      return res.topics
     } catch (error) {
       if (aliveRef.current) onNotify(errorText(error), 'error')
+      return []
     }
-  }, [onNotify])
+  }, [onNotify, onTopicsCountChange])
 
-  useEffect(() => {
-    aliveRef.current = true
-    setLoading(true)
-    void refresh().finally(() => {
-      if (aliveRef.current) setLoading(false)
-    })
-    return () => {
-      aliveRef.current = false
-      loadSeqRef.current += 1
+  const persistCurrent = useCallback(async (options?: { requireTitleNotice?: boolean }): Promise<TopicDetail | null> => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
     }
-  }, [refresh])
+    if (savingPromiseRef.current !== null) {
+      await savingPromiseRef.current
+    }
+    const startSeq = loadSeqRef.current
+    const task = (async (): Promise<TopicDetail | null> => {
+      let lastSaved: TopicDetail | null = detailRef.current
+      for (;;) {
+        if (!aliveRef.current || startSeq !== loadSeqRef.current) return lastSaved
+        const currentForm = formRef.current
+        const currentBase = baseFormRef.current
+        const currentDetail = detailRef.current
+        const isCreating = creatingRef.current
+        if (currentForm === null) return lastSaved
+        const title = currentForm.title.trim()
+        if (title === '') {
+          if (options?.requireTitleNotice) onNotify(t('topicsTitleRequired'), 'error')
+          return null
+        }
+        if (!isCreating && currentDetail !== null && currentBase !== null && sameForm(currentForm, currentBase)) {
+          return currentDetail
+        }
+        const payload = {
+          title,
+          status: currentForm.status,
+          source: currentForm.source.trim(),
+          angle: currentForm.angle.trim(),
+          audience: currentForm.audience.trim(),
+          tags: splitTags(currentForm.tags),
+          body: currentForm.body,
+        }
+        setSaving(true)
+        setSaveFailed(false)
+        try {
+          const saved = isCreating || currentDetail === null
+            ? await mediaApi.createTopic(payload)
+            : await mediaApi.updateTopic(currentDetail.id, payload)
+          lastSaved = saved
+          if (!aliveRef.current || startSeq !== loadSeqRef.current) return saved
+          const savedForm = formFromDetail(saved)
+          detailRef.current = saved
+          creatingRef.current = false
+          baseFormRef.current = savedForm
+          setDetail(saved)
+          setCreating(false)
+          setBaseForm(savedForm)
+          if (formRef.current && sameForm(formRef.current, currentForm)) {
+            formRef.current = savedForm
+            setForm(savedForm)
+            await refresh()
+            return saved
+          }
+          await refresh()
+        } catch (error) {
+          if (aliveRef.current && startSeq === loadSeqRef.current) {
+            setSaveFailed(true)
+            onNotify(errorText(error), 'error')
+          }
+          return null
+        } finally {
+          if (aliveRef.current) setSaving(false)
+        }
+      }
+    })()
+    savingPromiseRef.current = task
+    try {
+      return await task
+    } finally {
+      if (savingPromiseRef.current === task) savingPromiseRef.current = null
+    }
+  }, [onNotify, refresh, t])
 
-  useEffect(() => {
-    if (!active) return
-    if (!didMountRefreshRef.current) {
-      didMountRefreshRef.current = true
-      return
-    }
-    void refresh()
-  }, [active, refresh])
+  const scheduleAutoSave = useCallback((): void => {
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistCurrent()
+    }, 650)
+  }, [persistCurrent])
 
   const updateForm = useCallback((patch: Partial<TopicForm>): void => {
-    setForm((prev) => (prev === null ? prev : { ...prev, ...patch }))
-  }, [])
+    setForm((prev) => {
+      if (prev === null) return prev
+      const next = { ...prev, ...patch }
+      formRef.current = next
+      return next
+    })
+    scheduleAutoSave()
+  }, [scheduleAutoSave])
 
   const loadTopic = useCallback(async (id: string): Promise<void> => {
-    if (dirty && !window.confirm(t('topicsDiscardConfirm'))) return
+    if (formRef.current !== null && formRef.current.title.trim() !== '') {
+      await persistCurrent()
+    }
     const seq = ++loadSeqRef.current
     setBusy('load')
     try {
@@ -179,75 +280,104 @@ export function TopicBoard(props: TopicBoardProps): ReactElement {
     } finally {
       if (aliveRef.current && seq === loadSeqRef.current) setBusy(null)
     }
-  }, [dirty, t, onNotify])
+  }, [onNotify, persistCurrent])
 
-  const beginCreate = useCallback((): void => {
-    if (dirty && !window.confirm(t('topicsDiscardConfirm'))) return
+  const beginCreate = useCallback(async (): Promise<void> => {
+    if (formRef.current !== null && formRef.current.title.trim() !== '') {
+      await persistCurrent()
+    }
     loadSeqRef.current += 1
     const nextForm = emptyForm()
     setDetail(null)
     setForm(nextForm)
     setBaseForm(nextForm)
     setCreating(true)
-  }, [dirty, t])
+    setStatusFilter('active')
+    window.setTimeout(() => titleInputRef.current?.focus(), 20)
+  }, [persistCurrent])
 
-  const save = useCallback(async (): Promise<TopicDetail | null> => {
-    if (form === null) return null
-    const title = form.title.trim()
-    if (title === '') {
-      onNotify(t('topicsTitleRequired'), 'error')
-      return null
+  useEffect(() => {
+    aliveRef.current = true
+    setLoading(true)
+    void refresh().then((list) => {
+      if (!aliveRef.current) return
+      const firstActive = list.find((item) => item.status === 'candidate' || item.status === 'planned') ?? list[0]
+      if (firstActive && detailRef.current === null && !creatingRef.current) {
+        void loadTopic(firstActive.id)
+      }
+    }).finally(() => {
+      if (aliveRef.current) setLoading(false)
+    })
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      const pendingForm = formRef.current
+      const pendingBase = baseFormRef.current
+      const pendingDetail = detailRef.current
+      const pendingCreating = creatingRef.current
+      if (pendingForm !== null && pendingForm.title.trim() !== '') {
+        const needsSave = pendingCreating
+          || pendingDetail === null
+          || pendingBase === null
+          || !sameForm(pendingForm, pendingBase)
+        if (needsSave) {
+          const payload = {
+            title: pendingForm.title.trim(),
+            status: pendingForm.status,
+            source: pendingForm.source.trim(),
+            angle: pendingForm.angle.trim(),
+            audience: pendingForm.audience.trim(),
+            tags: splitTags(pendingForm.tags),
+            body: pendingForm.body,
+          }
+          void (pendingCreating || pendingDetail === null
+            ? mediaApi.createTopic(payload)
+            : mediaApi.updateTopic(pendingDetail.id, payload)
+          ).catch(() => {})
+        }
+      }
+      aliveRef.current = false
+      loadSeqRef.current += 1
     }
-    const wasCreating = creating || detail === null
-    const payload = {
-      title,
-      status: form.status,
-      source: form.source.trim(),
-      angle: form.angle.trim(),
-      audience: form.audience.trim(),
-      tags: splitTags(form.tags),
-      body: form.body,
-    }
-    setBusy('save')
-    try {
-      const saved = wasCreating
-        ? await mediaApi.createTopic(payload)
-        : await mediaApi.updateTopic(detail.id, payload)
-      if (!aliveRef.current) return null
-      const nextForm = formFromDetail(saved)
-      setDetail(saved)
-      setForm(nextForm)
-      setBaseForm(nextForm)
-      setCreating(false)
-      await refresh()
-      onNotify(t(wasCreating ? 'topicsCreatedNotice' : 'topicsSavedNotice', { title: saved.title }))
-      return saved
-    } catch (error) {
-      if (aliveRef.current) onNotify(errorText(error), 'error')
-      return null
-    } finally {
-      if (aliveRef.current) setBusy(null)
-    }
-  }, [form, creating, detail, refresh, onNotify, t])
+  }, [refresh, loadTopic])
 
-  const promote = useCallback(async (): Promise<void> => {
-    if (creating) {
-      onNotify(t('topicsSaveBeforePromote'), 'error')
+  useEffect(() => {
+    if (!active) return
+    if (!didMountRefreshRef.current) {
+      didMountRefreshRef.current = true
       return
     }
-    if (detail === null) return
-    if (dirty) {
-      const saved = await save()
-      if (saved === null) return
-    }
+    void refresh()
+  }, [active, refresh])
+
+  useEffect(() => {
+    if (props.createSignal === lastCreateSignalRef.current) return
+    lastCreateSignalRef.current = props.createSignal
+    void beginCreate()
+  }, [props.createSignal, beginCreate])
+
+  useEffect(() => {
+    if (props.focusTopicId === null) return
+    const targetId = props.focusTopicId
+    props.onFocusTopicConsumed()
+    setStatusFilter('active')
+    void refresh().then(() => loadTopic(targetId))
+  }, [props, refresh, loadTopic])
+
+  const promote = useCallback(async (): Promise<void> => {
+    const saved = await persistCurrent({ requireTitleNotice: true })
+    if (saved === null) return
     setBusy('promote')
     try {
-      const res = await mediaApi.promoteTopic(detail.id)
+      const res = await mediaApi.promoteTopic(saved.id)
       if (!aliveRef.current) return
       const nextForm = formFromDetail(res.topic)
       setDetail(res.topic)
       setForm(nextForm)
       setBaseForm(nextForm)
+      setCreating(false)
       await refresh()
       onNotify(t('topicsPromotedNotice', { title: res.topic.title }))
       await onPromoted(res.article)
@@ -256,63 +386,127 @@ export function TopicBoard(props: TopicBoardProps): ReactElement {
     } finally {
       if (aliveRef.current) setBusy(null)
     }
-  }, [creating, detail, dirty, save, refresh, onNotify, t, onPromoted])
+  }, [persistCurrent, refresh, onNotify, t, onPromoted])
 
-  const archive = useCallback(async (): Promise<void> => {
-    if (detail === null) return
-    if (dirty && !window.confirm(t('topicsDiscardConfirm'))) return
+  const archiveWithUndo = useCallback(async (): Promise<void> => {
+    const current = await persistCurrent()
+    if (current === null) return
+    const prevStatus = current.status
     setBusy('archive')
     try {
-      const updated = await mediaApi.updateTopic(detail.id, { status: 'archived' })
+      const updated = await mediaApi.updateTopic(current.id, { status: 'archived' })
       if (!aliveRef.current) return
       const nextForm = formFromDetail(updated)
       setDetail(updated)
       setForm(nextForm)
       setBaseForm(nextForm)
       await refresh()
-      onNotify(t('topicsArchivedNotice'))
+      onNotify(t('topicsArchivedNotice'), 'info', {
+        undoLabel: t('undo'),
+        onUndo: () => {
+          void mediaApi.updateTopic(updated.id, { status: prevStatus }).then(async (restored) => {
+            if (!aliveRef.current) return
+            if (detailRef.current?.id === restored.id && !creatingRef.current) {
+              const restoredForm = formFromDetail(restored)
+              detailRef.current = restored
+              baseFormRef.current = restoredForm
+              formRef.current = restoredForm
+              setDetail(restored)
+              setForm(restoredForm)
+              setBaseForm(restoredForm)
+            }
+            await refresh()
+            onNotify(t('topicsRestoredNotice'))
+          }).catch((error) => {
+            if (aliveRef.current) onNotify(errorText(error), 'error')
+          })
+        },
+      })
     } catch (error) {
       if (aliveRef.current) onNotify(errorText(error), 'error')
     } finally {
       if (aliveRef.current) setBusy(null)
     }
-  }, [detail, dirty, refresh, onNotify, t])
+  }, [persistCurrent, refresh, onNotify, t])
+
+  const restoreTopic = useCallback(async (): Promise<void> => {
+    const current = detailRef.current
+    if (current === null) return
+    setBusy('restore')
+    try {
+      const updated = await mediaApi.updateTopic(current.id, { status: 'candidate' })
+      if (!aliveRef.current) return
+      const nextForm = formFromDetail(updated)
+      setDetail(updated)
+      setForm(nextForm)
+      setBaseForm(nextForm)
+      await refresh()
+      onNotify(t('topicsRestoredNotice'))
+    } catch (error) {
+      if (aliveRef.current) onNotify(errorText(error), 'error')
+    } finally {
+      if (aliveRef.current) setBusy(null)
+    }
+  }, [refresh, onNotify, t])
 
   const remove = useCallback(async (): Promise<void> => {
-    if (detail === null) return
-    if (!window.confirm(t('topicsDeleteConfirm'))) return
+    const current = detailRef.current
+    if (current === null) return
     setBusy('delete')
     try {
-      await mediaApi.deleteTopic(detail.id)
+      await mediaApi.deleteTopic(current.id)
       if (!aliveRef.current) return
       loadSeqRef.current += 1
       setDetail(null)
       setForm(null)
       setBaseForm(null)
       setCreating(false)
-      await refresh()
+      const list = await refresh()
+      const next = list.find((item) => item.status !== 'archived') ?? list[0]
+      if (next) void loadTopic(next.id)
       onNotify(t('topicsDeletedNotice'))
     } catch (error) {
       if (aliveRef.current) onNotify(errorText(error), 'error')
     } finally {
       if (aliveRef.current) setBusy(null)
     }
-  }, [detail, refresh, onNotify, t])
+  }, [refresh, loadTopic, onNotify, t])
 
-  const filtered = useMemo(() => filterTopics(topics, filter), [topics, filter])
-  const hasFilter = filter.trim() !== ''
-  const countLabel = hasFilter
-    ? t('topicsFiltered', { shown: filtered.length, total: topics.length })
-    : t('topicsTotal', { count: topics.length })
+  const filtered = useMemo(
+    () => filterTopicsByStatus(topics, statusFilter, filter),
+    [topics, statusFilter, filter],
+  )
 
   if (loading) {
     return <div style={centerMessageStyle}>{t('topicsLoading')}</div>
   }
 
+  if (topics.length === 0 && !creating) {
+    return (
+      <div style={emptyPageStyle}>
+        <div style={emptyCardStyle}>
+          <strong style={emptyTitleStyle}>{t('topicsEmptyTitle')}</strong>
+          <span style={emptySubStyle}>{t('topicsEmpty')}</span>
+          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+            <button type="button" onClick={() => void beginCreate()} style={primaryBtnStyle}>
+              <IconPlus size={13} />
+              <span>{t('topicsNew')}</span>
+            </button>
+            {props.onGoKnowledge && (
+              <button type="button" onClick={props.onGoKnowledge} style={secondaryBtnStyle}>
+                {t('domainKnowledge')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div style={rootStyle}>
-      <div style={toolbarStyle}>
-        <div style={toolbarLeftStyle}>
+      <div style={listPaneStyle}>
+        <div style={listHeaderStyle}>
           <div style={searchWrapStyle}>
             <span style={searchIconStyle}>
               <IconSearch size={13} />
@@ -320,659 +514,250 @@ export function TopicBoard(props: TopicBoardProps): ReactElement {
             <input
               type="text"
               value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              onChange={(event) => setFilter(event.target.value)}
               placeholder={t('topicsFilterPlaceholder')}
               style={searchInputStyle}
             />
           </div>
-          {props.topicsDir !== null && (
-            <span style={pathHintStyle} title={props.topicsDir}>
-              {shortDraftsDirLabel(props.topicsDir)}
-            </span>
-          )}
-          <span style={countBadgeStyle}>{countLabel}</span>
+          <div style={statusFilterWrapStyle} role="tablist" aria-label="Topic status filter">
+            {([
+              ['active', 'topicsFilterActive'],
+              ['drafted', 'topicsFilterDrafted'],
+              ['archived', 'topicsFilterArchived'],
+              ['all', 'topicsFilterAll'],
+            ] as const).map(([id, key]) => {
+              const selected = statusFilter === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setStatusFilter(id)}
+                  style={{ ...statusFilterBtnStyle, ...(selected ? statusFilterBtnActiveStyle : {}) }}
+                >
+                  {t(key)}
+                </button>
+              )
+            })}
+          </div>
         </div>
-        <div style={toolbarActionsStyle}>
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => void refresh()}
-            style={docBtnStyle}
-          >
-            <IconRefresh size={12} />
-            <span>{t('topicsRefresh')}</span>
-          </button>
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={beginCreate}
-            style={primaryBtnStyle}
-          >
-            <IconPlus size={13} />
-            <span>{t('topicsNew')}</span>
-          </button>
+
+        <div style={listScrollStyle}>
+          {filtered.length === 0 ? (
+            <div style={emptyListHintStyle}>{t('topicsEmptyFiltered')}</div>
+          ) : (
+            filtered.map((topic) => {
+              const selected = detail?.id === topic.id && !creating
+              return (
+                <div
+                  key={topic.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void loadTopic(topic.id)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      void loadTopic(topic.id)
+                    }
+                  }}
+                  style={{ ...cardStyle, ...(selected ? cardActiveStyle : {}) }}
+                >
+                  <div style={cardTopRowStyle}>
+                    <span style={statusPillStyle(topic.status)}>
+                      {t(STATUS_LABEL_KEY[topic.status])}
+                    </span>
+                    <span style={timeStyle}>{formatShortTimestamp(topic.updatedAt)}</span>
+                  </div>
+                  <div style={cardTitleStyle}>{topic.title}</div>
+                  {topic.angle !== '' && <div style={cardAngleStyle}>{topic.angle}</div>}
+                </div>
+              )
+            })
+          )}
         </div>
       </div>
 
-      <div style={bodyStyle}>
-        <div style={listPaneStyle}>
-          {filtered.length === 0 ? (
-            <div style={emptyHintStyle}>
-              {topics.length === 0 ? t('topicsEmpty') : t('topicsEmptyFiltered')}
-            </div>
-          ) : (
-            <div style={listStackStyle}>
-              {filtered.map((topic) => {
-                const active = detail?.id === topic.id && !creating
-                return (
-                  <div
-                    key={topic.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void loadTopic(topic.id)}
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        void loadTopic(topic.id)
-                      }
-                    }}
-                    style={{ ...cardStyle, ...(active ? cardActiveStyle : {}) }}
-                  >
-                    <div style={cardTopRowStyle}>
-                      <span style={statusPillStyle(topic.status)}>
-                        {t(STATUS_LABEL_KEY[topic.status])}
-                      </span>
-                      {topic.articleSlug !== null && (
-                        <span style={linkedBadgeStyle} title={topic.articleSlug}>
-                          {t('topicsArticleLinked', { slug: topic.articleSlug })}
-                        </span>
-                      )}
-                    </div>
-                    <div style={cardTitleStyle}>{topic.title}</div>
-                    {topic.angle !== '' && (
-                      <div style={cardAngleStyle}>
-                        <span style={cardAngleLabelStyle}>{t('topicsAngle')}</span>
-                        <span>{topic.angle}</span>
-                      </div>
-                    )}
-                    {topic.excerpt !== '' && <div style={cardExcerptStyle}>{topic.excerpt}</div>}
-                    <div style={cardMetaRowStyle}>
-                      {topic.source !== '' && (
-                        <span style={sourceTextStyle} title={topic.source}>
-                          {t('topicsSource')}：{topic.source}
-                        </span>
-                      )}
-                      <span style={timeStyle}>{formatShortTimestamp(topic.updatedAt)}</span>
-                    </div>
-                    {topic.tags.length > 0 && (
-                      <div style={tagRowStyle}>
-                        {topic.tags.map((tag) => (
-                          <span key={tag} style={tagStyle}>{tag}</span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-
-        <div style={detailPaneStyle}>
-          {form === null ? (
-            <div style={detailEmptyStyle}>
-              <IconTarget size={18} />
-              <span>{t('topicsSelectHint')}</span>
-            </div>
-          ) : (
-            <>
-              <div style={detailHeaderStyle}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <span style={detailTitleStyle}>
-                    {creating ? t('topicsCreateTitle') : (detail?.title ?? '')}
+      <div style={detailPaneStyle}>
+        {form === null ? (
+          <div style={detailEmptyStyle}>
+            <IconTarget size={18} />
+            <span>{t('topicsSelectHint')}</span>
+          </div>
+        ) : (
+          <div style={detailInnerStyle}>
+            <div style={detailHeaderStyle}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={statusPillStyle(form.status)}>
+                  {t(STATUS_LABEL_KEY[form.status])}
+                </span>
+                {saveFailed ? (
+                  <button type="button" onClick={() => void persistCurrent()} style={retryMetaBtnStyle}>
+                    保存失败，点击重试
+                  </button>
+                ) : (
+                  <span style={saving ? savingMetaStyle : savedMetaStyle}>
+                    {saving
+                      ? t('topicsSaving')
+                      : creating && form.title.trim() === ''
+                        ? t('topicsTitlePlaceholder')
+                        : dirty
+                          ? t('topicsSaving')
+                          : t('topicsSavedBadge')}
                   </span>
-                  {creating || dirty
-                    ? <span style={unsavedBadgeStyle}>{t('topicsUnsavedBadge')}</span>
-                    : <span style={savedBadgeStyle}>{t('topicsSavedBadge')}</span>}
-                </div>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void save()}
-                  style={primaryBtnStyle}
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {detail?.articleSlug != null ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void onOpenArticle(detail.articleSlug!)}
+                    style={primaryBtnStyle}
+                  >
+                    {t('topicsOpenArticle')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void promote()}
+                    style={primaryBtnStyle}
+                  >
+                    {busy === 'promote' ? t('topicsPromoting') : t('topicsPromote')}
+                  </button>
+                )}
+
+                {!creating && detail !== null && (
+                  <InlineActionMenu
+                    ariaLabel="Topic actions"
+                    items={[
+                      detail.status === 'archived'
+                        ? {
+                            id: 'restore',
+                            label: t('topicsRestore'),
+                            disabled: busy !== null,
+                            onSelect: restoreTopic,
+                          }
+                        : {
+                            id: 'archive',
+                            label: t('topicsArchive'),
+                            disabled: busy !== null,
+                            onSelect: archiveWithUndo,
+                          },
+                      {
+                        id: 'delete',
+                        label: t('topicsDelete'),
+                        confirmLabel: t('topicsConfirmDelete'),
+                        danger: true,
+                        disabled: busy !== null,
+                        onSelect: remove,
+                      },
+                    ]}
+                  />
+                )}
+              </div>
+            </div>
+
+            <input
+              ref={titleInputRef}
+              type="text"
+              value={form.title}
+              onChange={(event) => updateForm({ title: event.target.value })}
+              onBlur={() => void persistCurrent()}
+              placeholder={t('topicsTitlePlaceholder')}
+              style={titleInputStyle}
+            />
+
+            <div style={fieldRowStyle}>
+              <label style={{ ...fieldStyle, flex: '0 0 132px' }}>
+                <span style={fieldLabelStyle}>{t('topicsStatus')}</span>
+                <select
+                  value={form.status}
+                  onChange={(event) => updateForm({ status: event.target.value as TopicStatus })}
+                  onBlur={() => void persistCurrent()}
+                  style={inputStyle}
                 >
-                  {busy === 'save' ? t('topicsSaving') : t('topicsSave')}
-                </button>
-              </div>
+                  {STATUS_ORDER.map((status) => (
+                    <option key={status} value={status}>{t(STATUS_LABEL_KEY[status])}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ ...fieldStyle, flex: 1, minWidth: 0 }}>
+                <span style={fieldLabelStyle}>{t('topicsSource')}</span>
+                <input
+                  type="text"
+                  value={form.source}
+                  onChange={(event) => updateForm({ source: event.target.value })}
+                  onBlur={() => void persistCurrent()}
+                  placeholder={t('topicsSourcePlaceholder')}
+                  style={inputStyle}
+                />
+              </label>
+              <label style={{ ...fieldStyle, flex: 1, minWidth: 0 }}>
+                <span style={fieldLabelStyle}>{t('topicsAudience')}</span>
+                <input
+                  type="text"
+                  value={form.audience}
+                  onChange={(event) => updateForm({ audience: event.target.value })}
+                  onBlur={() => void persistCurrent()}
+                  placeholder={t('topicsAudiencePlaceholder')}
+                  style={inputStyle}
+                />
+              </label>
+            </div>
 
-              <div style={formScrollStyle}>
-                <label style={fieldStyle}>
-                  <span style={fieldLabelStyle}>{t('topicsTitle')}</span>
-                  <input
-                    type="text"
-                    value={form.title}
-                    onChange={(e) => updateForm({ title: e.target.value })}
-                    placeholder={t('topicsTitlePlaceholder')}
-                    style={inputStyle}
-                  />
-                </label>
+            <label style={fieldStyle}>
+              <span style={fieldLabelStyle}>{t('topicsAngle')}</span>
+              <input
+                type="text"
+                value={form.angle}
+                onChange={(event) => updateForm({ angle: event.target.value })}
+                onBlur={() => void persistCurrent()}
+                placeholder={t('topicsAnglePlaceholder')}
+                style={inputStyle}
+              />
+            </label>
 
-                <div style={fieldRowStyle}>
-                  <label style={{ ...fieldStyle, flex: '0 0 140px' }}>
-                    <span style={fieldLabelStyle}>{t('topicsStatus')}</span>
-                    <select
-                      value={form.status}
-                      onChange={(e) => updateForm({ status: e.target.value as TopicStatus })}
-                      style={inputStyle}
-                    >
-                      {STATUS_ORDER.map((status) => (
-                        <option key={status} value={status}>{t(STATUS_LABEL_KEY[status])}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label style={{ ...fieldStyle, flex: 1, minWidth: 0 }}>
-                    <span style={fieldLabelStyle}>{t('topicsSource')}</span>
-                    <input
-                      type="text"
-                      value={form.source}
-                      onChange={(e) => updateForm({ source: e.target.value })}
-                      placeholder={t('topicsSourcePlaceholder')}
-                      style={inputStyle}
-                    />
-                  </label>
-                </div>
+            <label style={fieldStyle}>
+              <span style={fieldLabelStyle}>{t('topicsTags')}</span>
+              <input
+                type="text"
+                value={form.tags}
+                onChange={(event) => updateForm({ tags: event.target.value })}
+                onBlur={() => void persistCurrent()}
+                placeholder={t('topicsTagsPlaceholder')}
+                style={inputStyle}
+              />
+            </label>
 
-                <label style={fieldStyle}>
-                  <span style={fieldLabelStyle}>{t('topicsAngle')}</span>
-                  <input
-                    type="text"
-                    value={form.angle}
-                    onChange={(e) => updateForm({ angle: e.target.value })}
-                    placeholder={t('topicsAnglePlaceholder')}
-                    style={inputStyle}
-                  />
-                </label>
-
-                <label style={fieldStyle}>
-                  <span style={fieldLabelStyle}>{t('topicsAudience')}</span>
-                  <input
-                    type="text"
-                    value={form.audience}
-                    onChange={(e) => updateForm({ audience: e.target.value })}
-                    placeholder={t('topicsAudiencePlaceholder')}
-                    style={inputStyle}
-                  />
-                </label>
-
-                <label style={fieldStyle}>
-                  <span style={fieldLabelStyle}>{t('topicsTags')}</span>
-                  <input
-                    type="text"
-                    value={form.tags}
-                    onChange={(e) => updateForm({ tags: e.target.value })}
-                    placeholder={t('topicsTagsPlaceholder')}
-                    style={inputStyle}
-                  />
-                </label>
-
-                <label style={fieldStyle}>
-                  <span style={fieldLabelStyle}>{t('topicsBody')}</span>
-                  <textarea
-                    value={form.body}
-                    onChange={(e) => updateForm({ body: e.target.value })}
-                    placeholder={t('topicsBodyPlaceholder')}
-                    rows={10}
-                    style={bodyInputStyle}
-                  />
-                </label>
-
-                <div style={actionRowStyle}>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => void promote()}
-                      style={primaryBtnStyle}
-                    >
-                      <IconFile size={12} />
-                      <span>{busy === 'promote' ? t('topicsPromoting') : t('topicsPromote')}</span>
-                    </button>
-                    {detail?.articleSlug != null && (
-                      <button
-                        type="button"
-                        disabled={busy !== null}
-                        onClick={() => void onOpenArticle(detail.articleSlug!)}
-                        style={docBtnStyle}
-                      >
-                        {t('topicsOpenArticle')}
-                      </button>
-                    )}
-                  </div>
-                  {!creating && detail !== null && (
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        disabled={busy !== null || detail.status === 'archived'}
-                        onClick={() => void archive()}
-                        style={docBtnStyle}
-                      >
-                        <IconArchive size={12} />
-                        <span>{t('topicsArchive')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy !== null}
-                        onClick={() => void remove()}
-                        style={dangerBtnStyle}
-                      >
-                        {t('topicsDelete')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+            <label style={fieldStyle}>
+              <span style={fieldLabelStyle}>{t('topicsBody')}</span>
+              <textarea
+                value={form.body}
+                onChange={(event) => updateForm({ body: event.target.value })}
+                onBlur={() => void persistCurrent()}
+                placeholder={t('topicsBodyPlaceholder')}
+                rows={10}
+                style={bodyInputStyle}
+              />
+            </label>
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
-const statusTagBaseStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  padding: '1px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-}
-
 const rootStyle: CSSProperties = {
   flex: 1,
   display: 'flex',
-  flexDirection: 'column',
-  minHeight: 0,
-  minWidth: 0,
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
-const toolbarStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  gap: 12,
-  padding: '10px 18px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  flexShrink: 0,
-  flexWrap: 'wrap',
-}
-
-const toolbarLeftStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 10,
-  minWidth: 0,
-  flexWrap: 'wrap',
-}
-
-const toolbarActionsStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  flexShrink: 0,
-}
-
-const searchWrapStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  padding: '5px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  minWidth: 220,
-}
-
-const searchIconStyle: CSSProperties = {
-  color: 'var(--dsw-alias-label-tertiary)',
-  display: 'inline-flex',
-  flexShrink: 0,
-}
-
-const searchInputStyle: CSSProperties = {
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  width: '100%',
-  minWidth: 0,
-}
-
-const pathHintStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  maxWidth: 260,
-}
-
-const countBadgeStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-secondary)',
-  whiteSpace: 'nowrap',
-}
-
-const docBtnStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  padding: '4px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 11,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const primaryBtnStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  padding: '4px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: 'none',
-  backgroundColor: 'var(--dsw-alias-state-success-primary)',
-  color: 'var(--dsw-alias-label-primary-foreground)',
-  fontSize: 11,
-  fontWeight: 600,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const dangerBtnStyle: CSSProperties = {
-  ...docBtnStyle,
-  color: 'var(--dsw-alias-state-error-primary)',
-  borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent)',
-}
-
-const bodyStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
   minHeight: 0,
   minWidth: 0,
   overflow: 'hidden',
-}
-
-const listPaneStyle: CSSProperties = {
-  flex: '0 0 38%',
-  minWidth: 280,
-  maxWidth: 520,
-  overflowY: 'auto',
-  padding: 14,
-  borderRight: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-}
-
-const listStackStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 10,
-}
-
-const emptyHintStyle: CSSProperties = {
-  padding: '28px 16px',
-  fontSize: 12,
-  lineHeight: 1.6,
-  color: 'var(--dsw-alias-label-tertiary)',
-  textAlign: 'center',
-}
-
-const cardStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 6,
-  padding: '10px 12px',
-  borderRadius: 'var(--dsw-radius-md)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  cursor: 'pointer',
-}
-
-const cardActiveStyle: CSSProperties = {
-  borderColor: 'var(--dsw-alias-brand-primary)',
-  boxShadow: 'var(--dsw-elevation-panel)',
-}
-
-const cardTopRowStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  flexWrap: 'wrap',
-  minWidth: 0,
-}
-
-const linkedBadgeStyle: CSSProperties = {
-  padding: '1px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 10,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  maxWidth: 190,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const cardTitleStyle: CSSProperties = {
-  fontSize: 13,
-  fontWeight: 600,
-  color: 'var(--dsw-alias-label-primary)',
-  lineHeight: 1.4,
-  wordBreak: 'break-word',
-}
-
-const cardExcerptStyle: CSSProperties = {
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-secondary)',
-  lineHeight: 1.55,
-  display: '-webkit-box',
-  WebkitLineClamp: 2,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-}
-
-const cardAngleStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'baseline',
-  gap: 5,
-  fontSize: 11,
-  lineHeight: 1.5,
-  color: 'var(--dsw-alias-label-secondary)',
-  wordBreak: 'break-word',
-}
-
-const cardAngleLabelStyle: CSSProperties = {
-  flexShrink: 0,
-  fontSize: 10,
-  color: 'var(--dsw-alias-label-tertiary)',
-  fontWeight: 600,
-}
-
-const cardMetaRowStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: 8,
-  minWidth: 0,
-}
-
-const sourceTextStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  minWidth: 0,
-}
-
-const timeStyle: CSSProperties = {
-  fontSize: 10,
-  color: 'var(--dsw-alias-label-tertiary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  whiteSpace: 'nowrap',
-  flexShrink: 0,
-}
-
-const tagRowStyle: CSSProperties = {
-  display: 'flex',
-  gap: 5,
-  flexWrap: 'wrap',
-}
-
-const tagStyle: CSSProperties = {
-  padding: '1px 6px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  border: '1px solid var(--dsw-alias-border-l1)',
-  fontSize: 10,
-  color: 'var(--dsw-alias-label-secondary)',
-}
-
-const detailPaneStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  flexDirection: 'column',
-  minWidth: 0,
-  minHeight: 0,
-}
-
-const detailEmptyStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  flexDirection: 'column',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 10,
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-tertiary)',
-  textAlign: 'center',
-  padding: 24,
-}
-
-const detailHeaderStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  gap: 10,
-  padding: '9px 18px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  flexShrink: 0,
-}
-
-const detailTitleStyle: CSSProperties = {
-  fontSize: 13,
-  fontWeight: 600,
-  color: 'var(--dsw-alias-label-primary)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  minWidth: 0,
-}
-
-const savedBadgeStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-success-primary)',
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-}
-
-const unsavedBadgeStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
-  color: 'var(--dsw-alias-state-warn-primary)',
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-}
-
-const formScrollStyle: CSSProperties = {
-  flex: 1,
-  overflowY: 'auto',
-  padding: '16px 18px',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 14,
-  minHeight: 0,
-}
-
-const fieldStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 5,
-  minWidth: 0,
-}
-
-const fieldRowStyle: CSSProperties = {
-  display: 'flex',
-  gap: 12,
-  minWidth: 0,
-  flexWrap: 'wrap',
-}
-
-const fieldLabelStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-secondary)',
-  fontWeight: 600,
-}
-
-const inputStyle: CSSProperties = {
-  width: '100%',
-  boxSizing: 'border-box',
-  padding: '6px 8px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontSize: 12,
-  outline: 'none',
-}
-
-const bodyInputStyle: CSSProperties = {
-  ...inputStyle,
-  minHeight: 190,
-  resize: 'vertical',
-  lineHeight: 1.6,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-}
-
-const actionRowStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  gap: 12,
-  flexWrap: 'wrap',
-  paddingTop: 4,
 }
 
 const centerMessageStyle: CSSProperties = {
@@ -980,7 +765,328 @@ const centerMessageStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  padding: 24,
   color: 'var(--dsw-alias-label-tertiary)',
   fontSize: 13,
+}
+
+const emptyPageStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 24,
+}
+
+const emptyCardStyle: CSSProperties = {
+  maxWidth: 440,
+  padding: '40px 28px',
+  borderRadius: 'var(--dsw-radius-lg)',
+  border: '1px dashed var(--dsw-alias-border-l3)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  textAlign: 'center',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 10,
+}
+
+const emptyTitleStyle: CSSProperties = {
+  fontSize: 15,
+  fontWeight: 600,
+  color: 'var(--dsw-alias-label-primary)',
+}
+
+const emptySubStyle: CSSProperties = {
+  fontSize: 12.5,
+  color: 'var(--dsw-alias-label-secondary)',
+  lineHeight: 1.6,
+}
+
+const listPaneStyle: CSSProperties = {
+  width: 320,
+  flexShrink: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  borderRight: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+}
+
+const listHeaderStyle: CSSProperties = {
+  padding: '10px 12px',
+  borderBottom: '1px solid var(--dsw-alias-border-l1)',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+  flexShrink: 0,
+}
+
+const searchWrapStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 7,
+  padding: '6px 10px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+}
+
+const searchIconStyle: CSSProperties = {
+  display: 'inline-flex',
+  color: 'var(--dsw-alias-label-tertiary)',
+  flexShrink: 0,
+}
+
+const searchInputStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  border: 'none',
+  outline: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12.5,
+}
+
+const statusFilterWrapStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 2,
+  padding: 2,
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+}
+
+const statusFilterBtnStyle: CSSProperties = {
+  flex: 1,
+  padding: '4px 6px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 11.5,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const statusFilterBtnActiveStyle: CSSProperties = {
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontWeight: 600,
+}
+
+const listScrollStyle: CSSProperties = {
+  flex: 1,
+  overflowY: 'auto',
+  padding: 12,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+}
+
+const emptyListHintStyle: CSSProperties = {
+  padding: '28px 12px',
+  textAlign: 'center',
+  fontSize: 12.5,
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const cardStyle: CSSProperties = {
+  padding: '12px 14px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  boxShadow: 'var(--dsw-elevation-panel)',
+  cursor: 'pointer',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+}
+
+const cardActiveStyle: CSSProperties = {
+  borderColor: 'var(--dsw-alias-brand-primary)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 4%, var(--dsw-alias-bg-layer-1))',
+}
+
+const cardTopRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 8,
+}
+
+const statusTagBaseStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid transparent',
+  fontSize: 11,
+  fontWeight: 600,
+  lineHeight: 1.4,
+}
+
+const timeStyle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-tertiary)',
+  whiteSpace: 'nowrap',
+}
+
+const cardTitleStyle: CSSProperties = {
+  fontSize: 13.5,
+  fontWeight: 600,
+  color: 'var(--dsw-alias-label-primary)',
+  lineHeight: 1.4,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+}
+
+const cardAngleStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+  lineHeight: 1.5,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+}
+
+const detailPaneStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+  overflowY: 'auto',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  padding: '24px 32px 44px',
+}
+
+const detailInnerStyle: CSSProperties = {
+  maxWidth: 700,
+  margin: '0 auto',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 14,
+}
+
+const detailEmptyStyle: CSSProperties = {
+  height: '100%',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 10,
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontSize: 13,
+}
+
+const detailHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 10,
+  flexWrap: 'wrap',
+}
+
+const savedMetaStyle: CSSProperties = {
+  fontSize: 11.5,
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const savingMetaStyle: CSSProperties = {
+  fontSize: 11.5,
+  color: 'var(--dsw-alias-brand-primary)',
+}
+
+const retryMetaBtnStyle: CSSProperties = {
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent)',
+  color: 'var(--dsw-alias-state-error-primary)',
+  fontSize: 11.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+}
+
+const titleInputStyle: CSSProperties = {
+  width: '100%',
+  border: 'none',
+  outline: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 21,
+  fontWeight: 700,
+  lineHeight: 1.35,
+  padding: '4px 0',
+}
+
+const fieldRowStyle: CSSProperties = {
+  display: 'flex',
+  gap: 12,
+  flexWrap: 'wrap',
+}
+
+const fieldStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 5,
+}
+
+const fieldLabelStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
+const inputStyle: CSSProperties = {
+  width: '100%',
+  padding: '8px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 13,
+  outline: 'none',
+  boxSizing: 'border-box',
+}
+
+const bodyInputStyle: CSSProperties = {
+  ...inputStyle,
+  resize: 'vertical',
+  minHeight: 190,
+  lineHeight: 1.7,
+}
+
+const primaryBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '6px 13px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'var(--dsw-alias-brand-primary)',
+  color: 'var(--dsw-alias-label-primary-foreground)',
+  fontSize: 12.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const secondaryBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '6px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12.5,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }

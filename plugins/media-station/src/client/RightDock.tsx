@@ -5,45 +5,50 @@ import {
   isDockExpandedWidth,
 } from '../shared/layoutHelpers.ts'
 import { IconMaximize } from './Icons.tsx'
-import type { MessageKey, Translate } from './locales.ts'
+import type { Translate } from './locales.ts'
 
-export type DockTab = 'session' | 'products' | 'snapshots'
+export type DockTab = 'session' | 'snapshots' | 'assets'
+
+export interface DockTabDescriptor {
+  readonly id: DockTab
+  readonly label: string
+}
 
 export interface RightDockProps {
+  readonly tabs: readonly DockTabDescriptor[]
   readonly activeTab: DockTab
   readonly onTabChange: (tab: DockTab) => void
   readonly width?: number
   readonly onWidthChange?: (nextWidth: number) => void
   readonly sessionPane: ReactNode
-  readonly productsPane: ReactNode
-  readonly snapshotsPane: ReactNode
+  readonly secondaryPane: ReactNode
+  readonly secondaryTabId: Exclude<DockTab, 'session'>
   readonly t: Translate
 }
-
-const TABS: readonly { readonly id: DockTab; readonly labelKey: MessageKey }[] = [
-  { id: 'session', labelKey: 'dockSession' },
-  { id: 'products', labelKey: 'dockProducts' },
-  { id: 'snapshots', labelKey: 'dockSnapshots' },
-]
 
 export function RightDock(props: RightDockProps): ReactElement {
   const dockWidth = props.width ?? DOCK_DEFAULT_WIDTH
   const expanded = isDockExpandedWidth(dockWidth)
+  const resolvedActiveTab = props.tabs.some((tab) => tab.id === props.activeTab)
+    ? props.activeTab
+    : (props.tabs[0]?.id ?? 'session')
 
   return (
     <aside style={{ ...dockStyle, width: dockWidth }}>
-      <div style={tabBarStyle}>
+      <div style={tabBarStyle} role="tablist" aria-label="Workspace dock">
         <div style={tabsGroupStyle}>
-          {TABS.map((tab) => {
-            const active = props.activeTab === tab.id
+          {props.tabs.map((tab) => {
+            const active = resolvedActiveTab === tab.id
             return (
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => props.onTabChange(tab.id)}
                 style={{ ...tabStyle, ...(active ? tabActiveStyle : {}) }}
               >
-                {props.t(tab.labelKey)}
+                {tab.label}
               </button>
             )
           })}
@@ -61,14 +66,11 @@ export function RightDock(props: RightDockProps): ReactElement {
         )}
       </div>
       <div style={bodyStyle}>
-        <div style={{ ...paneStyle, display: props.activeTab === 'session' ? 'flex' : 'none' }}>
+        <div style={{ ...paneStyle, display: resolvedActiveTab === 'session' ? 'flex' : 'none' }}>
           {props.sessionPane}
         </div>
-        <div style={{ ...paneStyle, display: props.activeTab === 'products' ? 'flex' : 'none' }}>
-          {props.productsPane}
-        </div>
-        <div style={{ ...paneStyle, display: props.activeTab === 'snapshots' ? 'flex' : 'none' }}>
-          {props.snapshotsPane}
+        <div style={{ ...paneStyle, display: resolvedActiveTab === props.secondaryTabId ? 'flex' : 'none' }}>
+          {props.secondaryPane}
         </div>
       </div>
     </aside>
@@ -93,8 +95,9 @@ const tabBarStyle: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: 8,
-  padding: '8px 10px',
+  padding: '6px 10px',
   borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   flexShrink: 0,
 }
 
@@ -121,20 +124,21 @@ const widthToggleBtnStyle: CSSProperties = {
 }
 
 const tabStyle: CSSProperties = {
-  padding: '5px 10px',
+  padding: '5px 11px',
   borderRadius: 'var(--dsw-radius-sm)',
   border: 'none',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
+  fontSize: 12.5,
+  fontWeight: 500,
   cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }
 
 const tabActiveStyle: CSSProperties = {
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
   color: 'var(--dsw-alias-label-primary)',
   fontWeight: 600,
-  boxShadow: 'var(--dsw-elevation-panel)',
 }
 
 const bodyStyle: CSSProperties = {

@@ -42,6 +42,7 @@ import {
   IconSearch,
   IconShieldCheck,
   IconSidebar,
+  IconTarget,
 } from './Icons.tsx'
 import { KnowledgeGraphCanvas } from './KnowledgeGraphCanvas.tsx'
 import type { Translate } from './locales.ts'
@@ -51,37 +52,45 @@ export type KnowledgeSubTab = 'overview' | 'reader' | 'health' | 'search'
 export interface KnowledgeStudioProps {
   readonly t: Translate
   readonly vaultRefreshKey: number
+  readonly activeSubTab?: KnowledgeSubTab
+  readonly onSubTabChange?: (tab: KnowledgeSubTab) => void
   readonly onOpenDraftInStudio: (article: ArticleDetail) => void
+  readonly onCreateTopicFromDoc?: (title: string, sourcePath: string) => Promise<void> | void
   readonly onNotify: (text: string, type?: 'info' | 'error') => void
 }
 
 const LAYER_FILTERS: readonly { id: VaultLayer | 'all'; label: string }[] = [
   { id: 'all', label: '全部' },
-  { id: 'wiki', label: 'wiki' },
-  { id: 'me', label: 'me' },
-  { id: 'outputs', label: 'outputs' },
-  { id: 'raw', label: 'raw' },
-  { id: 'inbox', label: 'inbox' },
-  { id: 'memory', label: 'memory' },
-  { id: 'root', label: 'root' },
+  { id: 'wiki', label: '概念库' },
+  { id: 'me', label: '个人观察' },
+  { id: 'inbox', label: '收件箱' },
+  { id: 'raw', label: '原始资料' },
+  { id: 'memory', label: '日志' },
+  { id: 'outputs', label: '产出' },
+  { id: 'root', label: '根目录' },
 ]
 
 const SEARCH_SCOPES: readonly { id: SearchScope; label: string }[] = [
-  { id: 'all', label: 'all (全库)' },
-  { id: 'wiki', label: 'wiki (20_Wiki)' },
-  { id: 'me', label: 'me (25_Me)' },
-  { id: 'outputs', label: 'outputs (30_Outputs)' },
-  { id: 'raw', label: 'raw (10_Raw)' },
-  { id: 'inbox', label: 'inbox (00_Inbox)' },
-  { id: 'memory', label: 'memory' },
+  { id: 'all', label: '全库' },
+  { id: 'wiki', label: '概念库' },
+  { id: 'me', label: '个人观察' },
+  { id: 'raw', label: '原始资料' },
+  { id: 'inbox', label: '收件箱' },
+  { id: 'outputs', label: '产出' },
+  { id: 'memory', label: '日志' },
 ]
 
 const NOOP_ROLLBACK = async () => {}
 
 export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
-  const { t, onNotify, onOpenDraftInStudio } = props
+  const { t, onNotify, onOpenDraftInStudio, onCreateTopicFromDoc } = props
 
-  const [subTab, setSubTab] = useState<KnowledgeSubTab>('overview')
+  const [localSubTab, setLocalSubTab] = useState<KnowledgeSubTab>(props.activeSubTab ?? 'overview')
+  const subTab = props.activeSubTab ?? localSubTab
+  const setSubTab = useCallback((next: KnowledgeSubTab): void => {
+    setLocalSubTab(next)
+    props.onSubTabChange?.(next)
+  }, [props.onSubTabChange])
   const [overview, setOverview] = useState<VaultOverviewSnapshot | null>(null)
   const [lintBundle, setLintBundle] = useState<VaultLintBundle | null>(null)
   const [loading, setLoading] = useState(true)
@@ -114,6 +123,14 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
 
   const docSeqRef = useRef(0)
   const overviewSeqRef = useRef(0)
+  const docSaveTimerRef = useRef<number | null>(null)
+  const docSavePromiseRef = useRef<Promise<void> | null>(null)
+  const activeDocRef = useRef<VaultDocumentDetail | null>(null)
+  const docTextRef = useRef('')
+  const docDirtyRef = useRef(false)
+  activeDocRef.current = activeDoc
+  docTextRef.current = docText
+  docDirtyRef.current = docDirty
 
   const loadOverview = useCallback(async (withLoading = false) => {
     const seq = ++overviewSeqRef.current
@@ -144,13 +161,68 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
     void loadOverview(true)
   }, [loadOverview, props.vaultRefreshKey])
 
+  const handleSaveVaultDoc = useCallback(async (silent = false): Promise<void> => {
+    if (docSaveTimerRef.current !== null) {
+      window.clearTimeout(docSaveTimerRef.current)
+      docSaveTimerRef.current = null
+    }
+    if (docSavePromiseRef.current !== null) {
+      await docSavePromiseRef.current
+    }
+    const startSeq = docSeqRef.current
+    const task = (async (): Promise<void> => {
+      for (;;) {
+        if (startSeq !== docSeqRef.current) return
+        const current = activeDocRef.current
+        if (!current || !docDirtyRef.current) return
+        const textToSave = docTextRef.current
+        setBusyAction('save-doc')
+        try {
+          const saved = await mediaApi.saveVaultDoc(current.path, textToSave)
+          if (startSeq !== docSeqRef.current) return
+          const normalized = normalizeLineEndings(saved.raw)
+          const nextDoc = { ...saved, raw: normalized }
+          activeDocRef.current = nextDoc
+          setActiveDoc(nextDoc)
+          if (docTextRef.current === textToSave) {
+            setDocText(normalized)
+            setDocDirty(false)
+            docDirtyRef.current = false
+            if (saved.wikiIndexSynced) {
+              await loadOverview(false)
+              if (!silent) onNotify(t('readerSavedWithIndexSync'))
+            } else if (!silent) {
+              onNotify(t('readerSavedDirect'))
+            }
+            return
+          }
+          if (saved.wikiIndexSynced) {
+            await loadOverview(false)
+          }
+        } catch (error) {
+          if (startSeq === docSeqRef.current) {
+            onNotify(error instanceof Error ? error.message : String(error), 'error')
+          }
+          return
+        } finally {
+          if (startSeq === docSeqRef.current) setBusyAction(null)
+        }
+      }
+    })()
+    docSavePromiseRef.current = task
+    try {
+      await task
+    } finally {
+      if (docSavePromiseRef.current === task) docSavePromiseRef.current = null
+    }
+  }, [loadOverview, onNotify, t])
+
   const openVaultDoc = useCallback(async (
     vaultPath: string,
     options?: { switchToReader?: boolean; skipDirtyPrompt?: boolean },
   ) => {
-    if (!options?.skipDirtyPrompt && docDirty && vaultPath !== activeDoc?.path) {
-      const ok = window.confirm('当前知识库文档有未保存修改，切换将丢弃未保存内容，是否继续？')
-      if (!ok) return
+    if (docDirtyRef.current && vaultPath !== activeDocRef.current?.path) {
+      await handleSaveVaultDoc(true)
     }
     const seq = ++docSeqRef.current
     setBusyAction('load-doc')
@@ -175,33 +247,29 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
         setBusyAction(null)
       }
     }
-  }, [activeDoc?.path, docDirty, onNotify])
+  }, [handleSaveVaultDoc, onNotify, setSubTab])
 
-  const handleSaveVaultDoc = async (): Promise<void> => {
-    if (!activeDoc) return
-    const seq = docSeqRef.current
-    setBusyAction('save-doc')
-    try {
-      const saved = await mediaApi.saveVaultDoc(activeDoc.path, docText)
-      if (seq !== docSeqRef.current) return
-      const normalized = normalizeLineEndings(saved.raw)
-      setActiveDoc({ ...saved, raw: normalized })
-      setDocText(normalized)
-      setDocDirty(false)
-      if (saved.wikiIndexSynced) {
-        await loadOverview(false)
-        onNotify(t('readerSavedWithIndexSync'))
-      } else {
-        onNotify(t('readerSavedDirect'))
+  useEffect(() => {
+    return () => {
+      if (docSaveTimerRef.current !== null) {
+        window.clearTimeout(docSaveTimerRef.current)
+        docSaveTimerRef.current = null
       }
-    } catch (error) {
-      if (seq === docSeqRef.current) {
-        onNotify(error instanceof Error ? error.message : String(error), 'error')
+      const current = activeDocRef.current
+      if (current && docDirtyRef.current) {
+        void mediaApi.saveVaultDoc(current.path, docTextRef.current).catch(() => {})
       }
-    } finally {
-      if (seq === docSeqRef.current) setBusyAction(null)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (draftModal === null) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDraftModal(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [draftModal])
 
   const handleSyncIndex = async (): Promise<void> => {
     setBusyAction('sync-index')
@@ -241,7 +309,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
       setTriageResult(res)
       if (!res.dryRun) {
         await loadOverview(false)
-        onNotify(`Inbox 归档完成：已移动 ${res.moved} 篇到 10_Raw/${res.destSubdir}/`)
+        onNotify(`收件箱归档完成：已归档 ${res.moved} 篇`)
         const archivedActive = activeDoc
           ? res.actions.find(
               (a) => a.status === 'archived' && activeDoc.path === `00_Inbox/To_Process/${a.name}`,
@@ -251,7 +319,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
           await openVaultDoc(archivedActive.destRel, { skipDirtyPrompt: true })
         }
       } else {
-        onNotify(`Dry-run 预览：预计归档 ${res.actions.filter((a) => a.status === 'dry-run').length} 篇`)
+        onNotify(`预览结果：预计归档 ${res.actions.filter((a) => a.status === 'dry-run').length} 篇`)
       }
     } catch (error) {
       onNotify(error instanceof Error ? error.message : String(error), 'error')
@@ -279,6 +347,12 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
     }
   }
 
+  const requestTopicFromDoc = useCallback((sourcePath: string, title?: string) => {
+    if (!onCreateTopicFromDoc) return
+    const fallbackName = sourcePath.split('/').pop()?.replace(/\.md$/i, '') ?? sourcePath
+    void onCreateTopicFromDoc((title ?? '').trim() || fallbackName, sourcePath)
+  }, [onCreateTopicFromDoc])
+
   const requestDraftFromDoc = useCallback((sourcePath: string, title?: string) => {
     const fallbackName = sourcePath.split('/').pop()?.replace(/\.md$/i, '') ?? sourcePath
     setDraftModal({
@@ -297,7 +371,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
         title: title || undefined,
       })
       setDraftModal(null)
-      onNotify(`已创建草稿：${created.summary.slug}`)
+      onNotify(t('createdDraftNotice', { title: created.summary.title }))
       onOpenDraftInStudio(created)
     } catch (error) {
       onNotify(error instanceof Error ? error.message : String(error), 'error')
@@ -365,15 +439,15 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
   }> = [
     {
       key: 'inbox',
-      label: '00_Inbox',
+      label: '收件箱',
       count: stats.inbox_to_process,
-      sub: `待处理 ${stats.inbox_to_process} · 选题 ${stats.inbox_topics}`,
+      sub: `待整理 ${stats.inbox_to_process} 篇`,
       targetLayer: 'inbox',
       accent: stats.inbox_to_process > 0 ? 'warn' : 'brand',
     },
     {
       key: 'raw',
-      label: '10_Raw',
+      label: '原始资料',
       count: stats.raw_articles + stats.raw_clips + stats.raw_podcasts,
       sub: `文章 ${stats.raw_articles} · 剪藏 ${stats.raw_clips} · 播客 ${stats.raw_podcasts}`,
       targetLayer: 'raw',
@@ -381,41 +455,41 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
     },
     {
       key: 'wiki',
-      label: '20_Wiki',
+      label: '概念库',
       count: overview.lint.totalPages,
-      sub: `${overview.lint.graph.communities.length} 社区 · ${overview.lint.graph.edges.length} 边`,
+      sub: `${overview.lint.graph.communities.length} 主题簇 · ${overview.lint.graph.edges.length} 关联`,
       targetLayer: 'wiki',
       accent: 'success',
     },
     {
       key: 'me',
-      label: '25_Me',
+      label: '个人观察',
       count: stats.me_total,
-      sub: `个人卡 ${overview.meCards.length} 篇`,
+      sub: `${overview.meCards.length} 篇一手记录`,
       targetLayer: 'me',
       accent: 'warn',
     },
     {
       key: 'outputs',
-      label: '30_Outputs',
+      label: '创作产出',
       count: stats.outputs_daily + stats.outputs_drafts + stats.outputs_qa + stats.outputs_health,
-      sub: `日更 ${stats.outputs_daily} · 草稿 ${stats.outputs_drafts}`,
+      sub: `日更 ${stats.outputs_daily} · 底稿 ${stats.outputs_drafts}`,
       targetLayer: 'outputs',
       accent: 'success',
     },
     {
       key: 'memory',
-      label: 'memory',
+      label: '日志记录',
       count: stats.memory_daily,
-      sub: `日志记录 ${stats.memory_daily} 篇`,
+      sub: `${stats.memory_daily} 篇日常笔记`,
       targetLayer: 'memory',
       accent: 'brand',
     },
     {
       key: 'health',
-      label: '健康巡检',
+      label: '整理与体检',
       count: totalHealthCount,
-      sub: `Err ${wikiErrorCount} · Warn ${wikiWarnCount} · Draft ${draftIssueCount}`,
+      sub: `待处理 ${totalHealthCount} 项`,
       isHealth: true,
       accent: wikiErrorCount > 0 ? 'error' : totalHealthCount > 0 ? 'warn' : 'success',
     },
@@ -432,19 +506,21 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
 
   return (
     <div style={studioRootStyle}>
-      <div style={subTabBarStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <div style={subTabBarStyle} role="tablist" aria-label="Knowledge sections">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: '100%' }}>
           {([
             { id: 'overview', label: t('knowledgeTabOverview'), icon: <IconGraph size={13} /> },
             { id: 'reader', label: t('knowledgeTabReader'), icon: <IconBook size={13} /> },
-            { id: 'health', label: t('knowledgeTabHealth'), icon: <IconShieldCheck size={13} /> },
             { id: 'search', label: t('knowledgeTabSearch'), icon: <IconSearch size={13} /> },
+            { id: 'health', label: t('knowledgeTabHealth'), icon: <IconShieldCheck size={13} /> },
           ] as const).map((tab) => {
             const active = subTab === tab.id
             return (
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setSubTab(tab.id)}
                 style={{
                   ...subTabBtnStyle,
@@ -459,8 +535,8 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={monoMetaStyle} title={overview.vaultRoot}>
-            {overview.docs.length} 篇文档
+          <span style={monoMetaStyle}>
+            {t('knowledgeDocCount', { count: overview.docs.length })}
           </span>
           <button
             type="button"
@@ -469,7 +545,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
             style={ghostBorderBtnStyle}
           >
             <IconRefresh size={12} />
-            <span>刷新全库</span>
+            <span>{t('knowledgeRefresh')}</span>
           </button>
         </div>
       </div>
@@ -506,12 +582,13 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
             meGraph={overview.meGraph}
             onOpenDoc={(vaultPath) => void openVaultDoc(vaultPath)}
             onDraftFromDoc={requestDraftFromDoc}
+            onTopicFromDoc={onCreateTopicFromDoc ? requestTopicFromDoc : undefined}
           />
 
           <div style={overviewBottomGridStyle}>
             <section style={panelCardStyle}>
               <div style={panelCardHeaderStyle}>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>最近 30_Outputs/daily 输出</span>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>最近日更输出</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -524,7 +601,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                 </button>
               </div>
               {overview.dailyOutputs.length === 0 ? (
-                <div style={mutedHintStyle}>暂无 30_Outputs/daily 输出</div>
+                <div style={mutedHintStyle}>暂无近期日更输出</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {overview.dailyOutputs.slice(0, 6).map((item) => (
@@ -563,7 +640,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={quickDocCardStyle}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>20_Wiki/purpose.md</span>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>知识库定位说明</span>
                     <button
                       type="button"
                       onClick={() => void openVaultDoc('20_Wiki/purpose.md')}
@@ -579,7 +656,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
 
                 <div style={quickDocCardStyle}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>20_Wiki/log.md</span>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>知识库更新日志</span>
                     <button
                       type="button"
                       onClick={() => void openVaultDoc('20_Wiki/log.md')}
@@ -596,7 +673,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                 {overview.voiceSpecMd && (
                   <div style={quickDocCardStyle}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>25_Me/voice/VOICE_SPEC.md</span>
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>个人写作风格说明</span>
                       <button
                         type="button"
                         onClick={() => void openVaultDoc('25_Me/voice/VOICE_SPEC.md')}
@@ -705,19 +782,9 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                     <span style={docPathHeaderStyle} title={activeDoc.path}>
                       {activeDoc.path}
                     </span>
-                    <span style={docDirty ? unsavedBadgeStyle : savedBadgeStyle}>
-                      {docDirty ? t('unsavedBadge') : t('savedBadge')}
+                    <span style={docDirty || busyAction === 'save-doc' ? unsavedBadgeStyle : savedBadgeStyle}>
+                      {docDirty || busyAction === 'save-doc' ? t('saving') : t('savedBadge')}
                     </span>
-                    {docDirty && (
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => void handleSaveVaultDoc()}
-                        style={saveInlineBtnStyle}
-                      >
-                        {busyAction === 'save-doc' ? t('saving') : t('save')}
-                      </button>
-                    )}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -731,6 +798,17 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                     >
                       {docSourceMode ? t('readerMode') : t('sourceMode')}
                     </button>
+                    {onCreateTopicFromDoc && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => requestTopicFromDoc(activeDoc.path, activeDoc.title)}
+                        style={ghostBorderBtnStyle}
+                      >
+                        <IconTarget size={12} />
+                        <span>{t('topicFromDoc')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busyAction !== null}
@@ -754,7 +832,19 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                   busy={busyAction !== null}
                   onChange={(next) => {
                     setDocText(next)
-                    setDocDirty(next !== activeDoc.raw)
+                    const isChanged = next !== activeDoc.raw
+                    setDocDirty(isChanged)
+                    docTextRef.current = next
+                    docDirtyRef.current = isChanged
+                    if (isChanged) {
+                      if (docSaveTimerRef.current !== null) window.clearTimeout(docSaveTimerRef.current)
+                      docSaveTimerRef.current = window.setTimeout(() => {
+                        void handleSaveVaultDoc(true)
+                      }, 800)
+                    }
+                  }}
+                  onBlur={() => {
+                    if (docDirtyRef.current) void handleSaveVaultDoc(true)
                   }}
                   onConsumeFocusRange={() => setDocFocusRange(null)}
                   onRequestSourceMode={() => setDocSourceMode(true)}
@@ -762,7 +852,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                   onRollback={NOOP_ROLLBACK}
                   onExitDiff={() => {}}
                   mode="vault"
-                  frontmatterLabel={`YAML Frontmatter (${activeDoc.path})`}
+                  frontmatterLabel={t('readerFrontmatter')}
                   frontmatter={activeDoc.frontmatter}
                   linkResolution={activeDoc.linkResolution}
                   onOpenWikilink={(targetPath) => void openVaultDoc(targetPath)}
@@ -802,8 +892,8 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                         onChange={(e) => setInboxDest(e.target.value as 'articles' | 'clips')}
                         style={selectInputStyle}
                       >
-                        <option value="articles">10_Raw/articles</option>
-                        <option value="clips">10_Raw/clips</option>
+                        <option value="articles">文章资料</option>
+                        <option value="clips">网页剪藏</option>
                       </select>
                       <button
                         type="button"
@@ -948,14 +1038,14 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
         <div style={scrollPaneStyle}>
           <div style={healthTopRowStyle}>
             <div style={healthMetricCardStyle}>
-              <span style={statCardLabelStyle}>Wiki Lint</span>
+              <span style={statCardLabelStyle}>{t('healthWikiIssues')}</span>
               <span style={statCardCountStyle}>{lintBundle.wikiLint.totalPages}</span>
               <span style={statCardSubStyle}>
                 Err {lintBundle.wikiLint.severityCounts.error ?? 0} · Warn {lintBundle.wikiLint.severityCounts.warning ?? 0} · Info {lintBundle.wikiLint.severityCounts.info ?? 0}
               </span>
             </div>
             <div style={healthMetricCardStyle}>
-              <span style={statCardLabelStyle}>Draft Lint</span>
+              <span style={statCardLabelStyle}>{t('healthDraftIssues')}</span>
               <span style={statCardCountStyle}>{lintBundle.draftLint.articles.length}</span>
               <span style={statCardSubStyle}>{lintBundle.draftLint.issues.length} 条草稿检查提示</span>
             </div>
@@ -969,7 +1059,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
             <div style={healthMetricCardStyle}>
               <span style={statCardLabelStyle}>Inbox 待处理</span>
               <span style={statCardCountStyle}>{lintBundle.inboxItems.length}</span>
-              <span style={statCardSubStyle}>00_Inbox/To_Process</span>
+              <span style={statCardSubStyle}>收件箱待整理</span>
             </div>
           </div>
 
@@ -1015,8 +1105,8 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                   onChange={(e) => setInboxDest(e.target.value as 'articles' | 'clips')}
                   style={selectInputStyle}
                 >
-                  <option value="articles">归档至 10_Raw/articles</option>
-                  <option value="clips">归档至 10_Raw/clips</option>
+                  <option value="articles">归档至文章资料</option>
+                  <option value="clips">归档至网页剪藏</option>
                 </select>
                 <button
                   type="button"
@@ -1038,7 +1128,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
             </div>
 
             {lintBundle.inboxItems.length === 0 ? (
-              <div style={mutedHintStyle}>00_Inbox/To_Process 当前已清空。</div>
+              <div style={mutedHintStyle}>收件箱当前已清空。</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {lintBundle.inboxItems.map((item) => (
@@ -1063,7 +1153,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                         onClick={() => void handleTriageInbox({ names: [item.name], dryRun: true })}
                         style={ghostBorderBtnStyle}
                       >
-                        Dry-run
+                        预览
                       </button>
                       <button
                         type="button"
@@ -1082,7 +1172,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
             {triageResult && (
               <div style={triageResultBoxStyle}>
                 <div style={{ fontSize: 12, fontWeight: 600 }}>
-                  {triageResult.dryRun ? 'Dry-run 预览结果' : '归档执行结果'} ({triageResult.actions.length} 项)
+                  {triageResult.dryRun ? '整理预览结果' : '归档执行结果'} ({triageResult.actions.length} 项)
                 </div>
                 {triageResult.actions.map((act) => (
                   <div key={act.name} style={monoMetaStyle}>
@@ -1182,7 +1272,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                 </span>
               </div>
               {lintBundle.draftLint.issues.length === 0 ? (
-                <div style={mutedHintStyle}>所有 30_Outputs/drafts 草稿结构均合规。</div>
+                <div style={mutedHintStyle}>所有底稿结构均符合规范。</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
                   {lintBundle.draftLint.issues.map((issue, idx) => (
@@ -1343,11 +1433,11 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
           {searchMode === 'hybrid' && searchResult && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={monoMetaStyle}>
-                关键词 &ldquo;{searchResult.query}&rdquo; · scope={searchResult.scope} · 命中 {searchResult.totalHits} 条
+                关键词 &ldquo;{searchResult.query}&rdquo; · 命中 {searchResult.totalHits} 条
               </div>
               {searchResult.results.length === 0 ? (
                 <div style={panelCardStyle}>
-                  <span style={mutedHintStyle}>未命中相关文档，可尝试切换 scope=all 或换用更短关键词。</span>
+                  <span style={mutedHintStyle}>未找到相关文档，可以试试切换检索范围或使用更短的关键词。</span>
                 </div>
               ) : (
                 searchResult.results.map((item) => (
@@ -1401,7 +1491,7 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
                     盘料评估：{assembleResult.topic}
                   </span>
                   <span style={monoMetaStyle}>
-                    25_Me/Daily {assembleResult.assessment.counts.me_and_daily} · Wiki {assembleResult.assessment.counts.wiki} · Raw/Inbox {assembleResult.assessment.counts.raw_and_inbox}
+                    个人观察与日更 {assembleResult.assessment.counts.me_and_daily} · 概念库 {assembleResult.assessment.counts.wiki} · 资料与收件箱 {assembleResult.assessment.counts.raw_and_inbox}
                   </span>
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--dsw-alias-label-primary)' }}>
@@ -1427,9 +1517,9 @@ export function KnowledgeStudio(props: KnowledgeStudioProps): ReactElement {
               </div>
 
               {([
-                { key: 'me_and_daily', label: '25_Me 个人卡 & 30_Outputs/daily', items: assembleResult.buckets.me_and_daily },
-                { key: 'wiki', label: '20_Wiki 概念与实体卡', items: assembleResult.buckets.wiki },
-                { key: 'raw_and_inbox', label: '10_Raw & 00_Inbox 原始资料', items: assembleResult.buckets.raw_and_inbox },
+                { key: 'me_and_daily', label: '个人观察与日更', items: assembleResult.buckets.me_and_daily },
+                { key: 'wiki', label: '概念与实体笔记', items: assembleResult.buckets.wiki },
+                { key: 'raw_and_inbox', label: '原始资料与收件箱', items: assembleResult.buckets.raw_and_inbox },
                 { key: 'other_outputs', label: '其他输出产物', items: assembleResult.buckets.other_outputs },
               ] as const).map((bucket) => (
                 <section key={bucket.key} style={panelCardStyle}>
@@ -1596,34 +1686,39 @@ const studioRootStyle: CSSProperties = {
 }
 
 const subTabBarStyle: CSSProperties = {
+  height: 40,
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
   gap: 10,
-  padding: '8px 16px',
+  padding: '0 20px',
   borderBottom: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   flexShrink: 0,
-  flexWrap: 'wrap',
 }
 
 const subTabBtnStyle: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 6,
-  padding: '5px 11px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: '1px solid transparent',
+  height: '100%',
+  padding: '0 12px',
+  borderTop: 'none',
+  borderLeft: 'none',
+  borderRight: 'none',
+  borderBottomWidth: 2,
+  borderBottomStyle: 'solid',
+  borderBottomColor: 'transparent',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
+  fontSize: 13,
   fontWeight: 500,
   cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }
 
 const subTabBtnActiveStyle: CSSProperties = {
-  borderColor: 'var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  borderBottomColor: 'var(--dsw-alias-brand-primary)',
   color: 'var(--dsw-alias-label-primary)',
   fontWeight: 600,
 }

@@ -29,28 +29,45 @@ import {
   DOCK_MIN_WIDTH,
   DOCK_WIDTH_STORAGE_KEY,
   clampDockWidth,
+  isEmptyDraftContent,
   parseStoredDockWidth,
 } from '../shared/layoutHelpers.ts'
+import {
+  CREATE_STAGES,
+  DEFAULT_WORKSPACE_ROUTE,
+  WORKSPACE_ROUTE_STORAGE_KEY,
+  parseStoredWorkspaceRoute,
+  serializeWorkspaceRoute,
+  type CreateStageId,
+  type KnowledgeStageId,
+  type TopDomain,
+  type WorkspaceRoute,
+} from '../shared/navigation.ts'
 import { mediaApi } from './api.ts'
+import { AssetManagerPane } from './AssetManagerPane.tsx'
 import { DraftCatalog } from './DraftCatalog.tsx'
 import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
+import { FloatingToast, type ToastState } from './FloatingToast.tsx'
 import {
   IconArchive,
   IconArrowLeft,
+  IconArrowRight,
   IconBook,
-  IconGrid,
+  IconFile,
+  IconLayouts,
   IconPen,
+  IconPlus,
   IconSettings,
   IconTarget,
 } from './Icons.tsx'
 import { KnowledgeStudio } from './KnowledgeStudio.tsx'
 import type { MessageKey, Translate } from './locales.ts'
-import { RightDock, type DockTab } from './RightDock.tsx'
-import { RightPanel, type RightTab } from './RightPanel.tsx'
+import { PublishWorkspace } from './PublishWorkspace.tsx'
+import { RightDock, type DockTab, type DockTabDescriptor } from './RightDock.tsx'
 import { SessionPane, type SessionQuickRequest } from './SessionPane.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { SnapshotHistory } from './SnapshotHistory.tsx'
-import { TopicBoard } from './TopicBoard.tsx'
+import { TopicBoard, type TopicNotifyOptions } from './TopicBoard.tsx'
 import type { MediaStationSessionClient } from './sessionClient.ts'
 
 export interface MediaStationPageInjected {
@@ -77,8 +94,36 @@ function writeStoredDockWidth(width: number): void {
   }
 }
 
+function readStoredRoute(): WorkspaceRoute {
+  try {
+    return parseStoredWorkspaceRoute(window.localStorage.getItem(WORKSPACE_ROUTE_STORAGE_KEY))
+  } catch {
+    return DEFAULT_WORKSPACE_ROUTE
+  }
+}
+
+function writeStoredRoute(route: WorkspaceRoute): void {
+  try {
+    window.localStorage.setItem(WORKSPACE_ROUTE_STORAGE_KEY, serializeWorkspaceRoute(route))
+  } catch {
+  }
+}
+
+function stageIcon(id: CreateStageId): ReactElement {
+  if (id === 'topics') return <IconTarget size={13} />
+  if (id === 'drafts') return <IconFile size={13} />
+  return <IconLayouts size={13} />
+}
+
 export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider }: MediaStationPageProps): ReactElement {
+  const initialRoute = useMemo(() => readStoredRoute(), [])
+  const [domain, setDomain] = useState<TopDomain>(initialRoute.domain)
+  const [createStage, setCreateStage] = useState<CreateStageId>(initialRoute.createStage)
+  const [knowledgeStage, setKnowledgeStage] = useState<KnowledgeStageId>(initialRoute.knowledgeStage)
+  const [inEditor, setInEditor] = useState(false)
+
   const [articles, setArticles] = useState<ArticleSummary[]>([])
+  const [topicsActiveCount, setTopicsActiveCount] = useState<number | null>(null)
   const [skills, setSkills] = useState<DbsSkillInfo[]>([])
   const [settings, setSettings] = useState<MediaStationSettingsView | null>(null)
   const [wechatStyles, setWechatStyles] = useState<WechatStyleOption[]>([])
@@ -89,20 +134,23 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [article, setArticle] = useState<ArticleDetail | null>(null)
   const [draftText, setDraftText] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [autoSaving, setAutoSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
 
   const [diffMode, setDiffMode] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null)
-  const [rightTab, setRightTab] = useState<RightTab>('platforms')
-  const [dockTab, setDockTab] = useState<DockTab>('session')
+  const [editorDockTab, setEditorDockTab] = useState<'session' | 'snapshots'>('session')
+  const [publishDockTab, setPublishDockTab] = useState<'assets' | 'session'>('assets')
   const [selection, setSelection] = useState<SelectionRange | null>(null)
   const [pendingRequest, setPendingRequest] = useState<SessionQuickRequest | null>(null)
   const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
   const [sessionReloadKey, setSessionReloadKey] = useState(0)
 
-  const [activeView, setActiveView] = useState<'catalog' | 'editor' | 'knowledge' | 'topics'>('catalog')
-  const [topicsMounted, setTopicsMounted] = useState(false)
-  const [knowledgeMounted, setKnowledgeMounted] = useState(false)
+  const [topicsMounted, setTopicsMounted] = useState(initialRoute.domain === 'create' && initialRoute.createStage === 'topics')
+  const [knowledgeMounted, setKnowledgeMounted] = useState(initialRoute.domain === 'knowledge')
+  const [topicCreateSignal, setTopicCreateSignal] = useState(0)
+  const [focusTopicId, setFocusTopicId] = useState<string | null>(null)
   const [vaultRefreshKey, setVaultRefreshKey] = useState(0)
   const [dockWidth, setDockWidth] = useState<number>(() => readStoredDockWidth())
   const [splitterHovered, setSplitterHovered] = useState(false)
@@ -110,13 +158,18 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [notice, setNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null)
+  const [toast, setToast] = useState<ToastState | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [creatingTitle, setCreatingTitle] = useState<string | null>(null)
-  const [creatingMode, setCreatingMode] = useState<'article' | 'draft'>('article')
 
   const openSeqRef = useRef(0)
   const activeSlugRef = useRef<string | null>(null)
+  const articleRef = useRef<ArticleDetail | null>(null)
+  const draftTextRef = useRef('')
+  const dirtyRef = useRef(false)
+  const syncConflictRef = useRef<ArticleDetail | null>(null)
+  const autoSaveTimerRef = useRef<number | null>(null)
+  const savePromiseRef = useRef<Promise<ArticleDetail | null> | null>(null)
   const twoColBodyRef = useRef<HTMLDivElement | null>(null)
   const dragStateRef = useRef<{
     pointerId: number
@@ -124,8 +177,54 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     startWidth: number
     maxWidth: number
   } | null>(null)
+
   activeSlugRef.current = activeSlug
+  articleRef.current = article
+  draftTextRef.current = draftText
+  dirtyRef.current = dirty
+  syncConflictRef.current = syncConflict
+
   const tr = useCallback<Translate>((key, params) => t(key as MessageKey, params), [t])
+
+  useEffect(() => {
+    writeStoredRoute({ domain, createStage, knowledgeStage })
+  }, [domain, createStage, knowledgeStage])
+
+  const notify = useCallback((text: string, type: 'info' | 'error' = 'info', options?: TopicNotifyOptions) => {
+    setToast({
+      id: Date.now() + Math.random(),
+      type,
+      text,
+      undoLabel: options?.undoLabel,
+      onUndo: options?.onUndo,
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!toast || toast.type === 'error') return
+    const delay = toast.onUndo ? 4500 : 2800
+    const timer = window.setTimeout(() => setToast((curr) => (curr?.id === toast.id ? null : curr)), delay)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (creatingTitle !== null) {
+        setCreatingTitle(null)
+        return
+      }
+      if (showSettings) {
+        setShowSettings(false)
+        return
+      }
+      if (diffMode) {
+        setDiffMode(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [creatingTitle, showSettings, diffMode])
 
   const updateDockWidth = useCallback((nextWidth: number): void => {
     const clamped = clampDockWidth(nextWidth)
@@ -179,87 +278,206 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     }
   }, [])
 
-  const notify = useCallback((text: string, type: 'info' | 'error' = 'info') => {
-    setNotice({ type, text })
-  }, [])
-
-  useEffect(() => {
-    if (!notice || notice.type === 'error') return
-    const timer = window.setTimeout(() => setNotice(null), 3500)
-    return () => window.clearTimeout(timer)
-  }, [notice])
-
   const liveWordCount = useMemo(() => countDraftWords(draftText), [draftText])
+  const emptyDraft = useMemo(() => isEmptyDraftContent(draftText), [draftText])
 
   const refreshArticleList = useCallback(async () => {
     const res = await mediaApi.listArticles()
     setArticles(res.articles)
   }, [])
 
-  const openArticle = useCallback(async (slug: string, options?: { skipDirtyPrompt?: boolean }) => {
-    if (slug === activeSlug && article !== null) {
-      setActiveView('editor')
-      return
+  const flushDraftSave = useCallback(async (): Promise<ArticleDetail | null> => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
     }
-    if (!options?.skipDirtyPrompt && dirty && slug !== activeSlug) {
-      const ok = window.confirm('当前底稿有未保存改动，切换文章将丢弃未保存内容，是否继续？')
-      if (!ok) return
+    if (savePromiseRef.current !== null) {
+      await savePromiseRef.current
+    }
+    const startSeq = openSeqRef.current
+    const task = (async (): Promise<ArticleDetail | null> => {
+      let latestArticle = articleRef.current
+      for (;;) {
+        if (startSeq !== openSeqRef.current) return latestArticle
+        const currentArticle = articleRef.current
+        if (!currentArticle || !dirtyRef.current) return currentArticle
+        if (syncConflictRef.current !== null) {
+          notify(tr('conflictSaveBlocked'), 'error')
+          return null
+        }
+        const textToSave = draftTextRef.current
+        setAutoSaving(true)
+        setSaveFailed(false)
+        try {
+          const updated = await mediaApi.saveDraft(currentArticle.summary.slug, textToSave)
+          if (startSeq !== openSeqRef.current) return null
+          const normalized = normalizeLineEndings(updated.content)
+          const nextArticle = { ...updated, content: normalized }
+          latestArticle = nextArticle
+          articleRef.current = nextArticle
+          setArticle(nextArticle)
+          setActiveSlug(nextArticle.summary.slug)
+          if (draftTextRef.current === textToSave) {
+            setDraftText(normalized)
+            setDirty(false)
+            dirtyRef.current = false
+            await refreshArticleList()
+            return nextArticle
+          }
+          await refreshArticleList()
+        } catch (error) {
+          if (startSeq === openSeqRef.current) {
+            setSaveFailed(true)
+            notify(error instanceof Error ? error.message : String(error), 'error')
+          }
+          return null
+        } finally {
+          if (startSeq === openSeqRef.current) setAutoSaving(false)
+        }
+      }
+    })()
+    savePromiseRef.current = task
+    try {
+      return await task
+    } finally {
+      if (savePromiseRef.current === task) savePromiseRef.current = null
+    }
+  }, [notify, refreshArticleList, tr])
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
+      const currentArticle = articleRef.current
+      if (currentArticle && dirtyRef.current && syncConflictRef.current === null) {
+        void mediaApi.saveDraft(currentArticle.summary.slug, draftTextRef.current).catch(() => {})
+      }
+    }
+  }, [])
+
+  const scheduleDraftAutoSave = useCallback((): void => {
+    if (syncConflictRef.current !== null) return
+    setSaveFailed(false)
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current)
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void flushDraftSave()
+    }, 800)
+  }, [flushDraftSave])
+
+  const loadArticleDetail = useCallback(async (slug: string): Promise<ArticleDetail | null> => {
+    if (dirtyRef.current && slug !== activeSlugRef.current) {
+      await flushDraftSave()
     }
     const seq = ++openSeqRef.current
     setBusyAction('load')
     try {
-      const detail = await mediaApi.getArticle(slug)
-      if (seq !== openSeqRef.current) return
+      let detail = await mediaApi.getArticle(slug)
+      if (seq !== openSeqRef.current) return null
+      if (detail.summary.kind === 'legacy-file') {
+        detail = await mediaApi.migrateLegacy(detail.summary.slug)
+        if (seq !== openSeqRef.current) return null
+        void refreshArticleList()
+      }
       const normalized = normalizeLineEndings(detail.content)
+      const nextArticle = { ...detail, content: normalized }
+      articleRef.current = nextArticle
       setActiveSlug(detail.summary.slug)
-      setArticle({ ...detail, content: normalized })
+      setArticle(nextArticle)
       setArticleKey((k) => k + 1)
       setDraftText(normalized)
+      draftTextRef.current = normalized
       setDirty(false)
+      dirtyRef.current = false
+      setSaveFailed(false)
       setDiffMode(false)
       setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
       setSelection(null)
       setPendingRequest(null)
       setSyncConflict(null)
-      setActiveView('editor')
+      return nextArticle
     } catch (error) {
       if (seq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
       }
+      return null
     } finally {
       if (seq === openSeqRef.current) {
         setBusyAction(null)
       }
     }
-  }, [activeSlug, article, dirty, notify])
+  }, [flushDraftSave, notify, refreshArticleList])
+
+  const openArticleInEditor = useCallback(async (slug: string): Promise<void> => {
+    if (slug === activeSlugRef.current && articleRef.current !== null) {
+      setDomain('create')
+      setCreateStage('drafts')
+      setInEditor(true)
+      return
+    }
+    const loaded = await loadArticleDetail(slug)
+    if (loaded !== null) {
+      setDomain('create')
+      setCreateStage('drafts')
+      setInEditor(true)
+    }
+  }, [loadArticleDetail])
+
+  const openArticleInPublish = useCallback(async (slug: string): Promise<void> => {
+    if (dirtyRef.current) {
+      await flushDraftSave()
+    }
+    if (slug !== activeSlugRef.current || articleRef.current === null) {
+      const loaded = await loadArticleDetail(slug)
+      if (loaded === null) return
+    }
+    setDomain('create')
+    setCreateStage('publish')
+    setInEditor(false)
+  }, [flushDraftSave, loadArticleDetail])
 
   useEffect(() => {
     let alive = true
     void (async () => {
       try {
-        const boot = await mediaApi.bootstrap()
+        const [boot, topicRes] = await Promise.all([
+          mediaApi.bootstrap(),
+          mediaApi.listTopics().catch(() => ({ topics: [] })),
+        ])
         if (!alive) return
         setArticles(boot.articles)
+        setTopicsActiveCount(topicRes.topics.filter((item) => item.status !== 'archived').length)
         setSkills(boot.skills)
         setSettings(boot.settings)
         setWechatStyles(boot.wechatStyles)
         if (boot.articles.length > 0) {
           const seq = ++openSeqRef.current
-          const detail = await mediaApi.getArticle(boot.articles[0]!.slug)
+          let detail = await mediaApi.getArticle(boot.articles[0]!.slug)
           if (!alive || seq !== openSeqRef.current) return
+          if (detail.summary.kind === 'legacy-file') {
+            detail = await mediaApi.migrateLegacy(detail.summary.slug)
+            if (!alive || seq !== openSeqRef.current) return
+            const refreshed = await mediaApi.listArticles()
+            if (!alive || seq !== openSeqRef.current) return
+            setArticles(refreshed.articles)
+          }
           const normalized = normalizeLineEndings(detail.content)
+          const nextArticle = { ...detail, content: normalized }
+          articleRef.current = nextArticle
           setActiveSlug(detail.summary.slug)
-          setArticle({ ...detail, content: normalized })
+          setArticle(nextArticle)
           setArticleKey((k) => k + 1)
           setDraftText(normalized)
+          draftTextRef.current = normalized
           setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
           setDirty(false)
+          dirtyRef.current = false
           setSelection(null)
           setPendingRequest(null)
           setSyncConflict(null)
-          setActiveView('editor')
-        } else {
-          setActiveView('catalog')
         }
       } catch (error) {
         if (alive) {
@@ -274,40 +492,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     }
   }, [notify])
 
-  const saveCurrentDraft = async (): Promise<ArticleDetail | null> => {
-    if (!article) return null
-    if (syncConflict !== null) {
-      notify(tr('conflictSaveBlocked'), 'error')
-      return null
-    }
-    const reqSeq = openSeqRef.current
-    setBusyAction('save')
-    try {
-      const updated = await mediaApi.saveDraft(article.summary.slug, draftText)
-      if (reqSeq !== openSeqRef.current) return null
-      const normalized = normalizeLineEndings(updated.content)
-      const nextArticle = { ...updated, content: normalized }
-      setArticle(nextArticle)
-      setActiveSlug(nextArticle.summary.slug)
-      setDraftText(normalized)
-      setDirty(false)
-      await refreshArticleList()
-      notify('底稿已落盘')
-      return nextArticle
-    } catch (error) {
-      if (reqSeq === openSeqRef.current) {
-        notify(error instanceof Error ? error.message : String(error), 'error')
-      }
-      return null
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
   const handleCreateArticle = async (): Promise<void> => {
     const title = (creatingTitle ?? '').trim()
     if (!title) return
-    const mode = creatingMode
+    if (dirtyRef.current) {
+      await flushDraftSave()
+    }
     const reqSeq = ++openSeqRef.current
     setBusyAction('create')
     try {
@@ -315,19 +505,21 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       if (reqSeq !== openSeqRef.current) return
       const normalized = normalizeLineEndings(created.content)
       setCreatingTitle(null)
-      setCreatingMode('article')
       setArticle({ ...created, content: normalized })
       setActiveSlug(created.summary.slug)
       setArticleKey((k) => k + 1)
       setDraftText(normalized)
       setDirty(false)
+      dirtyRef.current = false
       setDiffMode(false)
       setActiveSnapshotId(null)
       setSelection(null)
       setSyncConflict(null)
-      setPendingRequest(mode === 'draft' ? { id: Date.now(), skillId: 'draft-writing', topic: title } : null)
-      if (mode === 'draft') setDockTab('session')
-      setActiveView('editor')
+      setPendingRequest(null)
+      setEditorDockTab('session')
+      setDomain('create')
+      setCreateStage('drafts')
+      setInEditor(true)
       await refreshArticleList()
       notify(tr('createdDraftNotice', { title: created.summary.title }))
     } catch (error) {
@@ -337,42 +529,6 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     } finally {
       if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
-  }
-
-  const handleMigrateLegacy = async (targetSlug: string): Promise<void> => {
-    const reqSeq = openSeqRef.current
-    setBusyAction(`migrate-${targetSlug}`)
-    try {
-      const migrated = await mediaApi.migrateLegacy(targetSlug)
-      if (reqSeq === openSeqRef.current && (activeSlug === targetSlug || !activeSlug)) {
-        const normalized = normalizeLineEndings(migrated.content)
-        setArticle({ ...migrated, content: normalized })
-        setActiveSlug(migrated.summary.slug)
-        setArticleKey((k) => k + 1)
-        setDraftText(normalized)
-        setDirty(false)
-        setActiveSnapshotId(migrated.snapshots[0]?.id ?? null)
-        setSyncConflict(null)
-        setSelection(null)
-        setPendingRequest(null)
-        setSessionReloadKey((value) => value + 1)
-      }
-      await refreshArticleList()
-      notify(tr('migratedLegacyNotice', { slug: migrated.summary.slug }))
-    } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
-    }
-  }
-
-  const beginCreate = async (mode: 'article' | 'draft'): Promise<void> => {
-    if (dirty) {
-      const saved = await saveCurrentDraft()
-      if (!saved) return
-    }
-    setCreatingMode(mode)
-    setCreatingTitle('')
   }
 
   const handlePendingConsumed = useCallback((): void => {
@@ -386,6 +542,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setArticleKey((k) => k + 1)
     setDraftText(normalized)
     setDirty(false)
+    dirtyRef.current = false
     setDiffMode(false)
     setActiveSnapshotId(detail.snapshots[0]?.id ?? null)
     setSelection(null)
@@ -394,11 +551,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   }, [refreshArticleList])
 
   const handleArticleSynced = useCallback((detail: ArticleDetail): void => {
-    if (article === null || detail.summary.slug !== article.summary.slug) return
+    const currentArticle = articleRef.current
+    if (currentArticle === null || detail.summary.slug !== currentArticle.summary.slug) return
     if (activeSlugRef.current !== detail.summary.slug) return
     const incoming = normalizeLineEndings(detail.content)
-    const current = normalizeLineEndings(article.content)
-    if (dirty) {
+    const current = normalizeLineEndings(currentArticle.content)
+    if (dirtyRef.current) {
       if (incoming !== current) {
         setSyncConflict(detail)
       } else {
@@ -417,7 +575,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         : detail.snapshots[0]?.id ?? null
     ))
     void refreshArticleList()
-  }, [article, dirty, applyArticleDetail, refreshArticleList])
+  }, [applyArticleDetail, refreshArticleList])
 
   const handleLoadConflict = useCallback((): void => {
     if (syncConflict !== null) applyArticleDetail(syncConflict)
@@ -434,6 +592,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setSyncConflict(null)
       await refreshArticleList()
       notify(tr('syncKeepNotice'))
+      scheduleDraftAutoSave()
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -447,20 +606,22 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     if (!article) return
     const reqSeq = openSeqRef.current
     let slug = article.summary.slug
-    if (dirty) {
-      const saved = await saveCurrentDraft()
+    if (dirtyRef.current) {
+      const saved = await flushDraftSave()
       if (!saved || reqSeq !== openSeqRef.current) return
       slug = saved.summary.slug
     }
     setBusyAction('snapshot')
     try {
-      const updated = await mediaApi.createSnapshot(slug, '手动存档')
+      const updated = await mediaApi.createSnapshot(slug, '手动存版')
       if (reqSeq !== openSeqRef.current) return
-      setArticle(updated)
-      setActiveSlug(updated.summary.slug)
-      setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
+      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      setActiveSlug(normalized.summary.slug)
+      setActiveSnapshotId(normalized.snapshots[0]?.id ?? null)
       await refreshArticleList()
-      notify('已保存版本快照')
+      notify('已存下当前版本')
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -484,11 +645,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setDraftText(normalized)
       setActiveSnapshotId(updated.snapshots[0]?.id ?? null)
       setDirty(false)
+      dirtyRef.current = false
       setDiffMode(false)
       setSelection(null)
       setSyncConflict(null)
       await refreshArticleList()
-      notify('已回滚到所选快照（回滚前版本已自动备份）')
+      notify('已恢复到所选版本（原版本已自动备份）')
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -498,7 +660,11 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     }
   }
 
-  const handleSelectSnapshot = (snapshot: DraftSnapshot): void => {
+  const handleToggleSnapshotDiff = (snapshot: DraftSnapshot): void => {
+    if (diffMode && activeSnapshotId === snapshot.id) {
+      setDiffMode(false)
+      return
+    }
     setActiveSnapshotId(snapshot.id)
     setDiffMode(true)
   }
@@ -508,12 +674,13 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     const reqSeq = openSeqRef.current
     setBusyAction('platform-wechat')
     try {
-      const updated = await mediaApi.renderWechat(article.summary.slug, styleId, draftText)
+      const updated = await mediaApi.renderWechat(article.summary.slug, styleId, draftTextRef.current)
       if (reqSeq !== openSeqRef.current) return false
-      setArticle(updated)
-      setActiveSlug(updated.summary.slug)
+      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      setActiveSlug(normalized.summary.slug)
       await refreshArticleList()
-      notify('已切换公众号排版风格')
       return true
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
@@ -525,27 +692,34 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     }
   }
 
-  const handleSavePlatform = async (platform: Exclude<PlatformId, 'wechat'>, content: string): Promise<boolean> => {
-    if (!article) return false
+  const handleSavePlatform = async (
+    slug: string,
+    platform: Exclude<PlatformId, 'wechat'>,
+    content: string,
+  ): Promise<boolean> => {
     const reqSeq = openSeqRef.current
-    setBusyAction(`save-${platform}`)
     try {
-      const updated = await mediaApi.savePlatform(article.summary.slug, platform, content)
-      if (reqSeq !== openSeqRef.current) return false
-      setArticle(updated)
-      setActiveSlug(updated.summary.slug)
+      const updated = await mediaApi.savePlatform(slug, platform, content)
+      if (reqSeq === openSeqRef.current && activeSlugRef.current === slug) {
+        const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+        articleRef.current = normalized
+        setArticle(normalized)
+        setActiveSlug(normalized.summary.slug)
+      }
       await refreshArticleList()
-      notify('平台版本已保存')
       return true
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
       }
       return false
-    } finally {
-      if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
   }
+
+  const handleRequestAiPlatform = useCallback((platform: Exclude<PlatformId, 'wechat'>): void => {
+    setPublishDockTab('session')
+    setPendingRequest({ id: Date.now(), platform })
+  }, [])
 
   const handleUploadAsset = async (filename: string, dataBase64: string): Promise<void> => {
     if (!article) return
@@ -577,7 +751,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
-      notify(`已归集到本篇 assets/：${res.asset.name}`)
+      notify(`已加入本篇配图：${res.asset.name}`)
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -616,7 +790,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       setArticle(res.article)
       setActiveSlug(res.article.summary.slug)
       await refreshArticleList()
-      notify(`生图完成并落盘：${res.asset.name}`)
+      notify(`图片已生成：${res.asset.name}`)
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -631,65 +805,138 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setSettings(res.settings)
     setArticles(res.articles)
     setSkills(res.skills)
-    if (activeSlug && res.articles.some((a) => a.slug === activeSlug)) {
+    if (activeSlug && res.articles.some((item) => item.slug === activeSlug)) {
       const refreshed = await mediaApi.getArticle(activeSlug)
       const normalized = normalizeLineEndings(refreshed.content)
       setArticle({ ...refreshed, content: normalized })
-      if (!dirty) {
+      if (!dirtyRef.current) {
         setDraftText(normalized)
       }
     } else if (res.articles.length > 0) {
-      await openArticle(res.articles[0]!.slug, { skipDirtyPrompt: true })
+      await loadArticleDetail(res.articles[0]!.slug)
     } else {
       setActiveSlug(null)
       setArticle(null)
       setDraftText('')
       setDirty(false)
+      dirtyRef.current = false
     }
     setVaultRefreshKey((k) => k + 1)
-    notify('配置已保存')
+    setSessionReloadKey((k) => k + 1)
+    notify('设置已保存')
   }
 
   const handleOpenDraftFromKnowledge = useCallback(async (created: ArticleDetail): Promise<void> => {
-    await refreshArticleList()
-    if (dirty) {
-      const ok = window.confirm('创作台当前有未保存改动，打开新草稿将丢弃未保存内容，是否继续？')
-      if (!ok) return
+    if (dirtyRef.current) {
+      await flushDraftSave()
     }
+    openSeqRef.current += 1
+    await refreshArticleList()
     const normalized = normalizeLineEndings(created.content)
-    setArticle({ ...created, content: normalized })
+    const nextArticle = { ...created, content: normalized }
+    articleRef.current = nextArticle
+    setArticle(nextArticle)
     setActiveSlug(created.summary.slug)
     setArticleKey((k) => k + 1)
     setDraftText(normalized)
+    draftTextRef.current = normalized
     setDirty(false)
+    dirtyRef.current = false
+    setSaveFailed(false)
     setDiffMode(false)
     setSelection(null)
     setPendingRequest(null)
     setSyncConflict(null)
     setActiveSnapshotId(created.snapshots[0]?.id ?? null)
-    setActiveView('editor')
-  }, [dirty, refreshArticleList])
+    setEditorDockTab('session')
+    setDomain('create')
+    setCreateStage('drafts')
+    setInEditor(true)
+  }, [flushDraftSave, refreshArticleList])
+
+  const handleCreateTopicFromKnowledge = useCallback(async (title: string, sourcePath: string): Promise<void> => {
+    try {
+      const created = await mediaApi.createTopic({ title, source: sourcePath, status: 'candidate' })
+      setTopicsMounted(true)
+      setFocusTopicId(created.id)
+      setDomain('create')
+      setCreateStage('topics')
+      setInEditor(false)
+      notify(tr('createdTopicFromDocNotice', { title: created.title }))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }, [notify, tr])
 
   const handlePromotedTopicArticle = useCallback(async (created: ArticleDetail): Promise<void> => {
-    await refreshArticleList()
-    if (dirty) {
-      const ok = window.confirm('创作台当前有未保存改动，打开新草稿将丢弃未保存内容，是否继续？')
-      if (!ok) return
+    if (dirtyRef.current) {
+      await flushDraftSave()
     }
+    openSeqRef.current += 1
+    await refreshArticleList()
     const normalized = normalizeLineEndings(created.content)
-    setArticle({ ...created, content: normalized })
+    const nextArticle = { ...created, content: normalized }
+    articleRef.current = nextArticle
+    setArticle(nextArticle)
     setActiveSlug(created.summary.slug)
     setArticleKey((k) => k + 1)
     setDraftText(normalized)
+    draftTextRef.current = normalized
     setDirty(false)
+    dirtyRef.current = false
+    setSaveFailed(false)
     setDiffMode(false)
     setSelection(null)
     setSyncConflict(null)
     setActiveSnapshotId(created.snapshots[0]?.id ?? null)
     setPendingRequest({ id: Date.now(), skillId: 'draft-writing', topic: created.summary.title })
-    setDockTab('session')
-    setActiveView('editor')
-  }, [dirty, refreshArticleList])
+    setEditorDockTab('session')
+    setDomain('create')
+    setCreateStage('drafts')
+    setInEditor(true)
+  }, [flushDraftSave, refreshArticleList])
+
+  const selectDomain = useCallback((next: TopDomain): void => {
+    if (dirtyRef.current) void flushDraftSave()
+    if (next === 'knowledge') setKnowledgeMounted(true)
+    if (next === 'create' && domain === 'create' && inEditor) {
+      setInEditor(false)
+      return
+    }
+    setDomain(next)
+  }, [domain, inEditor, flushDraftSave])
+
+  const selectCreateStage = useCallback((next: CreateStageId): void => {
+    if (dirtyRef.current) void flushDraftSave()
+    if (next === 'topics') setTopicsMounted(true)
+    setDomain('create')
+    setCreateStage(next)
+    setInEditor(false)
+  }, [flushDraftSave])
+
+  const inWritingStage = domain === 'create' && createStage === 'drafts' && inEditor
+  const inPublishStage = domain === 'create' && createStage === 'publish'
+  const showWorkspaceSplit = inWritingStage || inPublishStage
+  const showCreateSubnav = domain === 'create' && !inWritingStage
+
+  const dockTabs: readonly DockTabDescriptor[] = inPublishStage
+    ? [
+        { id: 'assets', label: `${t('dockAssets')}${article ? ` (${article.assets.length})` : ''}` },
+        { id: 'session', label: t('dockAssistant') },
+      ]
+    : [
+        { id: 'session', label: t('dockAssistant') },
+        { id: 'snapshots', label: `${t('dockSnapshots')}${article ? ` (${article.snapshots.length})` : ''}` },
+      ]
+
+  const activeDockTab: DockTab = inPublishStage ? publishDockTab : editorDockTab
+  const handleDockTabChange = (tab: DockTab): void => {
+    if (inPublishStage) {
+      if (tab === 'assets' || tab === 'session') setPublishDockTab(tab)
+    } else if (tab === 'session' || tab === 'snapshots') {
+      setEditorDockTab(tab)
+    }
+  }
 
   if (loading) {
     return <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
@@ -698,71 +945,47 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   return (
     <div style={pageShellStyle}>
       <header style={globalHeaderStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <span style={pluginPillStyle}>plugins/media-station</span>
-          <span style={headerSubtitleStyle}>{t('headerSubtitle')}</span>
-        </div>
-        <div style={viewSwitcherWrapStyle} role="tablist" aria-label="Workspace view">
+        <span style={brandTitleStyle}>{t('title')}</span>
+
+        <div style={domainSwitcherWrapStyle} role="tablist" aria-label="Workspace domain">
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'topics'}
-            onClick={() => {
-              setTopicsMounted(true)
-              setActiveView('topics')
-            }}
+            aria-selected={domain === 'create'}
+            onClick={() => selectDomain('create')}
             style={{
-              ...viewSwitcherBtnStyle,
-              ...(activeView === 'topics' ? viewSwitcherBtnActiveStyle : {}),
+              ...domainBtnStyle,
+              ...(domain === 'create' ? domainBtnActiveStyle : {}),
             }}
           >
-            <IconTarget size={12} />
-            <span>{t('viewTopics')}</span>
+            <IconPen size={13} />
+            <span>{t('domainCreate')}</span>
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'catalog'}
-            onClick={() => setActiveView('catalog')}
+            aria-selected={domain === 'knowledge'}
+            onClick={() => selectDomain('knowledge')}
             style={{
-              ...viewSwitcherBtnStyle,
-              ...(activeView === 'catalog' ? viewSwitcherBtnActiveStyle : {}),
+              ...domainBtnStyle,
+              ...(domain === 'knowledge' ? domainBtnActiveStyle : {}),
             }}
           >
-            <IconGrid size={12} />
-            <span>{t('viewCatalog')}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'editor'}
-            onClick={() => setActiveView('editor')}
-            style={{
-              ...viewSwitcherBtnStyle,
-              ...(activeView === 'editor' ? viewSwitcherBtnActiveStyle : {}),
-            }}
-          >
-            <IconPen size={12} />
-            <span>{t('viewEditor')}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'knowledge'}
-            onClick={() => {
-              setKnowledgeMounted(true)
-              setActiveView('knowledge')
-            }}
-            style={{
-              ...viewSwitcherBtnStyle,
-              ...(activeView === 'knowledge' ? viewSwitcherBtnActiveStyle : {}),
-            }}
-          >
-            <IconBook size={12} />
-            <span>{t('viewKnowledge')}</span>
+            <IconBook size={13} />
+            <span>{t('domainKnowledge')}</span>
           </button>
         </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          {domain === 'knowledge' && activeSlug !== null && (
+            <button
+              type="button"
+              onClick={() => void openArticleInEditor(activeSlug)}
+              style={secondaryHeaderBtnStyle}
+            >
+              {t('backToRecentDraft')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowSettings(true)}
@@ -775,22 +998,64 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         </div>
       </header>
 
-      {notice && (
-        <div
-          style={{
-            ...noticeBarStyle,
-            backgroundColor: notice.type === 'error'
-              ? 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, var(--dsw-alias-bg-layer-2))'
-              : 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, var(--dsw-alias-bg-layer-2))',
-            color: notice.type === 'error'
-              ? 'var(--dsw-alias-state-error-primary)'
-              : 'var(--dsw-alias-state-success-primary)',
-          }}
-        >
-          <span>{notice.text}</span>
-          <button type="button" onClick={() => setNotice(null)} style={ghostBtnStyle}>
-            {t('close')}
-          </button>
+      {showCreateSubnav && (
+        <div style={subnavBarStyle} role="tablist" aria-label="Creation stage">
+          <div style={subnavTabsStyle}>
+            {CREATE_STAGES.map((stage, index) => {
+              const active = createStage === stage.id
+              const count = stage.id === 'topics'
+                ? topicsActiveCount
+                : stage.id === 'drafts'
+                  ? articles.length
+                  : null
+              return (
+                <div key={stage.id} style={{ display: 'inline-flex', alignItems: 'center', height: '100%', gap: 6 }}>
+                  {index > 0 && <span style={stepSepStyle}>›</span>}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => selectCreateStage(stage.id)}
+                    style={{
+                      ...subnavTabBtnStyle,
+                      ...(active ? subnavTabBtnActiveStyle : {}),
+                    }}
+                  >
+                    {stageIcon(stage.id)}
+                    <span>{tr(stage.labelKey)}</span>
+                    {count !== null && <span style={subnavCountStyle}>{count}</span>}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {createStage === 'topics' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTopicsMounted(true)
+                  setTopicCreateSignal((value) => value + 1)
+                }}
+                style={primaryBtnStyle}
+              >
+                <IconPlus size={13} />
+                <span>{t('topicsNew')}</span>
+              </button>
+            )}
+            {createStage === 'drafts' && (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => setCreatingTitle('')}
+                style={primaryBtnStyle}
+              >
+                <IconPlus size={13} />
+                <span>{t('newArticle')}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -805,7 +1070,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               type="button"
               disabled={busyAction !== null}
               onClick={() => void handleKeepLocal()}
-              style={newBtnStyle}
+              style={primaryBtnStyle}
             >
               {busyAction === 'sync-keep' ? tr('conflictWorking') : tr('conflictKeep')}
             </button>
@@ -813,25 +1078,17 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         </div>
       )}
 
-      {activeView === 'catalog' && (
+      {domain === 'create' && createStage === 'drafts' && !inEditor && (
         <DraftCatalog
           t={tr}
           articles={articles}
           activeSlug={activeSlug}
-          settings={settings}
           filterText={filterText}
           onFilterChange={setFilterText}
-          creatingTitle={creatingTitle}
-          creatingMode={creatingMode}
-          onCreatingTitleChange={(value) => {
-            setCreatingTitle(value)
-            if (value === null) setCreatingMode('article')
-          }}
-          onBeginCreate={beginCreate}
-          onSubmitCreate={handleCreateArticle}
-          onOpenArticle={(slug) => openArticle(slug)}
-          onMigrateLegacy={handleMigrateLegacy}
-          busyAction={busyAction}
+          onOpenCreateModal={() => setCreatingTitle('')}
+          onGoTopics={() => selectCreateStage('topics')}
+          onOpenArticle={openArticleInEditor}
+          onOpenPublish={openArticleInPublish}
         />
       )}
 
@@ -841,13 +1098,17 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
             flex: 1,
             minHeight: 0,
             minWidth: 0,
-            display: activeView === 'topics' ? 'flex' : 'none',
+            display: domain === 'create' && createStage === 'topics' ? 'flex' : 'none',
           }}
         >
           <TopicBoard
-            active={activeView === 'topics'}
-            topicsDir={settings?.topicsDir ?? null}
-            onOpenArticle={(slug) => openArticle(slug)}
+            active={domain === 'create' && createStage === 'topics'}
+            createSignal={topicCreateSignal}
+            focusTopicId={focusTopicId}
+            onFocusTopicConsumed={() => setFocusTopicId(null)}
+            onTopicsCountChange={setTopicsActiveCount}
+            onGoKnowledge={() => selectDomain('knowledge')}
+            onOpenArticle={openArticleInEditor}
             onPromoted={handlePromotedTopicArticle}
             onNotify={notify}
             t={tr}
@@ -858,53 +1119,80 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       <div
         ref={twoColBodyRef}
         style={{
-          ...editorTwoColStyle,
-          display: activeView === 'editor' ? 'flex' : 'none',
+          ...workspaceSplitStyle,
+          display: showWorkspaceSplit ? 'flex' : 'none',
           userSelect: splitterDragging ? 'none' : undefined,
         }}
       >
-        <main style={editorColStyle}>
-          {article && settings ? (
+        <main style={primaryColStyle}>
+          {inPublishStage ? (
+            <PublishWorkspace
+              t={tr}
+              articles={articles}
+              article={article}
+              articleKey={articleKey}
+              draftText={draftText}
+              wechatStyles={wechatStyles}
+              busyAction={busyAction}
+              onSelectArticle={openArticleInPublish}
+              onBackToDraft={() => {
+                setCreateStage('drafts')
+                setInEditor(true)
+              }}
+              onGoDrafts={() => selectCreateStage('drafts')}
+              onRenderWechat={handleRenderWechat}
+              onSavePlatform={handleSavePlatform}
+              onRequestAiPlatform={handleRequestAiPlatform}
+              onFocusAssets={() => setPublishDockTab('assets')}
+              onNotify={notify}
+            />
+          ) : article && settings ? (
             <>
               <div style={docTopBarStyle}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                   <button
                     type="button"
-                    onClick={() => setActiveView('catalog')}
-                    style={docBarBtnStyle}
-                    title={t('viewCatalog')}
+                    onClick={() => {
+                      void flushDraftSave()
+                      setInEditor(false)
+                    }}
+                    style={breadcrumbBackBtnStyle}
                   >
-                    <IconArrowLeft size={12} />
+                    <IconArrowLeft size={13} />
                     <span>{t('backToCatalog')}</span>
                   </button>
-                  <span style={docPathStyle} title={article.summary.slug}>
-                    {article.summary.kind === 'bundle'
-                      ? `${article.summary.slug}/draft.md`
-                      : article.summary.slug}
-                  </span>
-                  <span style={dirty ? unsavedBadgeStyle : savedBadgeStyle}>
-                    {dirty ? t('unsavedBadge') : t('savedBadge')}
-                  </span>
-                  {dirty && (
-                    <button
-                      type="button"
-                      disabled={busyAction !== null || syncConflict !== null}
-                      onClick={() => void saveCurrentDraft()}
-                      style={saveInlineBtnStyle}
-                    >
-                      {busyAction === 'save' ? t('saving') : t('save')}
+                  <span style={stepSepStyle}>/</span>
+                  <select
+                    aria-label="Switch draft"
+                    value={article.summary.slug}
+                    onChange={(event) => void openArticleInEditor(event.target.value)}
+                    style={titleSelectStyle}
+                  >
+                    {articles.map((item) => (
+                      <option key={item.slug} value={item.slug}>
+                        {item.title || item.slug}
+                      </option>
+                    ))}
+                  </select>
+                  {saveFailed ? (
+                    <button type="button" onClick={() => void flushDraftSave()} style={retrySaveBtnStyle}>
+                      保存失败，点击重试
                     </button>
+                  ) : (
+                    <span style={autoSaving || dirty ? savingTextStyle : savedTextStyle}>
+                      {autoSaving || dirty ? t('saving') : t('savedBadge')}
+                    </span>
                   )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                  <span style={monoMetaStyle}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  <span style={wordCountMetaStyle}>
                     {liveWordCount.toLocaleString()} {t('words')}
                   </span>
                   <button
                     type="button"
                     onClick={() => setSourceMode((prev) => !prev)}
-                    style={docBarBtnStyle}
+                    style={{ ...docBarBtnStyle, ...(sourceMode ? docBarBtnActiveStyle : {}) }}
                   >
                     {sourceMode ? t('readerMode') : t('sourceMode')}
                   </button>
@@ -916,6 +1204,14 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                   >
                     <IconArchive size={12} />
                     <span>{t('snapshot')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openArticleInPublish(article.summary.slug)}
+                    style={primaryBtnStyle}
+                  >
+                    <span>{t('goToPublish')}</span>
+                    <IconArrowRight size={12} />
                   </button>
                 </div>
               </div>
@@ -931,7 +1227,14 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                 busy={busyAction !== null}
                 onChange={(next) => {
                   setDraftText(next)
-                  setDirty(next !== article.content)
+                  draftTextRef.current = next
+                  const changed = next !== article.content
+                  setDirty(changed)
+                  dirtyRef.current = changed
+                  if (changed) scheduleDraftAutoSave()
+                }}
+                onBlur={() => {
+                  if (dirtyRef.current) void flushDraftSave()
                 }}
                 onConsumeFocusRange={() => {}}
                 onRequestSourceMode={() => setSourceMode(true)}
@@ -944,9 +1247,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           ) : (
             <div style={emptyEditorStateStyle}>
               <span>{t('emptyArticleHint')}</span>
-              <button type="button" onClick={() => setActiveView('catalog')} style={newBtnStyle}>
-                <IconGrid size={12} />
-                <span>{t('goToCatalog')}</span>
+              <button type="button" onClick={() => selectCreateStage('drafts')} style={primaryBtnStyle}>
+                {t('goToCatalog')}
               </button>
             </div>
           )}
@@ -968,7 +1270,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
             style={{
               ...splitterIndicatorStyle,
               backgroundColor: splitterDragging || splitterHovered
-                ? 'var(--dsw-alias-state-success-primary)'
+                ? 'var(--dsw-alias-brand-primary)'
                 : 'var(--dsw-alias-border-l3)',
             }}
           />
@@ -976,17 +1278,21 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
         <RightDock
           t={tr}
-          activeTab={dockTab}
-          onTabChange={setDockTab}
+          tabs={dockTabs}
+          activeTab={activeDockTab}
+          onTabChange={handleDockTabChange}
           width={dockWidth}
           onWidthChange={updateDockWidth}
+          secondaryTabId={inPublishStage ? 'assets' : 'snapshots'}
           sessionPane={(
             <SessionPane
               t={tr}
               slug={article?.summary.slug ?? null}
               title={article?.summary.title ?? null}
+              mode={inPublishStage ? 'publish' : 'writing'}
+              isEmptyDraft={emptyDraft}
               skills={skills}
-              selection={selection}
+              selection={inPublishStage ? null : selection}
               onClearSelection={() => setSelection(null)}
               pendingRequest={pendingRequest}
               onPendingConsumed={handlePendingConsumed}
@@ -998,20 +1304,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               renderSlot={renderSlot}
             />
           )}
-          productsPane={article && settings ? (
-            <RightPanel
+          secondaryPane={inPublishStage ? (
+            <AssetManagerPane
               t={tr}
-              embedded
-              articleKey={articleKey}
-              draftText={draftText}
-              activeTab={rightTab}
-              onTabChange={setRightTab}
               article={article}
               settings={settings}
-              wechatStyles={wechatStyles}
               busyAction={busyAction}
-              onRenderWechat={handleRenderWechat}
-              onSavePlatform={handleSavePlatform}
               onUploadAsset={handleUploadAsset}
               onImportExtraAsset={handleImportExtraAsset}
               onDeleteAsset={handleDeleteAsset}
@@ -1020,15 +1318,13 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               onNotify={notify}
             />
           ) : (
-            <div style={dockEmptyStyle}>选择底稿后查看平台成品与素材</div>
-          )}
-          snapshotsPane={(
             <SnapshotHistory
               t={tr}
               article={article}
               activeSnapshotId={activeSnapshotId}
+              diffMode={diffMode}
               busyAction={busyAction}
-              onSelectSnapshot={handleSelectSnapshot}
+              onToggleSnapshotDiff={handleToggleSnapshotDiff}
               onRollbackSnapshot={handleRollback}
             />
           )}
@@ -1041,15 +1337,61 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
             flex: 1,
             minHeight: 0,
             minWidth: 0,
-            display: activeView === 'knowledge' ? 'flex' : 'none',
+            display: domain === 'knowledge' ? 'flex' : 'none',
           }}
         >
           <KnowledgeStudio
             t={tr}
             vaultRefreshKey={vaultRefreshKey}
+            activeSubTab={knowledgeStage}
+            onSubTabChange={setKnowledgeStage}
             onOpenDraftInStudio={(created) => void handleOpenDraftFromKnowledge(created)}
+            onCreateTopicFromDoc={handleCreateTopicFromKnowledge}
             onNotify={notify}
           />
+        </div>
+      )}
+
+      {creatingTitle !== null && (
+        <div
+          style={modalMaskStyle}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setCreatingTitle(null)
+          }}
+        >
+          <div style={modalCardStyle} role="dialog" aria-modal="true" aria-label={t('newDraftModalTitle')}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 15 }}>{t('newDraftModalTitle')}</strong>
+              <button type="button" onClick={() => setCreatingTitle(null)} style={iconBtnStyle} aria-label={t('close')}>
+                ×
+              </button>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              value={creatingTitle}
+              onChange={(event) => setCreatingTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void handleCreateArticle()
+                if (event.key === 'Escape') setCreatingTitle(null)
+              }}
+              placeholder={t('createPlaceholder')}
+              style={modalInputStyle}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" onClick={() => setCreatingTitle(null)} style={docBarBtnStyle}>
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null || !creatingTitle.trim()}
+                onClick={() => void handleCreateArticle()}
+                style={primaryBtnStyle}
+              >
+                {t('newDraftSubmit')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1060,6 +1402,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           onClose={() => setShowSettings(false)}
         />
       )}
+
+      <FloatingToast toast={toast} onClose={() => setToast(null)} closeLabel={t('close')} />
     </div>
   )
 }
@@ -1076,31 +1420,25 @@ const pageShellStyle: CSSProperties = {
 }
 
 const globalHeaderStyle: CSSProperties = {
+  height: 44,
   display: 'flex',
   justifyContent: 'space-between',
   alignItems: 'center',
-  padding: '8px 16px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  padding: '0 20px',
+  borderBottom: '1px solid var(--dsw-alias-border-l1)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   flexShrink: 0,
+  gap: 12,
 }
 
-const pluginPillStyle: CSSProperties = {
-  padding: '3px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, var(--dsw-alias-bg-layer-2))',
-  color: 'var(--dsw-alias-state-success-primary)',
-  fontSize: 12,
+const brandTitleStyle: CSSProperties = {
+  fontSize: 14,
   fontWeight: 600,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  color: 'var(--dsw-alias-label-primary)',
+  whiteSpace: 'nowrap',
 }
 
-const headerSubtitleStyle: CSSProperties = {
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-secondary)',
-}
-
-const viewSwitcherWrapStyle: CSSProperties = {
+const domainSwitcherWrapStyle: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   padding: 2,
@@ -1110,25 +1448,95 @@ const viewSwitcherWrapStyle: CSSProperties = {
   gap: 2,
 }
 
-const viewSwitcherBtnStyle: CSSProperties = {
+const domainBtnStyle: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
-  gap: 5,
-  padding: '4px 12px',
+  gap: 6,
+  padding: '4px 18px',
   borderRadius: 'var(--dsw-radius-sm)',
   border: 'none',
   backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
+  fontSize: 12.5,
   fontWeight: 500,
   cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }
 
-const viewSwitcherBtnActiveStyle: CSSProperties = {
+const domainBtnActiveStyle: CSSProperties = {
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
   color: 'var(--dsw-alias-label-primary)',
   fontWeight: 600,
   boxShadow: 'var(--dsw-elevation-panel)',
+}
+
+const secondaryHeaderBtnStyle: CSSProperties = {
+  padding: '4px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const subnavBarStyle: CSSProperties = {
+  height: 40,
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  padding: '0 20px',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  flexShrink: 0,
+  gap: 12,
+}
+
+const subnavTabsStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  height: '100%',
+}
+
+const subnavTabBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: '100%',
+  padding: '0 12px',
+  borderTop: 'none',
+  borderLeft: 'none',
+  borderRight: 'none',
+  borderBottomWidth: 2,
+  borderBottomStyle: 'solid',
+  borderBottomColor: 'transparent',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 13,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const subnavTabBtnActiveStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-primary)',
+  fontWeight: 600,
+  borderBottomColor: 'var(--dsw-alias-brand-primary)',
+}
+
+const subnavCountStyle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+}
+
+const stepSepStyle: CSSProperties = {
+  color: 'var(--dsw-alias-border-l3)',
+  fontSize: 12,
+  userSelect: 'none',
 }
 
 const syncConflictBarStyle: CSSProperties = {
@@ -1137,22 +1545,11 @@ const syncConflictBarStyle: CSSProperties = {
   alignItems: 'center',
   gap: 12,
   flexShrink: 0,
-  padding: '8px 16px',
+  padding: '8px 20px',
   fontSize: 12,
   borderBottom: '1px solid var(--dsw-alias-border-l1)',
   backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, var(--dsw-alias-bg-layer-2))',
   color: 'var(--dsw-alias-state-warn-primary)',
-}
-
-const dockEmptyStyle: CSSProperties = {
-  flex: 1,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  padding: 18,
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-tertiary)',
-  textAlign: 'center',
 }
 
 const iconBtnStyle: CSSProperties = {
@@ -1168,17 +1565,7 @@ const iconBtnStyle: CSSProperties = {
   cursor: 'pointer',
 }
 
-const noticeBarStyle: CSSProperties = {
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-  padding: '6px 16px',
-  fontSize: 12,
-  borderBottom: '1px solid var(--dsw-alias-border-l1)',
-  flexShrink: 0,
-}
-
-const editorTwoColStyle: CSSProperties = {
+const workspaceSplitStyle: CSSProperties = {
   flex: 1,
   display: 'flex',
   minHeight: 0,
@@ -1186,27 +1573,118 @@ const editorTwoColStyle: CSSProperties = {
   overflow: 'hidden',
 }
 
-const newBtnStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  padding: '4px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: 'none',
-  backgroundColor: 'var(--dsw-alias-state-success-primary)',
-  color: 'var(--dsw-alias-label-primary-foreground)',
-  fontSize: 11,
-  fontWeight: 600,
-  cursor: 'pointer',
-}
-
-const editorColStyle: CSSProperties = {
+const primaryColStyle: CSSProperties = {
   flex: 1,
   display: 'flex',
   flexDirection: 'column',
   minWidth: 360,
   minHeight: 0,
   overflow: 'hidden',
+}
+
+const docTopBarStyle: CSSProperties = {
+  height: 44,
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: 10,
+  padding: '0 20px',
+  borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  flexShrink: 0,
+}
+
+const breadcrumbBackBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '4px 6px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'transparent',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12.5,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const titleSelectStyle: CSSProperties = {
+  maxWidth: 340,
+  padding: '4px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 13,
+  fontWeight: 600,
+  outline: 'none',
+}
+
+const savedTextStyle: CSSProperties = {
+  fontSize: 11.5,
+  color: 'var(--dsw-alias-label-tertiary)',
+  whiteSpace: 'nowrap',
+}
+
+const savingTextStyle: CSSProperties = {
+  fontSize: 11.5,
+  color: 'var(--dsw-alias-brand-primary)',
+  whiteSpace: 'nowrap',
+}
+
+const retrySaveBtnStyle: CSSProperties = {
+  padding: '2px 7px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent)',
+  color: 'var(--dsw-alias-state-error-primary)',
+  fontSize: 11.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const wordCountMetaStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-tertiary)',
+  whiteSpace: 'nowrap',
+}
+
+const docBarBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '5px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+const docBarBtnActiveStyle: CSSProperties = {
+  borderColor: 'var(--dsw-alias-brand-primary)',
+  color: 'var(--dsw-alias-brand-primary)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-layer-1))',
+}
+
+const primaryBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '6px 13px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: 'none',
+  backgroundColor: 'var(--dsw-alias-brand-primary)',
+  color: 'var(--dsw-alias-label-primary-foreground)',
+  fontSize: 12.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
 }
 
 const emptyEditorStateStyle: CSSProperties = {
@@ -1238,84 +1716,40 @@ const splitterIndicatorStyle: CSSProperties = {
   transition: 'background-color 120ms ease',
 }
 
-const docTopBarStyle: CSSProperties = {
+const modalMaskStyle: CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  backgroundColor: 'rgba(10, 14, 22, 0.42)',
   display: 'flex',
-  justifyContent: 'space-between',
   alignItems: 'center',
-  gap: 10,
-  padding: '9px 18px',
-  borderBottom: '1px solid var(--dsw-alias-border-l2)',
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  flexShrink: 0,
+  justifyContent: 'center',
+  zIndex: 55,
+  padding: 16,
 }
 
-const docPathStyle: CSSProperties = {
-  fontSize: 12,
-  color: 'var(--dsw-alias-label-secondary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-}
-
-const savedBadgeStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-  color: 'var(--dsw-alias-state-success-primary)',
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-}
-
-const unsavedBadgeStyle: CSSProperties = {
-  padding: '2px 7px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
-  color: 'var(--dsw-alias-state-warn-primary)',
-  fontSize: 11,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-}
-
-const saveInlineBtnStyle: CSSProperties = {
-  padding: '3px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: 'none',
-  backgroundColor: 'var(--dsw-alias-state-success-primary)',
-  color: 'var(--dsw-alias-label-primary-foreground)',
-  fontSize: 11,
-  fontWeight: 600,
-  cursor: 'pointer',
-}
-
-const docBarBtnStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  padding: '4px 9px',
-  borderRadius: 'var(--dsw-radius-sm)',
+const modalCardStyle: CSSProperties = {
+  width: 420,
+  maxWidth: '100%',
+  borderRadius: 'var(--dsw-radius-lg)',
   border: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  boxShadow: 'var(--dsw-elevation-overlay)',
+  padding: '18px 20px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 14,
+}
+
+const modalInputStyle: CSSProperties = {
+  width: '100%',
+  padding: '10px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
   color: 'var(--dsw-alias-label-primary)',
-  fontSize: 11,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const monoMetaStyle: CSSProperties = {
-  fontSize: 11,
-  color: 'var(--dsw-alias-label-tertiary)',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-}
-
-const ghostBtnStyle: CSSProperties = {
-  padding: '3px 7px',
-  border: 'none',
-  backgroundColor: 'transparent',
-  color: 'inherit',
-  fontSize: 12,
-  cursor: 'pointer',
+  fontSize: 14,
+  outline: 'none',
+  boxSizing: 'border-box',
 }
 
 const centerMessageStyle: CSSProperties = {

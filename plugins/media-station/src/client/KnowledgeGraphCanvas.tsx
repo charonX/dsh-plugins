@@ -23,6 +23,7 @@ export interface KnowledgeGraphCanvasProps {
   readonly meGraph?: MeGraphData
   readonly onOpenDoc: (vaultPath: string) => void
   readonly onDraftFromDoc: (vaultPath: string, title?: string) => void
+  readonly onTopicFromDoc?: (vaultPath: string, title?: string) => void
 }
 
 interface SimNode extends CombinedGraphNode {
@@ -642,7 +643,7 @@ export function KnowledgeGraphCanvas(props: KnowledgeGraphCanvasProps): ReactEle
                 checked={includeMe}
                 onChange={(e) => setIncludeMe(e.target.checked)}
               />
-              <span>包含 25_Me 个人层</span>
+              <span>包含个人观察</span>
             </label>
           )}
 
@@ -660,7 +661,7 @@ export function KnowledgeGraphCanvas(props: KnowledgeGraphCanvasProps): ReactEle
 
         <div ref={containerRef} style={canvasContainerStyle}>
           {model.nodes.length === 0 ? (
-            <div style={emptyCanvasStyle}>当前知识库 20_Wiki 暂无可绘制的图谱节点。</div>
+            <div style={emptyCanvasStyle}>当前知识库暂无可绘制的图谱节点。</div>
           ) : (
             <canvas
               ref={canvasRef}
@@ -766,12 +767,12 @@ export function KnowledgeGraphCanvas(props: KnowledgeGraphCanvasProps): ReactEle
           <div style={canvasLegendStyle}>
             <span style={legendItemStyle}>
               <span style={{ ...legendCircleStyle, backgroundColor: 'var(--dsw-alias-brand-primary)' }} />
-              <span>20_Wiki 节点 ({props.graph.nodes.length})</span>
+              <span>概念节点 ({props.graph.nodes.length})</span>
             </span>
             {hasMeNodes && includeMe && (
               <span style={legendItemStyle}>
                 <span style={legendDiamondStyle} />
-                <span>25_Me 个人卡 ({props.meGraph?.nodes.length ?? 0})</span>
+                <span>个人观察 ({props.meGraph?.nodes.length ?? 0})</span>
               </span>
             )}
             <span style={legendMetaStyle}>
@@ -839,6 +840,16 @@ export function KnowledgeGraphCanvas(props: KnowledgeGraphCanvasProps): ReactEle
                     <IconLink size={12} />
                     <span>在文档中打开</span>
                   </button>
+                  {props.onTopicFromDoc && (
+                    <button
+                      type="button"
+                      onClick={() => props.onTopicFromDoc?.(selectedNode.vaultPath, selectedNode.title)}
+                      style={secondaryActionBtnStyle}
+                    >
+                      <IconTarget size={12} />
+                      <span>转为选题</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => props.onDraftFromDoc(selectedNode.vaultPath, selectedNode.title)}

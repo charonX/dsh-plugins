@@ -94,3 +94,11 @@ export function formatShortTimestamp(iso: string): string {
   const mi = String(date.getMinutes()).padStart(2, '0')
   return `${mm}/${dd} ${hh}:${mi}`
 }
+
+export function isEmptyDraftContent(content: string): boolean {
+  const stripped = content
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '')
+    .replace(/^#\s+.*$/mu, '')
+    .trim()
+  return stripped.length < 24
+}
