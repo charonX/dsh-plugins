@@ -18,5 +18,6 @@ export function buildPrompt(
     lines.push('选中内容：')
     lines.push(selection.text.split(/\r?\n/).map((line) => `> ${line}`).join('\n'))
   }
+  lines.push('如果本轮拆出多个候选选题，用 media_station_save_topics 存入选题库（source 记当前底稿）。')
   return lines.join('\n')
 }

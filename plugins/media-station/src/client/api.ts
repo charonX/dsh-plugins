@@ -12,9 +12,14 @@ import type {
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
+  PromoteTopicResult,
   SearchScope,
   SnapshotSource,
   SyncVaultIndexResult,
+  TopicDetail,
+  TopicInput,
+  TopicPatch,
+  TopicSummary,
   TriageInboxRequest,
   VaultDocumentDetail,
   VaultLintBundle,
@@ -64,6 +69,27 @@ export const mediaApi = {
 
   createArticle: (title: string, content?: string): Promise<ArticleDetail> =>
     requestJson('/api/articles', { method: 'POST', body: JSON.stringify({ title, content }) }),
+
+  listTopics: (): Promise<{ topics: TopicSummary[] }> =>
+    requestJson('/api/topics', { method: 'GET' }),
+
+  getTopic: (id: string): Promise<TopicDetail> =>
+    requestJson(`/api/topics/${encodeURIComponent(id)}`, { method: 'GET' }),
+
+  createTopic: (input: TopicInput): Promise<TopicDetail> =>
+    requestJson('/api/topics', { method: 'POST', body: JSON.stringify(input) }),
+
+  updateTopic: (id: string, patch: TopicPatch): Promise<TopicDetail> =>
+    requestJson(`/api/topics/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteTopic: (id: string): Promise<{ ok: boolean }> =>
+    requestJson(`/api/topics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  promoteTopic: (id: string): Promise<PromoteTopicResult> =>
+    requestJson(`/api/topics/${encodeURIComponent(id)}/promote`, { method: 'POST', body: '{}' }),
 
   getArticleSession: (slug: string, signal?: AbortSignal): Promise<ArticleSessionInfo> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/session`, { method: 'GET', signal }),

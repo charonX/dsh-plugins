@@ -1,4 +1,4 @@
-import type { ArticleSummary, PlatformId } from './api.js'
+import type { ArticleSummary, PlatformId, TopicSummary } from './api.js'
 
 export const DOCK_DEFAULT_WIDTH = 560
 export const DOCK_EXPANDED_WIDTH = 700
@@ -38,6 +38,22 @@ export function filterDraftArticles(
   return articles.filter(
     (item) => item.slug.toLowerCase().includes(q) || item.title.toLowerCase().includes(q),
   )
+}
+
+export function filterTopics(
+  topics: readonly TopicSummary[],
+  query: string,
+): TopicSummary[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return [...topics]
+  return topics.filter((item) => [
+    item.title,
+    item.source,
+    item.angle,
+    item.audience,
+    item.excerpt,
+    item.tags.join(' '),
+  ].some((field) => field.toLowerCase().includes(q)))
 }
 
 export function getArticlePlatformBadges(

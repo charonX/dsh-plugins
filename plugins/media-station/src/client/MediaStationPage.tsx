@@ -41,6 +41,7 @@ import {
   IconGrid,
   IconPen,
   IconSettings,
+  IconTarget,
 } from './Icons.tsx'
 import { KnowledgeStudio } from './KnowledgeStudio.tsx'
 import type { MessageKey, Translate } from './locales.ts'
@@ -49,6 +50,7 @@ import { RightPanel, type RightTab } from './RightPanel.tsx'
 import { SessionPane, type SessionQuickRequest } from './SessionPane.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { SnapshotHistory } from './SnapshotHistory.tsx'
+import { TopicBoard } from './TopicBoard.tsx'
 import type { MediaStationSessionClient } from './sessionClient.ts'
 
 export interface MediaStationPageInjected {
@@ -98,7 +100,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
   const [sessionReloadKey, setSessionReloadKey] = useState(0)
 
-  const [activeView, setActiveView] = useState<'catalog' | 'editor' | 'knowledge'>('catalog')
+  const [activeView, setActiveView] = useState<'catalog' | 'editor' | 'knowledge' | 'topics'>('catalog')
+  const [topicsMounted, setTopicsMounted] = useState(false)
   const [knowledgeMounted, setKnowledgeMounted] = useState(false)
   const [vaultRefreshKey, setVaultRefreshKey] = useState(0)
   const [dockWidth, setDockWidth] = useState<number>(() => readStoredDockWidth())
@@ -667,6 +670,27 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setActiveView('editor')
   }, [dirty, refreshArticleList])
 
+  const handlePromotedTopicArticle = useCallback(async (created: ArticleDetail): Promise<void> => {
+    await refreshArticleList()
+    if (dirty) {
+      const ok = window.confirm('创作台当前有未保存改动，打开新草稿将丢弃未保存内容，是否继续？')
+      if (!ok) return
+    }
+    const normalized = normalizeLineEndings(created.content)
+    setArticle({ ...created, content: normalized })
+    setActiveSlug(created.summary.slug)
+    setArticleKey((k) => k + 1)
+    setDraftText(normalized)
+    setDirty(false)
+    setDiffMode(false)
+    setSelection(null)
+    setSyncConflict(null)
+    setActiveSnapshotId(created.snapshots[0]?.id ?? null)
+    setPendingRequest({ id: Date.now(), skillId: 'interview-writing', topic: created.summary.title })
+    setDockTab('session')
+    setActiveView('editor')
+  }, [dirty, refreshArticleList])
+
   if (loading) {
     return <div style={centerMessageStyle}>{t('loadingWorkbench')}</div>
   }
@@ -679,6 +703,22 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           <span style={headerSubtitleStyle}>{t('headerSubtitle')}</span>
         </div>
         <div style={viewSwitcherWrapStyle} role="tablist" aria-label="Workspace view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'topics'}
+            onClick={() => {
+              setTopicsMounted(true)
+              setActiveView('topics')
+            }}
+            style={{
+              ...viewSwitcherBtnStyle,
+              ...(activeView === 'topics' ? viewSwitcherBtnActiveStyle : {}),
+            }}
+          >
+            <IconTarget size={12} />
+            <span>{t('viewTopics')}</span>
+          </button>
           <button
             type="button"
             role="tab"
@@ -793,6 +833,26 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           onMigrateLegacy={handleMigrateLegacy}
           busyAction={busyAction}
         />
+      )}
+
+      {topicsMounted && (
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            display: activeView === 'topics' ? 'flex' : 'none',
+          }}
+        >
+          <TopicBoard
+            active={activeView === 'topics'}
+            topicsDir={settings?.topicsDir ?? null}
+            onOpenArticle={(slug) => openArticle(slug)}
+            onPromoted={handlePromotedTopicArticle}
+            onNotify={notify}
+            t={tr}
+          />
+        </div>
       )}
 
       <div

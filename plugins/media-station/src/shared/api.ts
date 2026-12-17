@@ -113,6 +113,51 @@ export interface ArticleDetail {
   platforms: PlatformOutputs
 }
 
+export type TopicStatus = 'candidate' | 'planned' | 'drafted' | 'archived'
+
+export interface TopicSummary {
+  id: string
+  title: string
+  status: TopicStatus
+  source: string
+  angle: string
+  audience: string
+  tags: string[]
+  articleSlug: string | null
+  excerpt: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface TopicDetail extends TopicSummary {
+  body: string
+}
+
+export interface TopicInput {
+  title: string
+  status?: TopicStatus
+  source?: string
+  angle?: string
+  audience?: string
+  tags?: string[]
+  body?: string
+}
+
+export interface TopicPatch {
+  title?: string
+  status?: TopicStatus
+  source?: string
+  angle?: string
+  audience?: string
+  tags?: string[]
+  body?: string
+}
+
+export interface PromoteTopicResult {
+  topic: TopicDetail
+  article: ArticleDetail
+}
+
 export interface ImageGenSettingsView {
   enabled: boolean
   provider: ImageGenProvider
@@ -127,6 +172,7 @@ export interface ImageGenSettingsView {
 export interface MediaStationSettingsView {
   vaultDir: string
   draftsDir: string
+  topicsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
   imageGen: ImageGenSettingsView
