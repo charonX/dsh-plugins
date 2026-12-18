@@ -72,6 +72,14 @@ describe('media-station agent tools', () => {
     expect(root).toBeTruthy()
 
     await tool(tools, 'media_station_save_platform_copy').execute(
+      { platform: 'wechat', content: '<section><p><span leaf="">公众号精排。</span></p></section>', styleId: 'editorial-ink', paletteId: 'ink-classic' },
+      { agent: { id: 'sess-1' } } as never,
+    )
+    const afterWechat = articles.getArticle(created.summary.slug)
+    expect(afterWechat.platforms.wechatHtml).toContain('公众号精排')
+    expect(afterWechat.platforms.wechatMeta?.styleId).toBe('editorial-ink')
+
+    await tool(tools, 'media_station_save_platform_copy').execute(
       { platform: 'xiaohongshu', content: '平台文案' },
       { agent: { id: 'sess-1' } } as never,
     )

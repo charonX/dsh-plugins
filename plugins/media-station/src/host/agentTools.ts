@@ -1,15 +1,17 @@
 import { existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { PlatformId } from '../shared/api.js'
+import type { StyleStore } from '../styles/styleStore.js'
 import type { ArticleStore } from './articles.js'
 import type { SessionBindingStore } from './sessionBinding.js'
 import type { TopicStore } from './topics.js'
-import type { PlatformId } from '../shared/api.js'
 
 export interface MediaStationToolDeps {
   readonly articles: ArticleStore
   readonly topics: TopicStore
   readonly bindings: SessionBindingStore
+  readonly styles?: StyleStore
   readonly getHomeRoot: () => string | null
 }
 
@@ -64,6 +66,9 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
           ...(existsSync(interviewPath) ? [`interview: ${displayPath(deps, interviewPath)}`] : []),
           `platforms: ${displayPath(deps, join(bundleDir, 'platforms'))}`,
           `assets: ${displayPath(deps, join(bundleDir, 'assets'))}`,
+          `cards: ${displayPath(deps, join(bundleDir, 'cards'))}`,
+          ...(article.assets.length > 0 ? [`assetFiles: ${article.assets.map((a) => a.name).join(', ')}`] : []),
+          ...(deps.styles ? [`styles: ${displayPath(deps, deps.styles.getStylesDir())}`] : []),
         ]
         return Promise.resolve(lines.join('\n'))
       },
@@ -97,6 +102,8 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       parameters: {
         platform: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
         content: { type: 'string', required: true, description: 'The complete platform output content.' },
+        styleId: { type: 'string', description: 'Optional style id used for wechat HTML formatting.' },
+        paletteId: { type: 'string', description: 'Optional palette id used for wechat HTML formatting.' },
       },
       output: {
         schema: { type: 'string' },
@@ -108,8 +115,43 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
           throw new Error('media-station: platform must be wechat, xiaohongshu or wechat-tuwen')
         }
         const platform = args.platform as PlatformId
-        deps.articles.savePlatformOutput(slug, platform, args.content)
+        deps.articles.savePlatformOutput(
+          slug,
+          platform,
+          args.content,
+          args.styleId ? { styleId: args.styleId, paletteId: args.paletteId } : undefined,
+        )
         return Promise.resolve(`saved ${platform} output for ${slug}`)
+      },
+    }),
+    defineTool({
+      name: 'media_station_list_styles',
+      host: 'independent',
+      description: 'List available visual design style packs from 99_System/Styles/ with supported targets (wechat, cards), palettes, and directory paths.',
+      parameters: {},
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      isConcurrencySafe: () => true,
+      execute: () => {
+        if (!deps.styles) {
+          return Promise.resolve('styles store not configured')
+        }
+        const packs = deps.styles.listStylePacks()
+        if (packs.length === 0) {
+          return Promise.resolve(`no styles in ${displayPath(deps, deps.styles.getStylesDir())}`)
+        }
+        const dirDisplay = displayPath(deps, deps.styles.getStylesDir())
+        const lines = packs.map((pack) => [
+          `style: ${pack.id} (${pack.name})`,
+          `family: ${pack.family}`,
+          `dir: ${dirDisplay}/${pack.id}`,
+          `palettes: ${pack.palettes.map((p) => `${p.id}[${p.name}]`).join(', ')} (default: ${pack.defaultPalette})`,
+          `targets: ${[pack.targets.wechat?.enabled ? 'wechat' : null, pack.targets.cards?.enabled ? 'cards' : null].filter(Boolean).join(', ')}`,
+          `scenes: ${pack.tags.scenes.join(', ')}`,
+        ].join('\n'))
+        return Promise.resolve(lines.join('\n---\n'))
       },
     }),
     defineTool({

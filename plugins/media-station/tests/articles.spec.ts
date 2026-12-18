@@ -19,7 +19,7 @@ afterEach(() => {
 })
 
 describe('ArticleStore', () => {
-  it('creates bundle articles, records snapshots, syncs wechat html, and rolls back safely', () => {
+  it('creates bundle articles, persists platforms/wechat.html without overwriting on draft edits, and rolls back safely', () => {
     const root = makeTempDir()
     const store = new ArticleStore({
       getDraftsDir: () => root,
@@ -30,8 +30,14 @@ describe('ArticleStore', () => {
     const created = store.createArticle('我的第一篇文章', '# 我的第一篇文章\n\n第一版正文。')
     expect(created.summary.kind).toBe('bundle')
     expect(created.summary.title).toBe('我的第一篇文章')
+    expect(created.platforms.wechatHtml).toBe('')
 
-    store.savePlatformOutput(created.summary.slug, 'wechat', '<p>old</p>', 'minimal')
+    store.savePlatformOutput(
+      created.summary.slug,
+      'wechat',
+      '<section><p><span leaf="">精排公众号正文。</span></p></section>',
+      { styleId: 'editorial-ink', paletteId: 'ink-classic' },
+    )
 
     const edited = store.saveDraft(created.summary.slug, '# 我的第一篇文章\n\n第二版正文。', {
       snapshotLabel: '选区改写前',
@@ -40,13 +46,14 @@ describe('ArticleStore', () => {
     expect(edited.snapshots.length).toBe(1)
     expect(edited.snapshots[0]!.content).toContain('第一版正文')
     expect(edited.content).toContain('第二版正文')
-    expect(edited.platforms.wechatHtml).toContain('第二版正文')
-    expect(edited.platforms.wechatHtml).not.toContain('第一版正文')
+    expect(edited.platforms.wechatHtml).toContain('精排公众号正文')
+    expect(edited.platforms.wechatMeta?.styleId).toBe('editorial-ink')
+    expect(edited.platforms.wechatMeta?.paletteId).toBe('ink-classic')
 
     const rolled = store.rollbackSnapshot(created.summary.slug, edited.snapshots[0]!.id)
     expect(rolled.content).toContain('第一版正文')
     expect(rolled.snapshots.length).toBe(2)
-    expect(rolled.platforms.wechatHtml).toContain('第一版正文')
+    expect(rolled.platforms.wechatHtml).toContain('精排公众号正文')
   })
 
   it('lists legacy markdown files and migrates them into article bundles', () => {

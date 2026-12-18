@@ -16,20 +16,23 @@ import type {
   ArticleDetail,
   ArticleSummary,
   AssetInfo,
+  CardChannel,
+  CardDeckMeta,
+  CardDeckState,
+  CardImageInfo,
   DraftSnapshot,
   PlatformId,
   PlatformOutputs,
   SkillRunRecord,
   SnapshotSource,
-  WechatStyleId,
+  WechatPlatformMeta,
 } from '../shared/api.js'
-import { renderWechatHtml } from '../shared/wechatHtml.js'
 import { normalizeLineEndings } from '../shared/draftBlocks.js'
 import { extractFrontmatter } from '../vault/frontmatter.js'
 import { MediaStationError } from './errors.js'
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
-const VALID_WECHAT_STYLES = new Set<WechatStyleId>(['warm', 'minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
+const VALID_CARD_CHANNELS = new Set<CardChannel>(['wechat-cover', 'xiaohongshu', 'wechat-tuwen'])
 
 function assertSafeName(name: string, label: string): string {
   const trimmed = name.trim()
@@ -348,11 +351,12 @@ export class ArticleStore {
         latestAiCheck: null,
         latestSkillRuns: [],
         platforms: {
-          wechatStyleId: 'warm',
-          wechatHtml: renderWechatHtml(content, { styleId: 'warm' }),
+          wechatHtml: '',
+          wechatMeta: null,
           xiaohongshu: '',
           wechatTuwen: '',
         },
+        cards: this.emptyCardsState(),
       }
     }
 
@@ -362,7 +366,8 @@ export class ArticleStore {
     const extraAssets = this.scanExtraAssets()
     const latestAiCheck = this.readLatestAiCheck(entry.dirPath)
     const latestSkillRuns = this.readSkillRuns(entry.dirPath)
-    const platforms = this.readPlatforms(entry.dirPath, content)
+    const platforms = this.readPlatforms(entry.dirPath)
+    const cards = this.readCards(entry.slug, entry.dirPath)
 
     return {
       summary,
@@ -373,15 +378,8 @@ export class ArticleStore {
       latestAiCheck,
       latestSkillRuns,
       platforms,
+      cards,
     }
-  }
-
-  private syncWechatHtmlIfPresent(dirPath: string, content: string): void {
-    const platformsDir = join(dirPath, 'platforms')
-    const htmlPath = join(platformsDir, 'wechat.html')
-    if (!existsSync(htmlPath)) return
-    const styleId = this.readWechatStyleId(dirPath)
-    writeFileSync(htmlPath, renderWechatHtml(content, { styleId }), 'utf8')
   }
 
   saveDraft(
@@ -398,7 +396,6 @@ export class ArticleStore {
       const bundle = this.ensureBundle(slug)
       this.writeSnapshot(bundle.dirPath, previousContent, options.snapshotLabel, options.snapshotSource ?? 'manual')
       writeFileSync(bundle.draftPath, normalizedNew, 'utf8')
-      this.syncWechatHtmlIfPresent(bundle.dirPath, normalizedNew)
       this.draftBaseline.set(bundle.slug, normalizedNew)
       return this.getArticle(bundle.slug)
     }
@@ -407,9 +404,6 @@ export class ArticleStore {
       this.writeSnapshot(entry.dirPath, previousContent, '外部修改备份', 'agent')
     }
     writeFileSync(entry.draftPath, normalizedNew, 'utf8')
-    if (entry.kind === 'bundle') {
-      this.syncWechatHtmlIfPresent(entry.dirPath, normalizedNew)
-    }
     this.draftBaseline.set(entry.slug, normalizedNew)
     return this.getArticle(entry.slug)
   }
@@ -426,7 +420,6 @@ export class ArticleStore {
     if (baseline !== content) {
       this.writeSnapshot(entry.dirPath, baseline, '会话修改前', 'agent')
       this.draftBaseline.set(entry.slug, content)
-      this.syncWechatHtmlIfPresent(entry.dirPath, content)
     }
     return this.getArticle(entry.slug)
   }
@@ -458,7 +451,6 @@ export class ArticleStore {
     const current = readFileSync(bundle.draftPath, 'utf8')
     this.writeSnapshot(bundle.dirPath, current, `回滚前自动备份（目标：${snap.label}）`, 'rollback')
     writeFileSync(bundle.draftPath, snap.content, 'utf8')
-    this.syncWechatHtmlIfPresent(bundle.dirPath, snap.content)
     this.draftBaseline.set(bundle.slug, normalizeLineEndings(snap.content))
     return this.getArticle(bundle.slug)
   }
@@ -467,14 +459,19 @@ export class ArticleStore {
     slug: string,
     platform: PlatformId,
     content: string,
-    wechatStyleId?: WechatStyleId,
+    wechatMeta?: { styleId?: string; paletteId?: string },
   ): ArticleDetail {
     const bundle = this.ensureBundle(slug)
     const platformsDir = join(bundle.dirPath, 'platforms')
     if (platform === 'wechat') {
       writeFileSync(join(platformsDir, 'wechat.html'), content, 'utf8')
-      if (wechatStyleId) {
-        writeFileSync(join(platformsDir, 'wechat-style.txt'), wechatStyleId, 'utf8')
+      if (wechatMeta?.styleId) {
+        const meta: WechatPlatformMeta = {
+          styleId: wechatMeta.styleId,
+          paletteId: wechatMeta.paletteId ?? '',
+          updatedAt: new Date().toISOString(),
+        }
+        writeFileSync(join(platformsDir, 'wechat-meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
       }
     } else if (platform === 'xiaohongshu') {
       writeFileSync(join(platformsDir, 'xiaohongshu.md'), content, 'utf8')
@@ -737,21 +734,173 @@ export class ArticleStore {
     }
   }
 
-  private readWechatStyleId(dirPath: string): WechatStyleId {
-    const styleFile = join(dirPath, 'platforms', 'wechat-style.txt')
-    const rawStyle = existsSync(styleFile) ? readFileSync(styleFile, 'utf8').trim() : 'warm'
-    return VALID_WECHAT_STYLES.has(rawStyle as WechatStyleId) ? (rawStyle as WechatStyleId) : 'warm'
+  private assertValidCardChannel(channel: string): CardChannel {
+    if (!VALID_CARD_CHANNELS.has(channel as CardChannel)) {
+      throw new MediaStationError(400, 'INVALID_CARD_CHANNEL', `Invalid card channel "${channel}"`)
+    }
+    return channel as CardChannel
   }
 
-  private readPlatforms(dirPath: string, content: string): PlatformOutputs {
+  getCardDeckDirectory(slug: string, channel: string, options?: { createIfMissing?: boolean }): string {
+    const safeChannel = this.assertValidCardChannel(channel)
+    const bundle = this.ensureBundle(slug)
+    const cardsDir = assertInside(bundle.dirPath, join(bundle.dirPath, 'cards', safeChannel))
+    if (options?.createIfMissing) {
+      mkdirSync(cardsDir, { recursive: true })
+    }
+    return cardsDir
+  }
+
+  writeCardMeta(slug: string, channel: string, meta: { styleId: string; paletteId: string }): void {
+    const deckDir = this.getCardDeckDirectory(slug, channel, { createIfMissing: true })
+    const payload: CardDeckMeta = {
+      styleId: meta.styleId,
+      paletteId: meta.paletteId,
+      updatedAt: new Date().toISOString(),
+    }
+    writeFileSync(join(deckDir, 'meta.json'), `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  }
+
+  recordWechatValidated(slug: string): void {
+    const entry = this.resolveArticleEntry(slug)
+    if (entry.kind !== 'bundle') return
+    const platformsDir = join(entry.dirPath, 'platforms')
+    const metaPath = join(platformsDir, 'wechat-meta.json')
+    const existing = this.readWechatMeta(entry.dirPath)
+    if (!existing && !existsSync(join(platformsDir, 'wechat.html'))) return
+    mkdirSync(platformsDir, { recursive: true })
+    const payload: WechatPlatformMeta = {
+      styleId: existing?.styleId ?? '',
+      paletteId: existing?.paletteId ?? '',
+      updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+      validatedAt: new Date().toISOString(),
+    }
+    writeFileSync(metaPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  }
+
+  resolveCardOutputImagePath(slug: string, channel: string, filename: string): string {
+    const safeChannel = this.assertValidCardChannel(channel)
+    const entry = this.resolveArticleEntry(slug)
+    if (entry.kind !== 'bundle') {
+      throw new MediaStationError(404, 'CARD_IMAGE_NOT_FOUND', 'Card image not found')
+    }
+    const safeName = assertSafeName(filename, 'card image')
+    assertImageExtension(safeName)
+    const outputDir = join(entry.dirPath, 'cards', safeChannel, 'output')
+    const target = assertInside(outputDir, join(outputDir, safeName))
+    if (!existsSync(target) || !statSync(target).isFile()) {
+      throw new MediaStationError(404, 'CARD_IMAGE_NOT_FOUND', `Card image "${filename}" not found`)
+    }
+    return assertRealInside(outputDir, target)
+  }
+
+  promoteCardImageAsCover(slug: string, channel: string, filename: string): { asset: AssetInfo; slug: string } {
+    const srcPath = this.resolveCardOutputImagePath(slug, channel, filename)
+    const buf = readFileSync(srcPath)
+    const ext = extname(srcPath).toLowerCase() || '.png'
+    const baseName = `cover-${sanitizeSlug(basename(filename, ext))}-${Date.now()}${ext}`
+    return this.saveAssetBuffer(slug, baseName, buf)
+  }
+
+  private emptyCardsState(): Record<CardChannel, CardDeckState> {
+    return {
+      'wechat-cover': { channel: 'wechat-cover', hasHtml: false, meta: null, images: [], pairPreviewUrl: null },
+      xiaohongshu: { channel: 'xiaohongshu', hasHtml: false, meta: null, images: [], pairPreviewUrl: null },
+      'wechat-tuwen': { channel: 'wechat-tuwen', hasHtml: false, meta: null, images: [], pairPreviewUrl: null },
+    }
+  }
+
+  private readCards(slug: string, dirPath: string): Record<CardChannel, CardDeckState> {
+    const result = this.emptyCardsState()
+    const channels: readonly CardChannel[] = ['wechat-cover', 'xiaohongshu', 'wechat-tuwen']
+    for (const channel of channels) {
+      const deckDir = join(dirPath, 'cards', channel)
+      const htmlPath = join(deckDir, 'index.html')
+      const metaPath = join(deckDir, 'meta.json')
+      const outputDir = join(deckDir, 'output')
+      let meta: CardDeckMeta | null = null
+      if (existsSync(metaPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<CardDeckMeta>
+          if (typeof parsed.styleId === 'string' && typeof parsed.paletteId === 'string') {
+            meta = {
+              styleId: parsed.styleId,
+              paletteId: parsed.paletteId,
+              updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+            }
+          }
+        } catch (err) {
+          console.warn(`[media-station] failed to read card meta "${metaPath}":`, err)
+        }
+      }
+      const images: CardImageInfo[] = []
+      let pairPreviewUrl: string | null = null
+      if (existsSync(outputDir)) {
+        try {
+          const files = readdirSync(outputDir).sort((a, b) => a.localeCompare(b))
+          for (const file of files) {
+            if (!IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) continue
+            const full = join(outputDir, file)
+            const st = statSync(full)
+            if (!st.isFile()) continue
+            assertRealInside(outputDir, full)
+            const url = `${this.routePrefix}/api/articles/${encodeURIComponent(slug)}/cards/${encodeURIComponent(channel)}/output/${encodeURIComponent(file)}?v=${st.mtimeMs}`
+            if (file === 'wechat-cover-pair-preview.png') {
+              if (channel === 'wechat-cover') {
+                pairPreviewUrl = url
+              }
+              continue
+            }
+            images.push({
+              id: file,
+              name: file,
+              url,
+              updatedAt: st.mtime.toISOString(),
+            })
+          }
+        } catch (err) {
+          console.warn(`[media-station] failed to scan card outputs "${outputDir}":`, err)
+        }
+      }
+      result[channel] = {
+        channel,
+        hasHtml: existsSync(htmlPath),
+        meta,
+        images,
+        pairPreviewUrl,
+      }
+    }
+    return result
+  }
+
+  private readWechatMeta(dirPath: string): WechatPlatformMeta | null {
+    const metaPath = join(dirPath, 'platforms', 'wechat-meta.json')
+    if (!existsSync(metaPath)) return null
+    try {
+      const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<WechatPlatformMeta>
+      if (typeof parsed.styleId === 'string') {
+        return {
+          styleId: parsed.styleId,
+          paletteId: typeof parsed.paletteId === 'string' ? parsed.paletteId : '',
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+          ...(typeof parsed.validatedAt === 'string' ? { validatedAt: parsed.validatedAt } : {}),
+        }
+      }
+    } catch (err) {
+      console.warn(`[media-station] failed to read wechat meta "${metaPath}":`, err)
+    }
+    return null
+  }
+
+  private readPlatforms(dirPath: string): PlatformOutputs {
     const platformsDir = join(dirPath, 'platforms')
-    const wechatStyleId = this.readWechatStyleId(dirPath)
+    const wechatPath = join(platformsDir, 'wechat.html')
     const xhsPath = join(platformsDir, 'xiaohongshu.md')
     const tuwenPath = join(platformsDir, 'wechat-tuwen.md')
 
     return {
-      wechatStyleId,
-      wechatHtml: renderWechatHtml(content, { styleId: wechatStyleId }),
+      wechatHtml: existsSync(wechatPath) ? readFileSync(wechatPath, 'utf8') : '',
+      wechatMeta: this.readWechatMeta(dirPath),
       xiaohongshu: existsSync(xhsPath) ? readFileSync(xhsPath, 'utf8') : '',
       wechatTuwen: existsSync(tuwenPath) ? readFileSync(tuwenPath, 'utf8') : '',
     }

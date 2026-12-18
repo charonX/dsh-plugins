@@ -20,12 +20,13 @@ import { DbsSkillLoader } from './host/skills.js'
 import { TopicStore } from './host/topics.js'
 import { VaultService } from './host/vaultService.js'
 import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from './shared/api.js'
+import { StyleStore } from './styles/styleStore.js'
 
 export { Config } from './config.js'
 export type { Config as MediaStationConfig } from './config.js'
 export * from './shared/api.js'
 export * from './shared/diff.js'
-export * from './shared/wechatHtml.js'
+export * from './shared/styles.js'
 
 export const name = LOCALE_NAMESPACE
 export const inject = ['webServer']
@@ -122,6 +123,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     routePrefix,
   })
   const vault = new VaultService(() => settings.getRaw().vaultDir, articles)
+  const styles = new StyleStore(() => settings.getRaw().vaultDir, routePrefix)
   const topics = new TopicStore({
     getTopicsDir: () => join(settings.getRaw().vaultDir, '30_Outputs', 'topics'),
   })
@@ -131,7 +133,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
 
   const resolveSessionCwd = (sessionId: string): string | null => resolveAgentSessionCwd(ctx, sessionId)
 
-  const tools = createMediaStationTools({ articles, topics, bindings, getHomeRoot })
+  const tools = createMediaStationTools({ articles, topics, bindings, styles, getHomeRoot })
   ctx.inject(['tools'], (scope) => {
     for (const tool of tools) {
       scope.effect(() => scope.tools.register(tool), `media-station: tool ${tool.name}`)
@@ -144,6 +146,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     articles,
     topics,
     vault,
+    styles,
     settings,
     skills,
     imageGen,

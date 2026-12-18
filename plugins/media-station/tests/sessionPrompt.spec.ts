@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { ArticleSessionInfo } from '../src/shared/api.js'
-import { buildPlatformPrompt, buildPrompt } from '../src/shared/sessionPrompt.js'
+import {
+  buildCardsGeneratePrompt,
+  buildPlatformPrompt,
+  buildPrompt,
+  buildWechatLayoutPrompt,
+} from '../src/shared/sessionPrompt.js'
 
 const info: ArticleSessionInfo = {
   slug: '2026-12-16-测试',
@@ -47,5 +52,26 @@ describe('session quick prompt', () => {
     const tuwen = buildPlatformPrompt(info, 'wechat-tuwen')
     expect(tuwen).toContain('小绿书')
     expect(tuwen).toContain('wechat-tuwen')
+  })
+
+  it('builds wechat layout and cards generation prompts with style and palette', () => {
+    const wechat = buildWechatLayoutPrompt(info, { styleId: 'editorial-ink', paletteId: 'forest-ink' })
+    expect(wechat).toContain('/wechat-layout')
+    expect(wechat).toContain('editorial-ink')
+    expect(wechat).toContain('forest-ink')
+    expect(wechat).toContain('wechat-validate')
+
+    const cards = buildCardsGeneratePrompt(info, {
+      channel: 'xiaohongshu',
+      styleId: 'swiss-grid',
+      paletteId: 'ikb',
+      pageCount: 6,
+      imagePolicy: 'assets-first',
+    })
+    expect(cards).toContain('/social-cards')
+    expect(cards).toContain('xiaohongshu')
+    expect(cards).toContain('swiss-grid')
+    expect(cards).toContain('ikb')
+    expect(cards).toContain('6 页')
   })
 })
