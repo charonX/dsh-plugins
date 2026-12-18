@@ -91,6 +91,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   )
   const [wechatValidation, setWechatValidation] = useState<WechatValidationResponse | null>(null)
   const [showCoverPair, setShowCoverPair] = useState(false)
+  const coverPairRef = useRef<HTMLDivElement | null>(null)
 
   const saveTimerRef = useRef<number | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
@@ -127,6 +128,11 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   useEffect(() => {
     setWechatValidation(null)
   }, [props.articleKey, props.article?.platforms.wechatHtml])
+
+  useEffect(() => {
+    if (!showCoverPair) return
+    coverPairRef.current?.scrollIntoView({ block: 'start' })
+  }, [showCoverPair])
 
   const flushPlatformSave = useCallback(async (targetSlug?: string): Promise<void> => {
     if (saveTimerRef.current !== null) {
@@ -573,21 +579,23 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
             </div>
 
             {(showCoverPair || article.cards['wechat-cover'].images.length > 0 || article.cards['wechat-cover'].hasHtml) && (
-              <CardDeckGallery
-                channel="wechat-cover"
-                deck={article.cards['wechat-cover']}
-                styles={props.styles}
-                busyAction={props.busyAction}
-                onGenerateCards={props.onRequestCardsGenerate}
-                onRethemeCards={props.onRethemeCards}
-                onValidateCards={props.onValidateCards}
-                onFixCards={props.onRequestCardsFix}
-                onReviseCard={props.onRequestCardRevise}
-                onApplyAsCover={props.onApplyCardAsCover}
-                onExtractStyle={props.onRequestExtractStyle}
-                onRefreshStyles={props.onRefreshStyles}
-                t={props.t}
-              />
+              <div ref={coverPairRef}>
+                <CardDeckGallery
+                  channel="wechat-cover"
+                  deck={article.cards['wechat-cover']}
+                  styles={props.styles}
+                  busyAction={props.busyAction}
+                  onGenerateCards={props.onRequestCardsGenerate}
+                  onRethemeCards={props.onRethemeCards}
+                  onValidateCards={props.onValidateCards}
+                  onFixCards={props.onRequestCardsFix}
+                  onReviseCard={props.onRequestCardRevise}
+                  onApplyAsCover={props.onApplyCardAsCover}
+                  onExtractStyle={props.onRequestExtractStyle}
+                  onRefreshStyles={props.onRefreshStyles}
+                  t={props.t}
+                />
+              </div>
             )}
           </div>
         ) : channel === 'xiaohongshu' ? (
