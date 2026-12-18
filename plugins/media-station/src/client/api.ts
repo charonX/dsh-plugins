@@ -6,6 +6,9 @@ import type {
   AspectRatio,
   AssembleTopicResult,
   AssetInfo,
+  CardChannel,
+  CardRenderResponse,
+  CardValidationResponse,
   DbsSkillInfo,
   DraftFromDocRequest,
   InboxTriageResult,
@@ -15,6 +18,7 @@ import type {
   PromoteTopicResult,
   SearchScope,
   SnapshotSource,
+  StyleSummary,
   SyncVaultIndexResult,
   TopicDetail,
   TopicInput,
@@ -26,7 +30,7 @@ import type {
   VaultOverviewSnapshot,
   VaultSaveDocResponse,
   VaultSearchResult,
-  WechatStyleId,
+  WechatValidationResponse,
   WorkbenchBootstrap,
   WriteHealthReportResult,
 } from '../shared/api.ts'
@@ -134,25 +138,68 @@ export const mediaApi = {
       body: JSON.stringify({ snapshotId }),
     }),
 
-  renderWechat: (
-    slug: string,
-    styleId: WechatStyleId,
-    draftContent?: string,
-  ): Promise<ArticleDetail> =>
-    requestJson(`/api/articles/${encodeURIComponent(slug)}/platforms`, {
-      method: 'POST',
-      body: JSON.stringify({ platform: 'wechat', styleId, draftContent }),
-    }),
+  listStyles: (): Promise<{ styles: StyleSummary[] }> =>
+    requestJson('/api/styles', { method: 'GET' }),
 
   savePlatform: (
     slug: string,
     platform: PlatformId,
     content: string,
-    styleId?: WechatStyleId,
+    meta?: { styleId?: string; paletteId?: string },
   ): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/platforms`, {
       method: 'PUT',
-      body: JSON.stringify({ platform, content, styleId }),
+      body: JSON.stringify({ platform, content, ...meta }),
+    }),
+
+  validateWechat: (
+    slug: string,
+    options?: { content?: string; styleId?: string },
+  ): Promise<WechatValidationResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/wechat/validate`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    }),
+
+  renderCards: (
+    slug: string,
+    channel: CardChannel,
+    options?: { styleId?: string; paletteId?: string; only?: string[] },
+  ): Promise<CardRenderResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/cards/${encodeURIComponent(channel)}/render`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    }),
+
+  rethemeCards: (
+    slug: string,
+    channel: CardChannel,
+    paletteId: string,
+    styleId?: string,
+  ): Promise<CardRenderResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/cards/${encodeURIComponent(channel)}/retheme`, {
+      method: 'POST',
+      body: JSON.stringify({ paletteId, styleId }),
+    }),
+
+  validateCards: (
+    slug: string,
+    channel: CardChannel,
+    styleId?: string,
+  ): Promise<CardValidationResponse> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/cards/${encodeURIComponent(channel)}/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ styleId }),
+    }),
+
+  applyCardAsCover: (
+    slug: string,
+    channel: CardChannel,
+    filename: string,
+  ): Promise<{ asset: AssetInfo; article: ArticleDetail }> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/cards/${encodeURIComponent(channel)}/apply-cover`, {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
     }),
 
   uploadAsset: (

@@ -63,7 +63,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1"
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
+    "playwright-core": "1.65.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.6-alpha.1",

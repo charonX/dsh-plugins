@@ -468,6 +468,9 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: 0.3.0-rc.1
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
+      playwright-core:
+        specifier: 1.65.0
+        version: 1.65.0
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ~4.2.0

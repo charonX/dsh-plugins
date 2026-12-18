@@ -14,15 +14,25 @@ import type {
   ArticleDetail,
   ArticleSummary,
   AspectRatio,
+  CardChannel,
+  CardValidationResponse,
   DbsSkillInfo,
   DraftSnapshot,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
-  WechatStyleId,
-  WechatStyleOption,
+  StyleSummary,
+  WechatValidationResponse,
 } from '../shared/api.ts'
 import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
+import {
+  buildCardRevisePrompt,
+  buildCardsFixPrompt,
+  buildCardsGeneratePrompt,
+  buildStyleExtractPrompt,
+  buildWechatFixPrompt,
+  buildWechatLayoutPrompt,
+} from '../shared/sessionPrompt.ts'
 import {
   DOCK_DEFAULT_WIDTH,
   DOCK_MAX_WIDTH,
@@ -126,7 +136,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [topicsActiveCount, setTopicsActiveCount] = useState<number | null>(null)
   const [skills, setSkills] = useState<DbsSkillInfo[]>([])
   const [settings, setSettings] = useState<MediaStationSettingsView | null>(null)
-  const [wechatStyles, setWechatStyles] = useState<WechatStyleOption[]>([])
+  const [styles, setStyles] = useState<StyleSummary[]>([])
 
   const [filterText, setFilterText] = useState('')
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
@@ -452,7 +462,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         setTopicsActiveCount(topicRes.topics.filter((item) => item.status !== 'archived').length)
         setSkills(boot.skills)
         setSettings(boot.settings)
-        setWechatStyles(boot.wechatStyles)
+        setStyles(boot.styles)
         if (boot.articles.length > 0) {
           const seq = ++openSeqRef.current
           let detail = await mediaApi.getArticle(boot.articles[0]!.slug)
@@ -535,6 +545,15 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setPendingRequest(null)
   }, [])
 
+  const refreshStyles = useCallback(async (): Promise<void> => {
+    try {
+      const res = await mediaApi.listStyles()
+      setStyles(res.styles)
+    } catch (error) {
+      notify(t('publishRefreshStylesFailed', { message: error instanceof Error ? error.message : String(error) }), 'error')
+    }
+  }, [notify, t])
+
   const applyArticleDetail = useCallback((detail: ArticleDetail): void => {
     const normalized = normalizeLineEndings(detail.content)
     setArticle({ ...detail, content: normalized })
@@ -548,7 +567,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setSelection(null)
     setSyncConflict(null)
     void refreshArticleList()
-  }, [refreshArticleList])
+    void refreshStyles()
+  }, [refreshArticleList, refreshStyles])
 
   const handleArticleSynced = useCallback((detail: ArticleDetail): void => {
     const currentArticle = articleRef.current
@@ -669,24 +689,96 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setDiffMode(true)
   }
 
-  const handleRenderWechat = async (styleId: WechatStyleId): Promise<boolean> => {
-    if (!article) return false
-    const reqSeq = openSeqRef.current
-    setBusyAction('platform-wechat')
+  const sendSessionCustomPrompt = useCallback(async (builder: (info: import('../shared/api.ts').ArticleSessionInfo) => string): Promise<void> => {
+    if (!article) return
+    setPublishDockTab('session')
     try {
-      const updated = await mediaApi.renderWechat(article.summary.slug, styleId, draftTextRef.current)
-      if (reqSeq !== openSeqRef.current) return false
-      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
-      articleRef.current = normalized
-      setArticle(normalized)
-      setActiveSlug(normalized.summary.slug)
-      await refreshArticleList()
-      return true
+      const info = await mediaApi.getArticleSession(article.summary.slug)
+      setPendingRequest({ id: Date.now(), customPrompt: builder(info) })
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }, [article, notify])
+
+  const handleValidateWechat = async (): Promise<WechatValidationResponse | null> => {
+    if (!article) return null
+    const reqSeq = openSeqRef.current
+    setBusyAction('validate-wechat')
+    try {
+      const res = await mediaApi.validateWechat(article.summary.slug, {
+        styleId: article.platforms.wechatMeta?.styleId,
+      })
+      if (reqSeq !== openSeqRef.current) return null
+      return res
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
         notify(error instanceof Error ? error.message : String(error), 'error')
       }
-      return false
+      return null
+    } finally {
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
+    }
+  }
+
+  const handleRethemeCards = async (channel: CardChannel, paletteId: string, styleId?: string): Promise<void> => {
+    if (!article) return
+    const reqSeq = openSeqRef.current
+    setBusyAction(`retheme-${channel}`)
+    try {
+      const res = await mediaApi.rethemeCards(article.summary.slug, channel, paletteId, styleId)
+      if (reqSeq !== openSeqRef.current) return
+      const normalized = { ...res.article, content: normalizeLineEndings(res.article.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      notify(
+        res.ok
+          ? t('publishRethemeSuccess', { theme: res.themeApplied ?? paletteId })
+          : t('publishRethemeProblems', { problems: res.problems.join('; ') }),
+        res.ok ? 'info' : 'error',
+      )
+    } catch (error) {
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+    } finally {
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
+    }
+  }
+
+  const handleValidateCards = async (channel: CardChannel, styleId?: string): Promise<CardValidationResponse | null> => {
+    if (!article) return null
+    const reqSeq = openSeqRef.current
+    setBusyAction(`validate-cards-${channel}`)
+    try {
+      const res = await mediaApi.validateCards(article.summary.slug, channel, styleId)
+      if (reqSeq !== openSeqRef.current) return null
+      return res
+    } catch (error) {
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+      return null
+    } finally {
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
+    }
+  }
+
+  const handleApplyCardAsCover = async (channel: CardChannel, filename: string): Promise<void> => {
+    if (!article) return
+    const reqSeq = openSeqRef.current
+    setBusyAction(`apply-cover-${channel}`)
+    try {
+      const res = await mediaApi.applyCardAsCover(article.summary.slug, channel, filename)
+      if (reqSeq !== openSeqRef.current) return
+      const normalized = { ...res.article, content: normalizeLineEndings(res.article.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      await refreshArticleList()
+      notify(t('publishCoverApplied', { name: res.asset.name }))
+    } catch (error) {
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
       if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
@@ -823,6 +915,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     }
     setVaultRefreshKey((k) => k + 1)
     setSessionReloadKey((k) => k + 1)
+    void refreshStyles()
     notify('设置已保存')
   }
 
@@ -1131,8 +1224,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               articles={articles}
               article={article}
               articleKey={articleKey}
-              draftText={draftText}
-              wechatStyles={wechatStyles}
+              styles={styles}
               busyAction={busyAction}
               onSelectArticle={openArticleInPublish}
               onBackToDraft={() => {
@@ -1140,9 +1232,35 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                 setInEditor(true)
               }}
               onGoDrafts={() => selectCreateStage('drafts')}
-              onRenderWechat={handleRenderWechat}
               onSavePlatform={handleSavePlatform}
               onRequestAiPlatform={handleRequestAiPlatform}
+              onRequestWechatLayout={(styleId, paletteId) => {
+                void sendSessionCustomPrompt((info) => buildWechatLayoutPrompt(info, { styleId, paletteId }))
+              }}
+              onRequestWechatFix={(validation) => {
+                void sendSessionCustomPrompt((info) => buildWechatFixPrompt(info, {
+                  styleId: article?.platforms.wechatMeta?.styleId,
+                  paletteId: article?.platforms.wechatMeta?.paletteId,
+                  findings: validation.findings,
+                }))
+              }}
+              onValidateWechat={handleValidateWechat}
+              onRequestCardsGenerate={(options) => {
+                void sendSessionCustomPrompt((info) => buildCardsGeneratePrompt(info, options))
+              }}
+              onRethemeCards={handleRethemeCards}
+              onValidateCards={handleValidateCards}
+              onRequestCardsFix={(channel, validation) => {
+                void sendSessionCustomPrompt((info) => buildCardsFixPrompt(info, { channel, findings: validation.findings }))
+              }}
+              onRequestCardRevise={(channel, posterId, instruction) => {
+                void sendSessionCustomPrompt((info) => buildCardRevisePrompt(info, { channel, posterId, instruction }))
+              }}
+              onApplyCardAsCover={handleApplyCardAsCover}
+              onRequestExtractStyle={() => {
+                void sendSessionCustomPrompt((info) => buildStyleExtractPrompt(info.stylesPath))
+              }}
+              onRefreshStyles={() => void refreshStyles()}
               onFocusAssets={() => setPublishDockTab('assets')}
               onNotify={notify}
             />

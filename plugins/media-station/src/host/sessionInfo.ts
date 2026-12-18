@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import type { ArticleSessionInfo } from '../shared/api.js'
+import type { StyleStore } from '../styles/styleStore.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { SessionBindingStore } from './sessionBinding.js'
@@ -8,6 +9,7 @@ import type { SessionBindingStore } from './sessionBinding.js'
 export interface SessionInfoDeps {
   readonly articles: ArticleStore
   readonly bindings: SessionBindingStore
+  readonly styles?: StyleStore
   readonly getHomeRoot: () => string | null
 }
 
@@ -34,5 +36,7 @@ export function getArticleSessionInfo(deps: SessionInfoDeps, slug: string): Arti
     cwd: homeRoot,
     draftPath: displayPath(homeRoot, join(bundleDir, 'draft.md')),
     interviewPath: existsSync(interviewPath) ? displayPath(homeRoot, interviewPath) : null,
+    cardsPath: displayPath(homeRoot, join(bundleDir, 'cards')),
+    ...(deps.styles ? { stylesPath: displayPath(homeRoot, deps.styles.getStylesDir()) } : {}),
   }
 }

@@ -8,9 +8,11 @@ import type {
   PlatformId,
   SnapshotSource,
   TopicStatus,
-  WechatStyleId,
 } from '../shared/api.js'
-import { renderWechatHtml, WECHAT_STYLE_OPTIONS } from '../shared/wechatHtml.js'
+import { renderCards } from '../styles/cardsRender.js'
+import { validateCards } from '../styles/cardsValidate.js'
+import type { StyleStore } from '../styles/styleStore.js'
+import { validateWechatHtml } from '../styles/wechatValidate.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
@@ -26,6 +28,7 @@ export interface HttpDeps {
   readonly articles: ArticleStore
   readonly topics: TopicStore
   readonly vault?: VaultService
+  readonly styles?: StyleStore
   readonly settings: SettingsStore
   readonly skills: DbsSkillLoader
   readonly imageGen: ImageGenService
@@ -38,7 +41,6 @@ export interface HttpDeps {
 
 const MAX_JSON_BYTES = 12 * 1024 * 1024
 const VALID_RATIOS = new Set<AspectRatio>(['21:9', '1:1', '3:4', '16:9'])
-const VALID_STYLES = new Set<WechatStyleId>(['warm', 'minimal', 'medium', 'wired', 'stripe', 'ft', 'notion'])
 const VALID_SNAPSHOT_SOURCES = new Set<SnapshotSource>(['manual', 'selection-rewrite', 'skill', 'agent', 'rollback', 'migrate'])
 
 function mimeForExt(ext: string): string {
@@ -54,6 +56,9 @@ function mimeForExt(ext: string): string {
       return 'image/gif'
     case '.svg':
       return 'image/svg+xml'
+    case '.html':
+    case '.htm':
+      return 'text/html; charset=utf-8'
     default:
       return 'application/octet-stream'
   }
@@ -285,7 +290,7 @@ async function dispatch(
   searchParams: URLSearchParams,
   signal: AbortSignal,
 ): Promise<void> {
-  const [root, res, id, sub, item] = segments
+  const [root, res, id, sub, item, extra] = segments
   if (root !== 'api') {
     throw new MediaStationError(404, 'NOT_FOUND', 'Unknown media-station route')
   }
@@ -296,9 +301,26 @@ async function dispatch(
       articles: deps.articles.listArticles(),
       skills: deps.skills.listSkills(),
       settings: deps.settings.toView(),
-      wechatStyles: WECHAT_STYLE_OPTIONS,
+      styles: deps.styles?.listStyles() ?? [],
     })
     return
+  }
+
+  if (res === 'styles') {
+    if (segments.length === 2) {
+      requireMethod(method, ['GET', 'HEAD'])
+      sendJson(response, 200, { styles: deps.styles?.listStyles() ?? [] })
+      return
+    }
+    if (id && sub === 'preview' && (item === 'wechat' || item === 'cards') && segments.length === 5) {
+      requireMethod(method, ['GET', 'HEAD'])
+      if (!deps.styles) {
+        throw new MediaStationError(404, 'PREVIEW_NOT_FOUND', 'Styles store is not configured')
+      }
+      const previewPath = deps.styles.resolvePreviewPath(id, item)
+      streamImageFile(response, previewPath, method)
+      return
+    }
   }
 
   if (res === 'settings' && segments.length === 2) {
@@ -540,7 +562,7 @@ async function dispatch(
 
     if (sub === 'session' && segments.length === 4) {
       const sessionInfo = () => getArticleSessionInfo(
-        { articles: deps.articles, bindings: deps.bindings, getHomeRoot: deps.getHomeRoot },
+        { articles: deps.articles, bindings: deps.bindings, styles: deps.styles, getHomeRoot: deps.getHomeRoot },
         id,
       )
       if (method === 'GET' || method === 'HEAD') {
@@ -610,30 +632,117 @@ async function dispatch(
       if (!['wechat', 'xiaohongshu', 'wechat-tuwen'].includes(platform)) {
         throw new MediaStationError(400, 'INVALID_PLATFORM', 'Invalid platform')
       }
-      const rawStyleId = optString(body, 'styleId')
-      if (rawStyleId !== undefined && !VALID_STYLES.has(rawStyleId as WechatStyleId)) {
-        throw new MediaStationError(400, 'INVALID_STYLE', 'Invalid wechat styleId')
+      if (method === 'POST') {
+        throw new MediaStationError(400, 'PLATFORM_COPY_IN_SESSION', '平台文案与排版请在 AI 会话中生成，再通过 PUT 保存')
       }
-      const styleId = rawStyleId as WechatStyleId | undefined
-      const article = deps.articles.getArticle(id)
-      const draftSource = optString(body, 'draftContent') ?? article.content
 
-      if (method === 'PUT') {
-        const content = reqString(body, 'content')
-        const updated = deps.articles.savePlatformOutput(id, platform as PlatformId, content, styleId)
-        sendJson(response, 200, updated)
+      const styleId = optString(body, 'styleId')
+      const paletteId = optString(body, 'paletteId')
+      const content = reqString(body, 'content')
+      const updated = deps.articles.savePlatformOutput(
+        id,
+        platform as PlatformId,
+        content,
+        styleId ? { styleId, paletteId } : undefined,
+      )
+      sendJson(response, 200, updated)
+      return
+    }
+
+    if (sub === 'wechat' && item === 'validate' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const article = deps.articles.getArticle(id)
+      const overrideContent = optString(body, 'content')
+      const html = overrideContent ?? article.platforms.wechatHtml
+      let requireSpanLeaf = true
+      const activeStyleId = optString(body, 'styleId') ?? article.platforms.wechatMeta?.styleId
+      if (activeStyleId && deps.styles) {
+        try {
+          const pack = deps.styles.getStylePack(activeStyleId)
+          if (pack.targets.wechat) requireSpanLeaf = pack.targets.wechat.requireSpanLeaf
+        } catch (err) {
+          console.warn(`[media-station] style lookup skipped during wechat/validate (${activeStyleId}):`, err)
+        }
+      }
+      const validation = validateWechatHtml(html, { requireSpanLeaf })
+      if (overrideContent === undefined && validation.ok) {
+        deps.articles.recordWechatValidated(id)
+      }
+      sendJson(response, 200, validation)
+      return
+    }
+
+    if (sub === 'cards' && item) {
+      if (extra === 'output' && segments.length === 7) {
+        requireMethod(method, ['GET', 'HEAD'])
+        const filename = segments[6] ?? ''
+        const filePath = deps.articles.resolveCardOutputImagePath(id, item, filename)
+        streamImageFile(response, filePath, method)
         return
       }
 
-      if (platform !== 'wechat') {
-        throw new MediaStationError(400, 'PLATFORM_COPY_IN_SESSION', '平台文案请在 AI 会话中生成，再通过 PUT 保存')
+      if (extra === 'apply-cover' && segments.length === 6) {
+        requireMethod(method, ['POST'])
+        const body = await readJsonObject(request)
+        const filename = reqString(body, 'filename')
+        const { asset, slug } = deps.articles.promoteCardImageAsCover(id, item, filename)
+        sendJson(response, 200, { asset, article: deps.articles.getArticle(slug) })
+        return
       }
 
-      const effectiveStyle = styleId ?? article.platforms.wechatStyleId
-      const html = renderWechatHtml(draftSource, { styleId: effectiveStyle })
-      const updated = deps.articles.savePlatformOutput(id, 'wechat', html, effectiveStyle)
-      sendJson(response, 200, updated)
-      return
+      if ((extra === 'render' || extra === 'retheme') && segments.length === 6) {
+        requireMethod(method, ['POST'])
+        const body = await readJsonObject(request)
+        const deckDir = deps.articles.getCardDeckDirectory(id, item)
+        const article = deps.articles.getArticle(id)
+        const existingMeta = article.cards[item as keyof typeof article.cards]?.meta
+        const styleId = optString(body, 'styleId') ?? existingMeta?.styleId
+        const paletteId = extra === 'retheme' ? reqString(body, 'paletteId') : optString(body, 'paletteId')
+        const only = optStringArray(body, 'only')
+        const stylePack = styleId && deps.styles ? deps.styles.getStylePack(styleId) : undefined
+
+        const rendered = await renderCards({
+          targetPath: deckDir,
+          only,
+          theme: paletteId,
+          stylePack,
+          updateHtml: extra === 'retheme' || Boolean(paletteId),
+        })
+        if (styleId || paletteId) {
+          deps.articles.writeCardMeta(id, item, {
+            styleId: styleId ?? existingMeta?.styleId ?? '',
+            paletteId: paletteId ?? existingMeta?.paletteId ?? '',
+          })
+        }
+        sendJson(response, 200, {
+          ok: rendered.ok,
+          themeApplied: rendered.themeApplied,
+          problems: rendered.problems,
+          article: deps.articles.getArticle(id),
+        })
+        return
+      }
+
+      if (extra === 'validate' && segments.length === 6) {
+        requireMethod(method, ['POST'])
+        const body = await readJsonObject(request)
+        const deckDir = deps.articles.getCardDeckDirectory(id, item, { createIfMissing: false })
+        const article = deps.articles.getArticle(id)
+        const existingMeta = article.cards[item as keyof typeof article.cards]?.meta
+        const styleId = optString(body, 'styleId') ?? existingMeta?.styleId
+        let stylePack
+        if (styleId && deps.styles) {
+          try {
+            stylePack = deps.styles.getStylePack(styleId)
+          } catch (err) {
+            console.warn(`[media-station] style lookup skipped during cards/validate (${styleId}):`, err)
+          }
+        }
+        const result = await validateCards({ targetPath: deckDir, stylePack })
+        sendJson(response, 200, result)
+        return
+      }
     }
 
     if (sub === 'assets') {

@@ -10,27 +10,45 @@ import {
 import type {
   ArticleDetail,
   ArticleSummary,
+  CardChannel,
+  CardValidationResponse,
   PlatformId,
-  WechatStyleId,
-  WechatStyleOption,
+  StyleSummary,
+  WechatValidationResponse,
 } from '../shared/api.ts'
-import { renderWechatHtml } from '../shared/wechatHtml.ts'
+import { CardDeckGallery } from './CardDeckGallery.tsx'
 import { IconCopy } from './Icons.tsx'
 import type { Translate } from './locales.ts'
+import { StylePickerBar } from './StylePickerBar.tsx'
 
 export interface PublishWorkspaceProps {
   readonly articles: readonly ArticleSummary[]
   readonly article: ArticleDetail | null
   readonly articleKey: number
-  readonly draftText: string
-  readonly wechatStyles: readonly WechatStyleOption[]
+  readonly styles: readonly StyleSummary[]
   readonly busyAction: string | null
   readonly onSelectArticle: (slug: string) => Promise<void> | void
   readonly onBackToDraft: () => void
   readonly onGoDrafts: () => void
-  readonly onRenderWechat: (styleId: WechatStyleId) => Promise<boolean>
   readonly onSavePlatform: (slug: string, platform: Exclude<PlatformId, 'wechat'>, content: string) => Promise<boolean>
   readonly onRequestAiPlatform: (platform: Exclude<PlatformId, 'wechat'>) => void
+  readonly onRequestWechatLayout: (styleId: string, paletteId: string) => void
+  readonly onRequestWechatFix: (validation: WechatValidationResponse) => void
+  readonly onValidateWechat: () => Promise<WechatValidationResponse | null>
+  readonly onRequestCardsGenerate: (options: {
+    channel: CardChannel
+    styleId: string
+    paletteId: string
+    pageCount?: number
+    imagePolicy: 'assets-first' | 'search-fallback' | 'ai-gen'
+  }) => void
+  readonly onRethemeCards: (channel: CardChannel, paletteId: string, styleId?: string) => Promise<void>
+  readonly onValidateCards: (channel: CardChannel, styleId?: string) => Promise<CardValidationResponse | null>
+  readonly onRequestCardsFix: (channel: CardChannel, validation: CardValidationResponse) => void
+  readonly onRequestCardRevise: (channel: CardChannel, posterId: string, instruction: string) => void
+  readonly onApplyCardAsCover: (channel: CardChannel, filename: string) => Promise<void>
+  readonly onRequestExtractStyle: () => void
+  readonly onRefreshStyles: () => void
   readonly onFocusAssets: () => void
   readonly onNotify: (text: string, type?: 'info' | 'error') => void
   readonly t: Translate
@@ -54,7 +72,6 @@ async function copyRichHtml(html: string): Promise<void> {
 
 export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const [channel, setChannel] = useState<PlatformId>('wechat')
-  const [showAllStyles, setShowAllStyles] = useState(false)
   const [xhsDraft, setXhsDraft] = useState<string | null>(null)
   const [tuwenDraft, setTuwenDraft] = useState<string | null>(null)
   const [manualActive, setManualActive] = useState<{ xiaohongshu: boolean; 'wechat-tuwen': boolean }>({
@@ -64,6 +81,16 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const [copiedChannel, setCopiedChannel] = useState<PlatformId | null>(null)
   const [savingChannel, setSavingChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
   const [failedChannel, setFailedChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
+
+  const wechatStyles = useMemo(() => props.styles.filter((s) => s.hasWechat), [props.styles])
+  const [selectedWechatStyleId, setSelectedWechatStyleId] = useState<string>(
+    props.article?.platforms.wechatMeta?.styleId || wechatStyles[0]?.id || '',
+  )
+  const [selectedWechatPaletteId, setSelectedWechatPaletteId] = useState<string>(
+    props.article?.platforms.wechatMeta?.paletteId || wechatStyles[0]?.defaultPalette || '',
+  )
+  const [wechatValidation, setWechatValidation] = useState<WechatValidationResponse | null>(null)
+  const [showCoverPair, setShowCoverPair] = useState(false)
 
   const saveTimerRef = useRef<number | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
@@ -75,6 +102,31 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const activeSlugRef = useRef<string | null>(props.article?.summary.slug ?? null)
   const onSavePlatformRef = useRef(props.onSavePlatform)
   onSavePlatformRef.current = props.onSavePlatform
+
+  const lastWechatMetaKeyRef = useRef<string>('')
+  const wechatMetaKey = `${props.articleKey}:${props.article?.platforms.wechatMeta?.styleId ?? ''}:${props.article?.platforms.wechatMeta?.paletteId ?? ''}:${props.article?.platforms.wechatMeta?.updatedAt ?? ''}`
+
+  useEffect(() => {
+    const meta = props.article?.platforms.wechatMeta
+    if (wechatMetaKey !== lastWechatMetaKeyRef.current) {
+      lastWechatMetaKeyRef.current = wechatMetaKey
+      if (meta?.styleId) {
+        setSelectedWechatStyleId(meta.styleId)
+        if (meta.paletteId) setSelectedWechatPaletteId(meta.paletteId)
+        return
+      }
+    }
+    setSelectedWechatStyleId((prev) => {
+      if (wechatStyles.some((s) => s.id === prev)) return prev
+      const fallback = wechatStyles[0]
+      if (fallback) setSelectedWechatPaletteId(fallback.defaultPalette)
+      return fallback?.id ?? ''
+    })
+  }, [wechatMetaKey, props.article?.platforms.wechatMeta, wechatStyles])
+
+  useEffect(() => {
+    setWechatValidation(null)
+  }, [props.articleKey, props.article?.platforms.wechatHtml])
 
   const flushPlatformSave = useCallback(async (targetSlug?: string): Promise<void> => {
     if (saveTimerRef.current !== null) {
@@ -181,21 +233,6 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     copiedTimerRef.current = window.setTimeout(() => setCopiedChannel(null), 1800)
   }, [])
 
-  const liveWechatHtml = useMemo(() => {
-    if (!props.article) return ''
-    return renderWechatHtml(props.draftText, { styleId: props.article.platforms.wechatStyleId })
-  }, [props.article, props.draftText])
-
-  const visibleStyles = useMemo(() => {
-    if (!props.article) return []
-    if (showAllStyles) return props.wechatStyles
-    const topFour = props.wechatStyles.slice(0, 4)
-    const activeId = props.article.platforms.wechatStyleId
-    if (topFour.some((style) => style.id === activeId)) return topFour
-    const activeStyle = props.wechatStyles.find((style) => style.id === activeId)
-    return activeStyle ? [...topFour, activeStyle] : topFour
-  }, [props.article, props.wechatStyles, showAllStyles])
-
   if (props.article === null) {
     return (
       <div style={emptyStageStyle}>
@@ -213,6 +250,11 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const coverAsset = article.assets[0] ?? article.extraAssets[0] ?? null
   const xhsValue = xhsDraft ?? article.platforms.xiaohongshu
   const tuwenValue = tuwenDraft ?? article.platforms.wechatTuwen
+  const wechatHtml = article.platforms.wechatHtml
+  const hasWechatHtml = wechatHtml.trim().length > 0
+  const effectiveWechatStyle = wechatStyles.find((s) => s.id === selectedWechatStyleId) ?? wechatStyles[0] ?? null
+  const effectiveWechatStyleId = effectiveWechatStyle?.id ?? ''
+  const effectiveWechatPaletteId = selectedWechatPaletteId || effectiveWechatStyle?.defaultPalette || ''
 
   const handleSelectChannel = async (next: PlatformId): Promise<void> => {
     await flushPlatformSave()
@@ -224,6 +266,11 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     await props.onSelectArticle(slug)
   }
 
+  const handleRunWechatValidate = async (): Promise<void> => {
+    const res = await props.onValidateWechat()
+    if (res) setWechatValidation(res)
+  }
+
   const renderTextChannel = (platform: Exclude<PlatformId, 'wechat'>, value: string): ReactElement => {
     const platformName = props.t(platform === 'xiaohongshu' ? 'platformXiaohongshu' : 'platformWechatTuwen')
     const showEditor = value.trim().length > 0 || manualActive[platform]
@@ -232,85 +279,101 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     const isPending = draftValuesRef.current[platform] !== null
     const isCopied = copiedChannel === platform
 
-    if (!showEditor) {
-      return (
-        <div style={emptyCardStyle}>
-          <strong style={emptyTitleStyle}>
-            {props.t('publishPlatformEmptyTitle', { platform: platformName })}
-          </strong>
-          <span style={emptySubStyle}>{props.t('publishPlatformEmptySub')}</span>
-          <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
-            <button
-              type="button"
-              onClick={() => props.onRequestAiPlatform(platform)}
-              style={primaryBtnStyle}
-            >
-              {props.t('publishGenerateWithAi', { platform: platformName })}
-            </button>
-            <button
-              type="button"
-              onClick={() => setManualActive((prev) => ({ ...prev, [platform]: true }))}
-              style={secondaryBtnStyle}
-            >
-              {props.t('publishWriteManually')}
-            </button>
-          </div>
-        </div>
-      )
-    }
-
     return (
-      <div style={platformEditorCardStyle}>
-        <div style={cardHeaderRowStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: 13.5 }}>{platformName}</strong>
-            {isFailed ? (
+      <div style={channelStackStyle}>
+        {!showEditor ? (
+          <div style={emptyCardStyle}>
+            <strong style={emptyTitleStyle}>
+              {props.t('publishPlatformEmptyTitle', { platform: platformName })}
+            </strong>
+            <span style={emptySubStyle}>{props.t('publishPlatformEmptySub')}</span>
+            <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
               <button
                 type="button"
-                onClick={() => void flushPlatformSave()}
-                style={retrySaveBtnStyle}
+                onClick={() => props.onRequestAiPlatform(platform)}
+                style={primaryBtnStyle}
               >
-                保存失败，点击重试
+                {props.t('publishGenerateWithAi', { platform: platformName })}
               </button>
-            ) : (
-              <span style={isSaving || isPending ? savingMetaStyle : savedMetaStyle}>
-                {isSaving || isPending ? props.t('saving') : props.t('savedBadge')}
-              </span>
-            )}
+              <button
+                type="button"
+                onClick={() => setManualActive((prev) => ({ ...prev, [platform]: true }))}
+                style={secondaryBtnStyle}
+              >
+                {props.t('publishWriteManually')}
+              </button>
+            </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              onClick={() => props.onRequestAiPlatform(platform)}
-              style={secondaryBtnStyle}
-            >
-              {props.t('publishRewriteWithAi')}
-            </button>
-            <button
-              type="button"
-              disabled={!value.trim()}
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(value)
-                  markCopied(platform)
-                } catch {
-                  props.onNotify('复制失败，请检查浏览器剪贴板权限', 'error')
-                }
-              }}
-              style={successBtnStyle}
-            >
-              <IconCopy size={12} />
-              <span>{isCopied ? props.t('publishCopied') : props.t('publishCopyText')}</span>
-            </button>
-          </div>
-        </div>
+        ) : (
+          <div style={platformEditorCardStyle}>
+            <div style={cardHeaderRowStyle}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <strong style={{ fontSize: 13.5 }}>{props.t('publishCopyCaption', { platform: platformName })}</strong>
+                {isFailed ? (
+                  <button
+                    type="button"
+                    onClick={() => void flushPlatformSave()}
+                    style={retrySaveBtnStyle}
+                  >
+                    {props.t('publishSaveFailedRetry')}
+                  </button>
+                ) : (
+                  <span style={isSaving || isPending ? savingMetaStyle : savedMetaStyle}>
+                    {isSaving || isPending ? props.t('saving') : props.t('savedBadge')}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => props.onRequestAiPlatform(platform)}
+                  style={secondaryBtnStyle}
+                >
+                  {props.t('publishRewriteWithAi')}
+                </button>
+                <button
+                  type="button"
+                  disabled={!value.trim()}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(value)
+                      markCopied(platform)
+                    } catch {
+                      props.onNotify(props.t('publishClipboardFailed'), 'error')
+                    }
+                  }}
+                  style={successBtnStyle}
+                >
+                  <IconCopy size={12} />
+                  <span>{isCopied ? props.t('publishCopied') : props.t('publishCopyText')}</span>
+                </button>
+              </div>
+            </div>
 
-        <textarea
-          value={value}
-          onChange={(event) => schedulePlatformSave(platform, event.target.value)}
-          onBlur={() => void flushPlatformSave()}
-          placeholder={platformName}
-          style={platformTextareaStyle}
+            <textarea
+              value={value}
+              onChange={(event) => schedulePlatformSave(platform, event.target.value)}
+              onBlur={() => void flushPlatformSave()}
+              placeholder={platformName}
+              style={platformTextareaStyle}
+            />
+          </div>
+        )}
+
+        <CardDeckGallery
+          channel={platform}
+          deck={article.cards[platform]}
+          styles={props.styles}
+          busyAction={props.busyAction}
+          onGenerateCards={props.onRequestCardsGenerate}
+          onRethemeCards={props.onRethemeCards}
+          onValidateCards={props.onValidateCards}
+          onFixCards={props.onRequestCardsFix}
+          onReviseCard={props.onRequestCardRevise}
+          onApplyAsCover={props.onApplyCardAsCover}
+          onExtractStyle={props.onRequestExtractStyle}
+          onRefreshStyles={props.onRefreshStyles}
+          t={props.t}
         />
       </div>
     )
@@ -369,74 +432,163 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
 
       <div style={stageScrollStyle}>
         {channel === 'wechat' ? (
-          <div style={wechatCardStyle}>
-            <div style={wechatBarStyle}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                <div style={styleGroupStyle}>
-                  {visibleStyles.map((style) => {
-                    const active = article.platforms.wechatStyleId === style.id
-                    return (
+          <div style={channelStackStyle}>
+            <div style={wechatCardStyle}>
+              <div style={wechatHeaderStyle}>
+                <div style={cardHeaderRowStyle}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>{props.t('publishWechatLayoutTitle')}</strong>
+                    {article.platforms.wechatMeta && (
+                      <span style={metaBadgeStyle}>
+                        {article.platforms.wechatMeta.styleId}
+                        {article.platforms.wechatMeta.paletteId ? ` · ${article.platforms.wechatMeta.paletteId}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowCoverPair((prev) => !prev)}
+                      style={secondaryBtnStyle}
+                    >
+                      {showCoverPair ? props.t('publishToggleCoverPairHide') : props.t('publishToggleCoverPairShow')}
+                    </button>
+                    {hasWechatHtml && (
                       <button
-                        key={style.id}
                         type="button"
                         disabled={props.busyAction !== null}
-                        onClick={() => void props.onRenderWechat(style.id)}
-                        style={{ ...styleBtnStyle, ...(active ? styleBtnActiveStyle : {}) }}
-                        title={style.description}
+                        onClick={() => void handleRunWechatValidate()}
+                        style={secondaryBtnStyle}
                       >
-                        {style.name}
+                        {props.busyAction === 'validate-wechat' ? props.t('publishValidating') : props.t('publishValidateWechat')}
                       </button>
-                    )
-                  })}
+                    )}
+                    <button
+                      type="button"
+                      disabled={props.busyAction !== null || effectiveWechatStyleId === ''}
+                      onClick={() => props.onRequestWechatLayout(effectiveWechatStyleId, effectiveWechatPaletteId)}
+                      style={primaryBtnStyle}
+                    >
+                      {props.t('publishGenerateWechatLayout')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasWechatHtml}
+                      onClick={async () => {
+                        try {
+                          await copyRichHtml(wechatHtml)
+                          markCopied('wechat')
+                        } catch {
+                          props.onNotify(props.t('publishClipboardRichFailed'), 'error')
+                        }
+                      }}
+                      style={successBtnStyle}
+                    >
+                      <IconCopy size={12} />
+                      <span>
+                        {copiedChannel === 'wechat' ? props.t('publishCopied') : props.t('publishCopyWechat')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                {props.wechatStyles.length > 4 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllStyles((prev) => !prev)}
-                    style={ghostSmallBtnStyle}
-                  >
-                    {showAllStyles ? props.t('publishCollapseStyles') : props.t('publishMoreStyles')}
+
+                <StylePickerBar
+                  target="wechat"
+                  styles={props.styles}
+                  selectedStyleId={effectiveWechatStyleId}
+                  selectedPaletteId={effectiveWechatPaletteId}
+                  onSelectStyle={(styleId, defaultPalette) => {
+                    setSelectedWechatStyleId(styleId)
+                    setSelectedWechatPaletteId(defaultPalette)
+                  }}
+                  onSelectPalette={(paletteId) => setSelectedWechatPaletteId(paletteId)}
+                  onExtractStyle={props.onRequestExtractStyle}
+                  onRefreshStyles={props.onRefreshStyles}
+                  t={props.t}
+                />
+
+                {wechatValidation && (
+                  <div style={wechatValidation.ok ? okBannerStyle : warnBannerStyle}>
+                    <div style={cardHeaderRowStyle}>
+                      <span>
+                        {props.t('publishWechatValidationSummary', {
+                          errors: wechatValidation.errors,
+                          warnings: wechatValidation.warnings,
+                          count: wechatValidation.spanLeafCount,
+                        })}
+                      </span>
+                      {(!wechatValidation.ok || wechatValidation.warnings > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => props.onRequestWechatFix(wechatValidation)}
+                          style={secondaryBtnStyle}
+                        >
+                          {props.t('publishFixWithAi')}
+                        </button>
+                      )}
+                    </div>
+                    {wechatValidation.findings.slice(0, 5).map((f, idx) => (
+                      <div key={`${f.code}-${idx}`} style={findingLineStyle}>
+                        [{f.severity.toUpperCase()}] {f.code}: {f.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div style={wechatBodyWrapStyle}>
+                <div style={coverBoxStyle}>
+                  {coverAsset ? (
+                    <img src={coverAsset.url} alt={coverAsset.name} style={coverImgStyle} />
+                  ) : (
+                    <span style={emptySubStyle}>{props.t('publishNoCover')}</span>
+                  )}
+                  <button type="button" onClick={props.onFocusAssets} style={coverActionBtnStyle}>
+                    {props.t('publishChangeCover')}
                   </button>
-                )}
-              </div>
+                </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await copyRichHtml(liveWechatHtml)
-                    markCopied('wechat')
-                  } catch {
-                    props.onNotify('复制排版失败，请检查浏览器剪贴板权限', 'error')
-                  }
-                }}
-                style={successBtnStyle}
-              >
-                <IconCopy size={12} />
-                <span>
-                  {copiedChannel === 'wechat' ? props.t('publishCopied') : props.t('publishCopyWechat')}
-                </span>
-              </button>
-            </div>
-
-            <div style={wechatBodyWrapStyle}>
-              <div style={coverBoxStyle}>
-                {coverAsset ? (
-                  <img src={coverAsset.url} alt={coverAsset.name} style={coverImgStyle} />
+                {hasWechatHtml ? (
+                  <iframe
+                    title="wechat-preview"
+                    sandbox=""
+                    srcDoc={wechatHtml}
+                    style={wechatIframeStyle}
+                  />
                 ) : (
-                  <span style={emptySubStyle}>{props.t('publishNoCover')}</span>
+                  <div style={wechatEmptyWrapStyle}>
+                    <strong style={emptyTitleStyle}>{props.t('publishWechatEmptyTitle')}</strong>
+                    <span style={emptySubStyle}>{props.t('publishWechatEmptySub')}</span>
+                    <button
+                      type="button"
+                      disabled={effectiveWechatStyleId === ''}
+                      onClick={() => props.onRequestWechatLayout(effectiveWechatStyleId, effectiveWechatPaletteId)}
+                      style={primaryBtnStyle}
+                    >
+                      {props.t('publishGenerateWechatLayout')}
+                    </button>
+                  </div>
                 )}
-                <button type="button" onClick={props.onFocusAssets} style={coverActionBtnStyle}>
-                  {props.t('publishChangeCover')}
-                </button>
               </div>
-              <iframe
-                title="wechat-preview"
-                sandbox=""
-                srcDoc={liveWechatHtml}
-                style={wechatIframeStyle}
-              />
             </div>
+
+            {(showCoverPair || article.cards['wechat-cover'].images.length > 0 || article.cards['wechat-cover'].hasHtml) && (
+              <CardDeckGallery
+                channel="wechat-cover"
+                deck={article.cards['wechat-cover']}
+                styles={props.styles}
+                busyAction={props.busyAction}
+                onGenerateCards={props.onRequestCardsGenerate}
+                onRethemeCards={props.onRethemeCards}
+                onValidateCards={props.onValidateCards}
+                onFixCards={props.onRequestCardsFix}
+                onReviseCard={props.onRequestCardRevise}
+                onApplyAsCover={props.onApplyCardAsCover}
+                onExtractStyle={props.onRequestExtractStyle}
+                onRefreshStyles={props.onRefreshStyles}
+                t={props.t}
+              />
+            )}
           </div>
         ) : channel === 'xiaohongshu' ? (
           renderTextChannel('xiaohongshu', xhsValue)
@@ -518,8 +670,15 @@ const stageScrollStyle: CSSProperties = {
   padding: '22px 28px 44px',
 }
 
+const channelStackStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 16,
+}
+
 const wechatCardStyle: CSSProperties = {
   maxWidth: 740,
+  width: '100%',
   margin: '0 auto',
   borderRadius: 'var(--dsw-radius-lg)',
   border: '1px solid var(--dsw-alias-border-l2)',
@@ -528,52 +687,21 @@ const wechatCardStyle: CSSProperties = {
   overflow: 'hidden',
 }
 
-const wechatBarStyle: CSSProperties = {
+const wechatHeaderStyle: CSSProperties = {
   display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
+  flexDirection: 'column',
   gap: 10,
-  flexWrap: 'wrap',
-  padding: '12px 18px',
+  padding: '14px 18px',
   borderBottom: '1px solid var(--dsw-alias-border-l1)',
 }
 
-const styleGroupStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 2,
-  padding: 2,
-  borderRadius: 'var(--dsw-radius-md)',
+const metaBadgeStyle: CSSProperties = {
+  fontSize: 11.5,
+  padding: '2px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
   border: '1px solid var(--dsw-alias-border-l2)',
   backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-  flexWrap: 'wrap',
-}
-
-const styleBtnStyle: CSSProperties = {
-  padding: '4px 10px',
-  borderRadius: 'var(--dsw-radius-sm)',
-  border: 'none',
-  backgroundColor: 'transparent',
   color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-const styleBtnActiveStyle: CSSProperties = {
-  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-  color: 'var(--dsw-alias-label-primary)',
-  fontWeight: 600,
-  boxShadow: 'var(--dsw-elevation-panel)',
-}
-
-const ghostSmallBtnStyle: CSSProperties = {
-  padding: '4px 8px',
-  border: 'none',
-  backgroundColor: 'transparent',
-  color: 'var(--dsw-alias-label-secondary)',
-  fontSize: 12,
-  cursor: 'pointer',
 }
 
 const wechatBodyWrapStyle: CSSProperties = {
@@ -623,8 +751,21 @@ const wechatIframeStyle: CSSProperties = {
   backgroundColor: 'transparent',
 }
 
+const wechatEmptyWrapStyle: CSSProperties = {
+  padding: '40px 24px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px dashed var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  textAlign: 'center',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 10,
+}
+
 const platformEditorCardStyle: CSSProperties = {
   maxWidth: 740,
+  width: '100%',
   margin: '0 auto',
   padding: '18px 22px',
   borderRadius: 'var(--dsw-radius-lg)',
@@ -646,7 +787,7 @@ const cardHeaderRowStyle: CSSProperties = {
 
 const platformTextareaStyle: CSSProperties = {
   width: '100%',
-  minHeight: 380,
+  minHeight: 260,
   resize: 'vertical',
   padding: '12px 14px',
   borderRadius: 'var(--dsw-radius-md)',
@@ -668,9 +809,10 @@ const emptyStageStyle: CSSProperties = {
 }
 
 const emptyCardStyle: CSSProperties = {
-  margin: '40px auto',
-  maxWidth: 440,
-  padding: '40px 28px',
+  margin: '12px auto',
+  maxWidth: 740,
+  width: '100%',
+  padding: '32px 24px',
   borderRadius: 'var(--dsw-radius-lg)',
   border: '1px dashed var(--dsw-alias-border-l3)',
   backgroundColor: 'var(--dsw-alias-bg-layer-1)',
@@ -679,6 +821,7 @@ const emptyCardStyle: CSSProperties = {
   flexDirection: 'column',
   alignItems: 'center',
   gap: 10,
+  boxSizing: 'border-box',
 }
 
 const emptyTitleStyle: CSSProperties = {
@@ -691,6 +834,36 @@ const emptySubStyle: CSSProperties = {
   fontSize: 12.5,
   color: 'var(--dsw-alias-label-secondary)',
   lineHeight: 1.6,
+}
+
+const okBannerStyle: CSSProperties = {
+  padding: '8px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-layer-2))',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+}
+
+const warnBannerStyle: CSSProperties = {
+  padding: '8px 12px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, var(--dsw-alias-bg-layer-2))',
+  color: 'var(--dsw-alias-label-primary)',
+  fontSize: 12,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+}
+
+const findingLineStyle: CSSProperties = {
+  fontSize: 11.5,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  color: 'var(--dsw-alias-label-secondary)',
 }
 
 const savedMetaStyle: CSSProperties = {

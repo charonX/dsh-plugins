@@ -1,3 +1,18 @@
+import type {
+  CardChannel,
+  StyleSummary,
+} from './styles.js'
+
+export type {
+  CardBoardId,
+  CardChannel,
+  StyleAppearance,
+  StyleFamily,
+  StylePack,
+  StylePaletteSummary,
+  StyleSummary,
+} from './styles.js'
+
 export const LOCALE_NAMESPACE = 'media-station'
 export const DEFAULT_ROUTE_PREFIX = '/dsh-media-station'
 
@@ -6,7 +21,6 @@ export type SnapshotSource = 'manual' | 'selection-rewrite' | 'skill' | 'agent' 
 export type DbsSkillStage = 'polish' | 'check' | 'package'
 export type AiSeverity = 'high' | 'medium' | 'low'
 export type PlatformId = 'wechat' | 'xiaohongshu' | 'wechat-tuwen'
-export type WechatStyleId = 'warm' | 'minimal' | 'medium' | 'wired' | 'stripe' | 'ft' | 'notion'
 export type ImageGenProvider = 'gemini' | 'openai-compatible'
 export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
 
@@ -80,9 +94,37 @@ export interface AssetInfo {
   url: string
 }
 
+export interface WechatPlatformMeta {
+  styleId: string
+  paletteId: string
+  updatedAt: string
+  validatedAt?: string
+}
+
+export interface CardDeckMeta {
+  styleId: string
+  paletteId: string
+  updatedAt: string
+}
+
+export interface CardImageInfo {
+  id: string
+  name: string
+  url: string
+  updatedAt: string
+}
+
+export interface CardDeckState {
+  channel: CardChannel
+  hasHtml: boolean
+  meta: CardDeckMeta | null
+  images: CardImageInfo[]
+  pairPreviewUrl: string | null
+}
+
 export interface PlatformOutputs {
-  wechatStyleId: WechatStyleId
   wechatHtml: string
+  wechatMeta: WechatPlatformMeta | null
   xiaohongshu: string
   wechatTuwen: string
 }
@@ -111,6 +153,7 @@ export interface ArticleDetail {
   latestAiCheck: AiCheckReport | null
   latestSkillRuns: SkillRunRecord[]
   platforms: PlatformOutputs
+  cards: Record<CardChannel, CardDeckState>
 }
 
 export type TopicStatus = 'candidate' | 'planned' | 'drafted' | 'archived'
@@ -194,12 +237,6 @@ export interface MediaStationSettingsPatch {
   }
 }
 
-export interface WechatStyleOption {
-  id: WechatStyleId
-  name: string
-  description: string
-}
-
 export interface ArticleSessionInfo {
   readonly slug: string
   readonly title: string
@@ -207,13 +244,15 @@ export interface ArticleSessionInfo {
   readonly cwd: string
   readonly draftPath: string
   readonly interviewPath: string | null
+  readonly cardsPath?: string
+  readonly stylesPath?: string
 }
 
 export interface WorkbenchBootstrap {
   articles: ArticleSummary[]
   skills: DbsSkillInfo[]
   settings: MediaStationSettingsView
-  wechatStyles: WechatStyleOption[]
+  styles: StyleSummary[]
 }
 
 export interface ApiErrorBody {
@@ -579,4 +618,42 @@ export interface SyncVaultIndexResult {
 export interface WriteHealthReportResult {
   path: string
   generatedAt: string
+}
+
+export interface WechatValidationFindingView {
+  readonly severity: 'error' | 'warning'
+  readonly code: string
+  readonly message: string
+  readonly snippet?: string
+}
+
+export interface WechatValidationResponse {
+  readonly ok: boolean
+  readonly errors: number
+  readonly warnings: number
+  readonly spanLeafCount: number
+  readonly findings: readonly WechatValidationFindingView[]
+}
+
+export interface CardValidationFindingView {
+  readonly posterId: string
+  readonly severity: 'FAIL' | 'WARN'
+  readonly rule: string
+  readonly message: string
+}
+
+export interface CardValidationResponse {
+  readonly ok: boolean
+  readonly htmlPath: string
+  readonly checkedCount: number
+  readonly failCount: number
+  readonly warnCount: number
+  readonly findings: readonly CardValidationFindingView[]
+}
+
+export interface CardRenderResponse {
+  readonly ok: boolean
+  readonly themeApplied: string | null
+  readonly problems: readonly string[]
+  readonly article: ArticleDetail
 }

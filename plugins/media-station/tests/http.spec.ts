@@ -10,12 +10,18 @@ import { SessionBindingStore } from '../src/host/sessionBinding.js'
 import { SettingsStore } from '../src/host/settings.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
 import { TopicStore } from '../src/host/topics.js'
+import { StyleStore } from '../src/styles/styleStore.js'
+import { findChromiumExecutable } from '../src/styles/browserPath.js'
 import type {
   ArticleDetail,
   ArticleSessionInfo,
+  CardRenderResponse,
+  CardValidationResponse,
   PromoteTopicResult,
+  StyleSummary,
   TopicDetail,
   TopicSummary,
+  WechatValidationResponse,
   WorkbenchBootstrap,
 } from '../src/shared/api.js'
 
@@ -34,6 +40,7 @@ async function startFixture(): Promise<{ baseUrl: string; rootDir: string; draft
   mkdirSync(draftsDir, { recursive: true })
   mkdirSync(skillsDir, { recursive: true })
   const settings = new SettingsStore(join(rootDir, 'settings.json'), {
+    vaultDir: rootDir,
     draftsDir,
     dbsSkillsDir: skillsDir,
     extraAssetDirs: [],
@@ -44,6 +51,7 @@ async function startFixture(): Promise<{ baseUrl: string; rootDir: string; draft
     getExtraAssetDirs: () => settings.getRaw().extraAssetDirs,
     routePrefix: prefix,
   })
+  const styles = new StyleStore(() => settings.getRaw().vaultDir, prefix)
   const topics = new TopicStore({
     getTopicsDir: () => join(rootDir, '30_Outputs', 'topics'),
   })
@@ -54,6 +62,7 @@ async function startFixture(): Promise<{ baseUrl: string; rootDir: string; draft
     prefix,
     articles,
     topics,
+    styles,
     settings,
     skills,
     imageGen,
@@ -188,25 +197,176 @@ describe('media-station HTTP API', () => {
     expect(reconciled.body.snapshots[0]!.content).toContain('会话直写')
   })
 
-  it('keeps deterministic wechat rendering and rejects xiaohongshu generation', async () => {
-    const { baseUrl } = await startFixture()
+  it('persists wechat.html without overwriting on draft save, validates it, and dynamically scans Styles/', async () => {
+    const { baseUrl, rootDir } = await startFixture()
     const article = await createArticle(baseUrl, '排版测试')
     const base = `/dsh-media-station/api/articles/${encodeURIComponent(article.summary.slug)}/platforms`
 
-    const wechat = await requestJson<ArticleDetail>(baseUrl, base, {
-      method: 'POST',
-      body: JSON.stringify({ platform: 'wechat', styleId: 'minimal' }),
+    const saved = await requestJson<ArticleDetail>(baseUrl, base, {
+      method: 'PUT',
+      body: JSON.stringify({
+        platform: 'wechat',
+        styleId: 'editorial-ink',
+        paletteId: 'ink-classic',
+        content: '<section><p><span leaf="">精排正文内容，规范全角标点。</span></p></section>',
+      }),
     })
-    expect(wechat.status).toBe(200)
-    expect(wechat.body.platforms.wechatStyleId).toBe('minimal')
+    expect(saved.status).toBe(200)
+    expect(saved.body.platforms.wechatHtml).toContain('精排正文内容')
+    expect(saved.body.platforms.wechatMeta?.styleId).toBe('editorial-ink')
 
-    const xhs = await requestJson<{ code: string }>(baseUrl, base, {
-      method: 'POST',
-      body: JSON.stringify({ platform: 'xiaohongshu' }),
+    await requestJson<ArticleDetail>(baseUrl, `/dsh-media-station/api/articles/${encodeURIComponent(article.summary.slug)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content: '# 排版测试\n\n改写后的底稿文字。' }),
     })
-    expect(xhs.status).toBe(400)
-    expect(xhs.body.code).toBe('PLATFORM_COPY_IN_SESSION')
+
+    const afterDraftSave = await requestJson<ArticleDetail>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(article.summary.slug)}`,
+    )
+    expect(afterDraftSave.body.platforms.wechatHtml).toContain('精排正文内容')
+
+    const validated = await requestJson<WechatValidationResponse>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(article.summary.slug)}/wechat/validate`,
+      { method: 'POST', body: '{}' },
+    )
+    expect(validated.status).toBe(200)
+    expect(validated.body.ok).toBe(true)
+
+    const withValidatedMeta = await requestJson<ArticleDetail>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(article.summary.slug)}`,
+    )
+    expect(typeof withValidatedMeta.body.platforms.wechatMeta?.validatedAt).toBe('string')
+
+    const legacyPost = await requestJson<{ code: string }>(baseUrl, base, {
+      method: 'POST',
+      body: JSON.stringify({ platform: 'wechat' }),
+    })
+    expect(legacyPost.status).toBe(400)
+    expect(legacyPost.body.code).toBe('PLATFORM_COPY_IN_SESSION')
+
+    const styleDir = join(rootDir, '99_System', 'Styles', 'custom-note')
+    mkdirSync(join(styleDir, 'targets', 'wechat'), { recursive: true })
+    writeFileSync(join(styleDir, 'targets', 'wechat', 'components.md'), '# c\n```html\n<section><p><span leaf="">字。</span></p></section>\n```', 'utf8')
+    writeFileSync(join(styleDir, 'targets', 'wechat', 'preview.html'), '<section><p><span leaf="">字。</span></p></section>', 'utf8')
+    writeFileSync(join(styleDir, 'style.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: 'custom-note',
+      name: '自定义笔记',
+      description: '动态扫描测试',
+      family: 'journal',
+      appearance: 'light',
+      tags: { designTechnique: ['细线'], styleFeature: ['柔和'], scenes: ['笔记'] },
+      defaultPalette: 'base',
+      palettes: [{
+        id: 'base',
+        name: '默认',
+        appearance: 'light',
+        tokens: {
+          paper: '#ffffff', surface: '#f5f5f5', ink: '#111111', textBody: '#222222',
+          textSecondary: '#555555', textMuted: '#888888', line: '#e0e0e0', lineStrong: '#111111',
+          lineSubtle: '#eeeeee', accent: '#1e5c40', accentSoft: '#e5f2ec', accentInk: '#174630',
+          accentDisplay: '#1e5c40', accentOn: '#ffffff', highlight: '#fff3a8', decoration: '#1e5c40', underline: '#a7d7bc',
+        },
+        wechatUnderlineCss: 'border-bottom:2px solid #a7d7bc;',
+      }],
+      typography: {
+        fontPreference: 'pingfang', displayStack: 'sans-serif', bodyStack: 'sans-serif', monoStack: 'monospace',
+        displayWeight: 600, bodyWeight: 400, metaWeight: 500, baseFontSizePx: 15, lineHeight: 1.8, letterSpacing: '0',
+        italicPolicy: 'never', minFontSizes: { body: 24, lead: 26, caption: 18, meta: 18 },
+      },
+      geometry: { radiusPreference: 'sm', shadowPreference: 'none', density: 'balanced', wechatMaxWidthPx: 677 },
+      atmosphere: { kind: 'none', grainOpacity: 0, washCss: '' },
+      brandDerivation: { maxChroma: 0.14, minContrastWcag: 4.5, minContrastApca: 60 },
+      rules: ['纯色'],
+      antiPatterns: ['无'],
+      source: { kind: 'original', references: [], notes: '' },
+      targets: {
+        wechat: { enabled: true, componentsFile: 'targets/wechat/components.md', previewFile: 'targets/wechat/preview.html', maxHeadingPx: 24, requireSpanLeaf: true },
+      },
+    }), 'utf8')
+
+    const stylesRes = await requestJson<{ styles: StyleSummary[] }>(baseUrl, '/dsh-media-station/api/styles')
+    expect(stylesRes.status).toBe(200)
+    expect(stylesRes.body.styles.map((s) => s.id)).toContain('custom-note')
   })
+
+  it.skipIf(findChromiumExecutable() === null)('renders, rethemes, validates, and promotes cards to article cover via HTTP', async () => {
+    const { baseUrl, draftsDir } = await startFixture()
+    const article = await createArticle(baseUrl, '卡片闭环测试')
+    const slug = article.summary.slug
+    const deckDir = join(draftsDir, slug, 'cards', 'wechat-cover')
+    mkdirSync(deckDir, { recursive: true })
+    writeFileSync(join(deckDir, 'index.html'), `<!doctype html>
+<html lang="zh-CN" data-theme="ink-classic">
+<head><style>
+  :root { --paper: #f5f2eb; --ink: #141413; }
+  [data-theme="forest-ink"] { --paper: #e6ebe0; --ink: #16241a; }
+  body { margin: 0; }
+  .poster { background: var(--paper); color: var(--ink); padding: 80px; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }
+  .poster.wide { width: 2100px; height: 900px; }
+  .poster.square { width: 1080px; height: 1080px; }
+  .pair-preview { display: flex; gap: 24px; width: max-content; }
+</style></head>
+<body>
+  <section id="wechat-21x9-cover" class="poster wide">
+    <h1 class="h-xl" style="font-size:72px;font-weight:400;margin:0;">跨媒介封面主图</h1>
+    <div class="foot" style="font-size:20px;">CHARON</div>
+  </section>
+  <section id="wechat-1x1-cover" class="poster square">
+    <h1 class="h-xl" style="font-size:84px;font-weight:400;margin:0;">设计语言</h1>
+    <div class="foot" style="font-size:20px;">01</div>
+  </section>
+  <div class="pair-preview">
+    <section class="poster wide" style="transform:scale(0.4);transform-origin:top left;"></section>
+    <section class="poster square" style="transform:scale(0.4);transform-origin:top left;"></section>
+  </div>
+</body></html>`, 'utf8')
+
+    const rendered = await requestJson<CardRenderResponse>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/cards/wechat-cover/render`,
+      { method: 'POST', body: JSON.stringify({}) },
+    )
+    expect(rendered.status).toBe(200)
+    expect(rendered.body.ok).toBe(true)
+    expect(rendered.body.article.cards['wechat-cover'].images).toHaveLength(2)
+    expect(rendered.body.article.cards['wechat-cover'].pairPreviewUrl).toContain('wechat-cover-pair-preview.png')
+
+    const validated = await requestJson<CardValidationResponse>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/cards/wechat-cover/validate`,
+      { method: 'POST', body: '{}' },
+    )
+    expect(validated.status).toBe(200)
+    expect(validated.body.ok).toBe(true)
+
+    const rethemed = await requestJson<CardRenderResponse>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/cards/wechat-cover/retheme`,
+      { method: 'POST', body: JSON.stringify({ paletteId: 'forest-ink' }) },
+    )
+    expect(rethemed.status).toBe(200)
+    expect(rethemed.body.themeApplied).toBe('forest-ink')
+
+    const promoted = await requestJson<{ asset: { name: string }; article: ArticleDetail }>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/cards/wechat-cover/apply-cover`,
+      { method: 'POST', body: JSON.stringify({ filename: 'wechat-21x9-cover.png' }) },
+    )
+    expect(promoted.status).toBe(200)
+    expect(promoted.body.article.assets[0]?.name).toBe(promoted.body.asset.name)
+
+    const missingValidate = await requestJson<{ code: string }>(
+      baseUrl,
+      `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/cards/wechat-tuwen/validate`,
+      { method: 'POST', body: '{}' },
+    )
+    expect(missingValidate.status).toBe(404)
+    expect(existsSync(join(draftsDir, slug, 'cards', 'wechat-tuwen'))).toBe(false)
+  }, 30_000)
 
   it('removes old AI routes and rejects cross-site writes', async () => {
     const { baseUrl } = await startFixture()
