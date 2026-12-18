@@ -43,6 +43,7 @@ import {
   type ExternalImageInput,
   type ExternalMcpServerConfig,
   type ExternalPermissionPolicy,
+  type ExternalSteerHandler,
   type ExternalTurnEvent,
   type ExternalTurnOutcome,
   type ExternalUsageReport,
@@ -513,6 +514,29 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     }
   }
 
+  /**
+   * An external turn is driven entirely inside `agent/pre-step` and returns an
+   * empty decision. The native loop treats that as a completed turn and stops
+   * without claiming inbox work that arrived while the external CLI was busy.
+   * Re-submit any stranded pending input once the driver is idle so steering
+   * and queued follow-ups actually run.
+   */
+  const wakePendingAfterIdle = (agent: Agent): void => {
+    void agent.whenIdle().then(() => {
+      if (agent.status !== 'idle') return
+      const nextSteps = agent.inbox.nextStep
+      if (nextSteps.some(message => message.source.kind === 'user')) {
+        // Re-submit the tail so the original order is preserved; claiming the
+        // wake turn still takes every pending next-step message in order.
+        const lastStep = nextSteps[nextSteps.length - 1]
+        if (lastStep !== undefined && agent.inbox.remove(lastStep.id)) agent.steer(lastStep)
+        return
+      }
+      const lastTurn = agent.inbox.nextTurn.at(-1)
+      if (lastTurn !== undefined && agent.inbox.remove(lastTurn.id)) agent.followup(lastTurn)
+    }).catch(() => {})
+  }
+
   const ensureSubscribed = (agent: Agent, adapter: ExternalAgentAdapter, coord: BgCoordinator): void => {
     if (coord.unsubscribe !== undefined || adapter.subscribeBackground === undefined) return
     coord.unsubscribe = adapter.subscribeBackground(agent.id, (asyncEvt: ExternalAsyncEvent) => {
@@ -657,6 +681,13 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     let latestContextWindow: number | undefined
     let latestContextUsed: number | undefined
     let lastAppendedContextWindow = agent.session.requestContext()?.contextWindow
+    let currentPromptText = promptText
+    let currentPromptImages = promptImages
+    let currentMessages: readonly UserMessage[] = realMessages
+    let currentWakeupOnly = isWakeupOnlyTurn
+    let attemptIndex = 0
+    let turnHadOutput = false
+    let turnHadTools = false
 
     const syncRequestContextIfNeeded = (contextWindow: number | undefined): void => {
       if (contextWindow === undefined || contextWindow <= 0) return
@@ -715,7 +746,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
         }
       }
       return {
-        inputTokens: estimateTokensFromText(promptText) + promptImages.length * 256,
+        inputTokens: estimateTokensFromText(currentPromptText) + currentPromptImages.length * 256,
         outputTokens: estimateTokensFromText(fallbackText),
       }
     }
@@ -727,6 +758,29 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       streamedNarrativeText = ''
       stepAdvertisedIds.clear()
       attempt = new LiveExternalAttempt(deps.ctx, agent, turn, step, counters)
+    }
+
+    const takePendingSteering = async (): Promise<{
+      readonly messages: UserMessage[]
+      readonly promptText: string
+      readonly promptImages: readonly ExternalImageInput[]
+    } | undefined> => {
+      for (;;) {
+        const snapshot = [...agent.inbox.nextStep]
+        if (snapshot.length === 0) return undefined
+        // Read attachments before removing anything so a failed/aborted read
+        // leaves the pending steering in the inbox.
+        const payload = await extractUserTurnPayload(snapshot, attachments, signal)
+        signal.throwIfAborted()
+        const currentIds = new Set(agent.inbox.nextStep.map(message => message.id))
+        if (snapshot.some(message => !currentIds.has(message.id))) continue
+        const removed: UserMessage[] = []
+        for (const message of snapshot) {
+          if (agent.inbox.remove(message.id)) removed.push(message)
+        }
+        if (removed.length === 0) continue
+        return { messages: removed, promptText: payload.prompt, promptImages: payload.images }
+      }
     }
 
     const advertiseToolCall = (
@@ -1099,141 +1153,316 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
     }
 
     let isWakeupRun = false
+    let turnAborted = false
     try {
-      agent.session.append('step/start', { turn, step })
-      stepOpen = true
-      if (!isWakeupOnlyTurn) {
-        for (const message of realMessages) {
-          agent.session.append('user/message', message, { surfaceOp: 'append' })
+      for (;;) {
+        signal.throwIfAborted()
+        if (attemptIndex > 0) {
+          if (attempt.hasAnyOutput()) turnHadOutput = true
+          if (stepHasTools || startedToolIds.size > 0) turnHadTools = true
+          pendingToolCalls.clear()
+          startedToolIds.clear()
+          fallbackText = ''
+          latestUsage = undefined
+          isWakeupRun = false
+          currentWakeupOnly = false
+          openStep(step + 1)
         }
-      }
-
-      const initialWindow = deps.getModelContextWindow?.(externalAgentId, effectiveModel)
-        ?? resolveFallbackContextWindow(externalAgentId, effectiveModel)
-      syncRequestContextIfNeeded(initialWindow)
-
-      const effectivePermissionMode = priorBinding?.permissionMode ?? adapter.defaultPermissionMode
-      let outcome: ExternalTurnOutcome
-      if (isWakeupOnlyTurn && adapter.drainWakeupTurn !== undefined) {
-        isWakeupRun = true
-        outcome = await adapter.drainWakeupTurn(agent.id, signal, handleTurnEvent)
-      } else {
-        coord.pendingWakeupAfterRun = false
-        const mcpServers = deps.resolveMcpServers ? await deps.resolveMcpServers(agent.id) : []
-        let attemptedExternalSessionId = priorBinding?.externalSessionId
-        let retriedFreshSession = false
-        while (true) {
-          try {
-            const candidate = await adapter.runTurn(subprocess, {
-              prompt: promptText,
-              ...(promptImages.length > 0 ? { images: promptImages } : {}),
-              cwd,
-              dshSessionId: agent.id,
-              model: effectiveModel,
-              ...(effectiveReasoningEffort === undefined ? {} : { reasoningEffort: effectiveReasoningEffort }),
-              ...(attemptedExternalSessionId === undefined ? {} : { externalSessionId: attemptedExternalSessionId }),
-              ...(effectivePermissionMode === undefined ? {} : { permissionMode: effectivePermissionMode }),
-              permissionPolicy: deps.getPermissionPolicy(),
-              ...(mcpServers.length > 0 ? { mcpServers } : {}),
-              signal,
-              onEvent: handleTurnEvent,
-            })
-            if (candidate.resumeRejected === true && attemptedExternalSessionId !== undefined && !signal.aborted) {
-              deps.store.clearExternalSessionId(agent.id, externalAgentId, attemptedExternalSessionId)
-              if (!retriedFreshSession && !stepHasTools && !attempt.hasAnyOutput() && startedToolIds.size === 0) {
-                retriedFreshSession = true
-                attemptedExternalSessionId = undefined
-                continue
-              }
-              throw new ExternalResumeRejectedError(
-                candidate.error ?? `${externalAgentId} rejected resumed session "${attemptedExternalSessionId}"`,
-              )
-            }
-            outcome = candidate
-            break
-          } catch (runErr) {
-            if (
-              !signal.aborted
-              && attemptedExternalSessionId !== undefined
-              && isResumeRejectedError(runErr)
-            ) {
-              deps.store.clearExternalSessionId(agent.id, externalAgentId, attemptedExternalSessionId)
-              if (!retriedFreshSession && !stepHasTools && !attempt.hasAnyOutput() && startedToolIds.size === 0) {
-                retriedFreshSession = true
-                attemptedExternalSessionId = undefined
-                continue
-              }
-            }
-            throw runErr
+        attemptIndex += 1
+        agent.session.append('step/start', { turn, step })
+        stepOpen = true
+        if (!currentWakeupOnly) {
+          for (const message of currentMessages) {
+            agent.session.append('user/message', message, { surfaceOp: 'append' })
           }
         }
-      }
 
-      if (outcome.terminalConfirmed === false) {
-        throw new Error(outcome.error ?? `${externalAgentId} stream ended without a terminal completion frame`)
-      }
-
-      fallbackText = normalizeExternalFileLinks(outcome.finalText)
-      if (outcome.externalSessionId !== undefined) {
-        deps.store.recordExternalSessionId(agent.id, externalAgentId, outcome.externalSessionId)
-      }
-
-      const persistentPendingSet = new Set(outcome.pendingToolCallIds ?? [])
-      flushPendingToolsBeforeStepClose('background', persistentPendingSet)
-      for (const rawId of [...coord.backgroundMeta.keys()]) {
-        if (!persistentPendingSet.has(rawId)) {
-          coord.backgroundMeta.delete(rawId)
+        const attemptAbort = new AbortController()
+        const onOuterAbort = (): void => { attemptAbort.abort(signal.reason) }
+        if (signal.aborted) attemptAbort.abort(signal.reason)
+        else signal.addEventListener('abort', onOuterAbort, { once: true })
+        let liveSteer: ExternalSteerHandler | undefined
+        let attemptActive = true
+        let steeringInterrupted = false
+        const queuedSteeringIds: MessageId[] = []
+        let steerPumpScheduled = false
+        let steerPump: Promise<void> = Promise.resolve()
+        const interruptForSteering = (): void => {
+          if (!attemptActive || signal.aborted || steeringInterrupted) return
+          steeringInterrupted = true
+          queuedSteeringIds.length = 0
+          attemptAbort.abort(new Error('external steering'))
         }
-      }
-      for (const task of deps.store.getTasks(agent.id)) {
-        if (task.status !== 'running') continue
-        const stillPending = persistentPendingSet.has(task.taskId)
-          || (task.toolUseId !== undefined && persistentPendingSet.has(task.toolUseId))
-        if (!stillPending) {
-          deps.store.updateTask(agent.id, task.taskId, { status: 'completed' })
+        const scheduleSteerPump = (): void => {
+          if (steerPumpScheduled) return
+          steerPumpScheduled = true
+          steerPump = steerPump.then(async () => {
+            steerPumpScheduled = false
+            while (attemptActive && !steeringInterrupted && queuedSteeringIds.length > 0) {
+              const id = queuedSteeringIds[0]
+              if (id === undefined) break
+              const message = agent.inbox.nextStep.find(candidate => candidate.id === id)
+              if (message === undefined) {
+                queuedSteeringIds.shift()
+                continue
+              }
+              const handler = liveSteer
+              if (handler === undefined) {
+                // Live-capable adapters register their handler once the CLI is
+                // ready; keep the message queued instead of aborting startup and
+                // losing the initial prompt from the CLI context.
+                if (adapter.supportsLiveSteer === true) return
+                interruptForSteering()
+                return
+              }
+              let accepted = false
+              try {
+                const payload = await extractUserTurnPayload([message], attachments, signal)
+                if (!agent.inbox.nextStep.some(candidate => candidate.id === message.id)) {
+                  queuedSteeringIds.shift()
+                  continue
+                }
+                if (!attemptActive || steeringInterrupted || signal.aborted) return
+                accepted = await handler({
+                  prompt: payload.prompt,
+                  ...(payload.images.length > 0 ? { images: payload.images } : {}),
+                })
+              } catch {
+                accepted = false
+              }
+              if (accepted) {
+                // `true` is the adapter's delivery acknowledgement. Consume it
+                // even if the attempt is ending concurrently; leaving it in the
+                // inbox would make the post-run fallback resend accepted input.
+                if (!signal.aborted && agent.inbox.remove(message.id)) {
+                  agent.session.append('user/message', message, { surfaceOp: 'append' })
+                }
+                queuedSteeringIds.shift()
+                if (signal.aborted) return
+                continue
+              }
+              queuedSteeringIds.length = 0
+              if (attemptActive) interruptForSteering()
+              return
+            }
+          }).catch(() => {})
         }
-      }
-      deps.store.setBackgroundActive(agent.id, persistentPendingSet.size > 0)
+        const disposeInboxListener = agent.ctx.on('agent/inbox/inserted', ({ message }) => {
+          if (!attemptActive || steeringInterrupted || message.source.kind !== 'user') return
+          if (!agent.inbox.nextStep.some(candidate => candidate.id === message.id)) return
+          if (!queuedSteeringIds.includes(message.id)) queuedSteeringIds.push(message.id)
+          scheduleSteerPump()
+        })
+        for (const message of agent.inbox.nextStep) {
+          if (message.source.kind === 'user' && !queuedSteeringIds.includes(message.id)) {
+            queuedSteeringIds.push(message.id)
+          }
+        }
+        if (queuedSteeringIds.length > 0) scheduleSteerPump()
+        const cleanupAttemptSteering = async (): Promise<void> => {
+          attemptActive = false
+          disposeInboxListener()
+          signal.removeEventListener('abort', onOuterAbort)
+          await steerPump.catch(() => {})
+        }
 
-      const finalUsage = buildFinalUsage()
+        const initialWindow = deps.getModelContextWindow?.(externalAgentId, effectiveModel)
+          ?? resolveFallbackContextWindow(externalAgentId, effectiveModel)
+        syncRequestContextIfNeeded(initialWindow)
 
-      if (stepHasTools) {
-        closeStepIfOpen()
-        if (streamedNarrativeText !== '' || fallbackText.trim() !== '') {
-          openStep(step + 1)
-          agent.session.append('step/start', { turn, step })
-          stepOpen = true
-          if (streamedNarrativeText === '' && fallbackText.trim() !== '') {
+        const effectivePermissionMode = priorBinding?.permissionMode ?? adapter.defaultPermissionMode
+        let outcome: ExternalTurnOutcome | undefined
+        try {
+          if (currentWakeupOnly && adapter.drainWakeupTurn !== undefined) {
+            isWakeupRun = true
+            outcome = await adapter.drainWakeupTurn(agent.id, attemptAbort.signal, handleTurnEvent)
+          } else {
+            coord.pendingWakeupAfterRun = false
+            const mcpServers = deps.resolveMcpServers ? await deps.resolveMcpServers(agent.id) : []
+            let attemptedExternalSessionId = deps.store.get(agent.id)?.externalSessionId ?? priorBinding?.externalSessionId
+            let retriedFreshSession = false
+            while (true) {
+              try {
+                const candidate = await adapter.runTurn(subprocess, {
+                  prompt: currentPromptText,
+                  ...(currentPromptImages.length > 0 ? { images: currentPromptImages } : {}),
+                  cwd,
+                  dshSessionId: agent.id,
+                  model: effectiveModel,
+                  ...(effectiveReasoningEffort === undefined ? {} : { reasoningEffort: effectiveReasoningEffort }),
+                  ...(attemptedExternalSessionId === undefined ? {} : { externalSessionId: attemptedExternalSessionId }),
+                  ...(effectivePermissionMode === undefined ? {} : { permissionMode: effectivePermissionMode }),
+                  permissionPolicy: deps.getPermissionPolicy(),
+                  ...(mcpServers.length > 0 ? { mcpServers } : {}),
+                  signal: attemptAbort.signal,
+                  onEvent: handleTurnEvent,
+                  registerSteer: (handler) => {
+                    if (!attemptActive || steeringInterrupted) return
+                    liveSteer = handler
+                    scheduleSteerPump()
+                  },
+                })
+                if (steeringInterrupted && !signal.aborted) {
+                  if (candidate.externalSessionId !== undefined) {
+                    deps.store.recordExternalSessionId(agent.id, externalAgentId, candidate.externalSessionId)
+                  }
+                  throw new Error('external steering interrupted')
+                }
+                if (candidate.resumeRejected === true && attemptedExternalSessionId !== undefined && !signal.aborted) {
+                  deps.store.clearExternalSessionId(agent.id, externalAgentId, attemptedExternalSessionId)
+                  if (
+                    !retriedFreshSession
+                    && !turnHadOutput
+                    && !turnHadTools
+                    && !stepHasTools
+                    && !attempt.hasAnyOutput()
+                    && startedToolIds.size === 0
+                  ) {
+                    retriedFreshSession = true
+                    attemptedExternalSessionId = undefined
+                    continue
+                  }
+                  throw new ExternalResumeRejectedError(
+                    candidate.error ?? `${externalAgentId} rejected resumed session "${attemptedExternalSessionId}"`,
+                  )
+                }
+                outcome = candidate
+                break
+              } catch (runErr) {
+                if (steeringInterrupted && !signal.aborted) throw runErr
+                if (
+                  !signal.aborted
+                  && attemptedExternalSessionId !== undefined
+                  && isResumeRejectedError(runErr)
+                ) {
+                  deps.store.clearExternalSessionId(agent.id, externalAgentId, attemptedExternalSessionId)
+                  if (
+                    !retriedFreshSession
+                    && !turnHadOutput
+                    && !turnHadTools
+                    && !stepHasTools
+                    && !attempt.hasAnyOutput()
+                    && startedToolIds.size === 0
+                  ) {
+                    retriedFreshSession = true
+                    attemptedExternalSessionId = undefined
+                    continue
+                  }
+                }
+                throw runErr
+              }
+            }
+          }
+          if (steeringInterrupted && !signal.aborted) throw new Error('external steering interrupted')
+        } catch (error) {
+          await cleanupAttemptSteering()
+          if (steeringInterrupted && !signal.aborted) {
+            if (outcome?.externalSessionId !== undefined) {
+              deps.store.recordExternalSessionId(agent.id, externalAgentId, outcome.externalSessionId)
+            }
+            flushPendingToolsBeforeStepClose('interrupted')
+            if (stepOpen && !stepHasTools && attempt.hasAnyOutput()) {
+              try {
+                attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], true)
+              } catch {
+                attempt.abandonIfStarted()
+              }
+            } else {
+              attempt.abandonIfStarted()
+            }
+            closeStepIfOpen('step/end after steering interrupt')
+            const steering = await takePendingSteering()
+            if (steering === undefined) {
+              markTurnSettled(agent, turn)
+              return { kind: 'enter', messages: [] }
+            }
+            currentPromptText = steering.promptText
+            currentPromptImages = steering.promptImages
+            currentMessages = steering.messages
+            continue
+          }
+          throw error
+        }
+        await cleanupAttemptSteering()
+        if (outcome === undefined) throw new Error('external turn finished without an outcome')
+
+        if (outcome.terminalConfirmed === false) {
+          throw new Error(outcome.error ?? `${externalAgentId} stream ended without a terminal completion frame`)
+        }
+
+        fallbackText = normalizeExternalFileLinks(outcome.finalText)
+        if (outcome.externalSessionId !== undefined) {
+          deps.store.recordExternalSessionId(agent.id, externalAgentId, outcome.externalSessionId)
+        }
+
+        const persistentPendingSet = new Set(outcome.pendingToolCallIds ?? [])
+        flushPendingToolsBeforeStepClose('background', persistentPendingSet)
+        for (const rawId of [...coord.backgroundMeta.keys()]) {
+          if (!persistentPendingSet.has(rawId)) {
+            coord.backgroundMeta.delete(rawId)
+          }
+        }
+        for (const task of deps.store.getTasks(agent.id)) {
+          if (task.status !== 'running') continue
+          const stillPending = persistentPendingSet.has(task.taskId)
+            || (task.toolUseId !== undefined && persistentPendingSet.has(task.toolUseId))
+          if (!stillPending) {
+            deps.store.updateTask(agent.id, task.taskId, { status: 'completed' })
+          }
+        }
+        deps.store.setBackgroundActive(agent.id, persistentPendingSet.size > 0)
+
+        const finalUsage = buildFinalUsage()
+
+        if (stepHasTools) {
+          closeStepIfOpen()
+          if (streamedNarrativeText !== '' || fallbackText.trim() !== '') {
+            openStep(step + 1)
+            agent.session.append('step/start', { turn, step })
+            stepOpen = true
+            if (streamedNarrativeText === '' && fallbackText.trim() !== '') {
+              attempt.pushTextDelta(fallbackText)
+            }
+            attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
+            closeStepIfOpen()
+          }
+        } else {
+          const hasVisibleReply = streamedNarrativeText.trim() !== '' || fallbackText.trim() !== ''
+          if (streamedNarrativeText.trim() === '' && fallbackText.trim() !== '') {
             attempt.pushTextDelta(fallbackText)
           }
-          attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
-          closeStepIfOpen()
+          if (isWakeupRun && !attempt.hasAnyOutput() && fallbackText.trim() === '') {
+            closeStepIfOpen()
+          } else if (
+            !isWakeupRun
+            && persistentPendingSet.size === 0
+            && attempt.hasAnyOutput()
+            && !hasVisibleReply
+          ) {
+            throw new Error(
+              `${adapter.label} finished without a final reply (no final message text was returned). Retry or switch models.`,
+            )
+          } else {
+            attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
+            closeStepIfOpen()
+          }
         }
-      } else {
-        const hasVisibleReply = streamedNarrativeText.trim() !== '' || fallbackText.trim() !== ''
-        if (streamedNarrativeText.trim() === '' && fallbackText.trim() !== '') {
-          attempt.pushTextDelta(fallbackText)
-        }
-        if (isWakeupRun && !attempt.hasAnyOutput() && fallbackText.trim() === '') {
-          closeStepIfOpen()
-        } else if (
-          !isWakeupRun
-          && persistentPendingSet.size === 0
-          && attempt.hasAnyOutput()
-          && !hasVisibleReply
-        ) {
-          throw new Error(
-            `${adapter.label} finished without a final reply (no final message text was returned). Retry or switch models.`,
-          )
-        } else {
-          attempt.finishAndAppendMessage(providerLabel, effectiveModel, [], false, finalUsage)
-          closeStepIfOpen()
-        }
-      }
 
-      markTurnSettled(agent, turn)
-      return { kind: 'enter', messages: [] }
+        // Steering that arrived while the CLI was busy is claimed here: the
+        // external adapter owns the whole non-native turn, so the native loop
+        // never gets a step boundary to claim it from the inbox itself.
+        const steering = await takePendingSteering()
+        if (steering !== undefined) {
+          currentPromptText = steering.promptText
+          currentPromptImages = steering.promptImages
+          currentMessages = steering.messages
+          continue
+        }
+        markTurnSettled(agent, turn)
+        return { kind: 'enter', messages: [] }
+      }
     } catch (error) {
+      turnAborted = signal.aborted
       if (signal.aborted) {
         coord.backgroundMeta.clear()
         coord.pendingWakeupAfterRun = false
@@ -1269,6 +1498,7 @@ export function installExternalTurnDriver(deps: TurnDriverDeps): () => void {
       if (coord.pendingWakeupAfterRun && !deps.store.isRunning(agent.id)) {
         scheduleWakeupIfReady(agent, coord)
       }
+      if (!turnAborted) wakePendingAfterIdle(agent)
     }
   }, { global: true, prepend: true })
 

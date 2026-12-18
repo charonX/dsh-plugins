@@ -10,6 +10,7 @@ import {
   CodexAdapter,
   CursorAdapter,
   ExternalResumeRejectedError,
+  type ExternalSteerHandler,
   PiAdapter,
   ResumeRejectedError,
   acquirePiSessionLock,
@@ -182,6 +183,7 @@ describe('external agent stream parsers and probes', () => {
       '--input-format', 'stream-json',
       '--verbose',
       '--include-partial-messages',
+      '--replay-user-messages',
       '--permission-mode', 'acceptEdits',
       '--permission-prompt-tool', 'stdio',
       '--disallowedTools', 'AskUserQuestion',
@@ -913,6 +915,7 @@ describe('external agent stream parsers and probes', () => {
       '--input-format', 'stream-json',
       '--verbose',
       '--include-partial-messages',
+      '--replay-user-messages',
       '--permission-mode', 'acceptEdits',
       '--permission-prompt-tool', 'stdio',
       '--disallowedTools', 'AskUserQuestion',
@@ -2632,5 +2635,486 @@ describe('external agent narration boundaries and probe errors', () => {
     expect(result.available).toBe(true)
     expect(result.commands).toEqual([])
     expect(result.probeError).toBe('probe read failed')
+  })
+})
+
+describe('live steering adapters', () => {
+  it('Claude keeps its stream-json process alive until the steered turn finishes', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const wroteFrames: string[] = []
+    let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+    const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      doneResolve = resolve
+    })
+    const initialSeen = Promise.withResolvers<void>()
+    let steered = false
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (line === '') continue
+        wroteFrames.push(line)
+        const frame = JSON.parse(line) as { type?: string; uuid?: string }
+        if (frame.type !== 'user') continue
+        if (!steered) {
+          stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-steer-session' })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'assistant',
+            message: { content: [{ type: 'text', text: 'partial' }] },
+          })}\n`)
+          initialSeen.resolve()
+          continue
+        }
+        // Simulate steering written during pure text generation: the current
+        // turn ends first, then the CLI starts a new turn for the steered input.
+        stdout.write(`${JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'first answer',
+          session_id: 'claude-steer-session',
+        })}\n`)
+        setTimeout(() => {
+          stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-steer-session' })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'user',
+            isReplay: true,
+            uuid: frame.uuid,
+            message: { role: 'user', content: 'change direction' },
+          })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'assistant',
+            message: { content: [{ type: 'text', text: 'steered answer' }] },
+          })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'steered answer',
+            session_id: 'claude-steer-session',
+          })}\n`)
+        }, 10)
+      }
+    })
+    stdin.once('finish', () => {
+      stdout.end()
+      doneResolve({ exitCode: 0, signal: null })
+    })
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/claude',
+      spawn: () => ({
+        stdin,
+        stdout,
+        done,
+        collected: { stderr: { readFrom: () => ({ text: '' }) } },
+        terminate: () => {
+          stdout.end()
+          doneResolve({ exitCode: null, signal: 'SIGTERM' })
+        },
+      }),
+    } as unknown as SubprocessRuntime
+
+    let steerHandler: ExternalSteerHandler | undefined
+    const steerReady = Promise.withResolvers<ExternalSteerHandler>()
+    const adapter = new ClaudeCodeAdapter([], { steerSettleMs: 1_000 })
+    const run = adapter.runTurn(fakeSubprocess, {
+      prompt: 'start work',
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      registerSteer: (handler) => {
+        steerHandler = handler
+        steerReady.resolve(handler)
+      },
+    })
+    await initialSeen.promise
+    await steerReady.promise
+    steered = true
+    expect(await steerHandler!({ prompt: 'change direction' })).toBe(true)
+    const outcome = await run
+    expect(outcome.externalSessionId).toBe('claude-steer-session')
+    expect(outcome.finalText).toBe('steered answer')
+    const userFrames = wroteFrames
+      .map(line => JSON.parse(line) as { type?: string; uuid?: string; message?: { content: Array<{ text?: string }> } })
+      .filter(frame => frame.type === 'user')
+    expect(userFrames).toHaveLength(2)
+    expect(userFrames[1]?.uuid).toEqual(expect.any(String))
+    expect(userFrames[1]?.message?.content[0]?.text).toBe('change direction')
+  })
+
+  it('Pi RPC forwards live steer commands and waits for the steered run to settle', async () => {
+    const spawnArgvs: string[][] = []
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const wroteFrames: Array<Record<string, unknown>> = []
+    let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+    const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      doneResolve = resolve
+    })
+    const promptSeen = Promise.withResolvers<void>()
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (line === '') continue
+        const frame = JSON.parse(line) as { type?: string; id?: string; message?: string }
+        wroteFrames.push(frame as Record<string, unknown>)
+        if (frame.type === 'prompt') {
+          promptSeen.resolve()
+        } else if (frame.type === 'steer') {
+          stdout.write(`${JSON.stringify({ type: 'response', id: frame.id, command: 'steer', success: true })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', delta: 'steered answer' },
+          })}\n`)
+          stdout.write(`${JSON.stringify({
+            type: 'agent_end',
+            messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'steered answer' }] }],
+          })}\n`)
+        }
+      }
+    })
+    stdin.once('finish', () => {
+      stdout.end()
+      doneResolve({ exitCode: 0, signal: null })
+    })
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/pi',
+      spawn: (spec: { argv: string[] }) => {
+        spawnArgvs.push([...spec.argv])
+        return {
+          stdin,
+          stdout,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            stdout.end()
+            doneResolve({ exitCode: null, signal: 'SIGTERM' })
+          },
+        }
+      },
+    } as unknown as SubprocessRuntime
+
+    let steerHandler: ExternalSteerHandler | undefined
+    const steerReady = Promise.withResolvers<ExternalSteerHandler>()
+    const adapter = new PiAdapter()
+    const run = adapter.runTurn(fakeSubprocess, {
+      prompt: 'start work',
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      registerSteer: (handler) => {
+        steerHandler = handler
+        steerReady.resolve(handler)
+      },
+    })
+    await promptSeen.promise
+    await steerReady.promise
+    expect(await steerHandler!({ prompt: 'change direction' })).toBe(true)
+    const outcome = await run
+    expect(spawnArgvs[0]).toEqual(expect.arrayContaining(['--mode', 'rpc']))
+    expect(outcome.finalText).toBe('steered answer')
+    expect(wroteFrames.find(frame => frame['type'] === 'steer')).toMatchObject({
+      type: 'steer',
+      message: 'change direction',
+    })
+  })
+
+  it('Codex app-server forwards turn/steer with the expected active turn id', async () => {
+    const sharedHome = mkdtempSync(join(tmpdir(), 'codex-live-steer-home-'))
+    const clientRequests: Array<{ method?: string; params?: Record<string, unknown> }> = []
+    const turnStarted = Promise.withResolvers<void>()
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/codex',
+      spawn: () => {
+        const clientToAgent = new PassThrough()
+        const agentToClient = new PassThrough()
+        let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null }) => void
+        const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+          doneResolve = resolve
+        })
+        let buf = ''
+        clientToAgent.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          let nl = buf.indexOf('\n')
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            nl = buf.indexOf('\n')
+            if (line === '') continue
+            const msg = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> }
+            if (msg.method !== undefined) clientRequests.push({ method: msg.method, ...(msg.params === undefined ? {} : { params: msg.params }) })
+            if (msg.method === 'initialize') {
+              agentToClient.write(`${JSON.stringify({ id: msg.id, result: { userAgent: 'codex-test' } })}\n`)
+            } else if (msg.method === 'thread/start') {
+              agentToClient.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 'thr-live' } } })}\n`)
+            } else if (msg.method === 'turn/start') {
+              agentToClient.write(`${JSON.stringify({ id: msg.id, result: { turn: { id: 'turn-live' } } })}\n`)
+              agentToClient.write(`${JSON.stringify({ method: 'turn/started', params: { threadId: 'thr-live', turn: { id: 'turn-live' } } })}\n`)
+              turnStarted.resolve()
+            } else if (msg.method === 'turn/steer') {
+              agentToClient.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`)
+              agentToClient.write(`${JSON.stringify({
+                method: 'item/agentMessage/delta',
+                params: { threadId: 'thr-live', turnId: 'turn-live', itemId: 'm1', delta: 'steered answer' },
+              })}\n`)
+              agentToClient.write(`${JSON.stringify({
+                method: 'item/completed',
+                params: { threadId: 'thr-live', turnId: 'turn-live', item: { id: 'm1', type: 'agentMessage', text: 'steered answer', phase: 'final_answer' } },
+              })}\n`)
+              agentToClient.write(`${JSON.stringify({
+                method: 'turn/completed',
+                params: { threadId: 'thr-live', turn: { id: 'turn-live', status: 'completed' } },
+              })}\n`)
+            }
+          }
+        })
+        clientToAgent.once('finish', () => {
+          agentToClient.end()
+          doneResolve({ exitCode: 0, signal: null })
+        })
+        return {
+          stdin: clientToAgent,
+          stdout: agentToClient,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            agentToClient.end()
+            doneResolve({ exitCode: null, signal: 'SIGTERM' })
+          },
+        }
+      },
+    } as unknown as SubprocessRuntime
+
+    try {
+      let steerHandler: ExternalSteerHandler | undefined
+      const steerReady = Promise.withResolvers<ExternalSteerHandler>()
+      const adapter = new CodexAdapter([], { sharedCodexHome: sharedHome })
+      const run = adapter.runTurn(fakeSubprocess, {
+        prompt: 'start work',
+        cwd: '/tmp',
+        permissionPolicy: 'allow',
+        signal: new AbortController().signal,
+        onEvent: () => {},
+        registerSteer: (handler) => {
+          steerHandler = handler
+          steerReady.resolve(handler)
+        },
+      })
+      await turnStarted.promise
+      await steerReady.promise
+      expect(await steerHandler!({ prompt: 'change direction' })).toBe(true)
+      const outcome = await run
+      expect(outcome.finalText).toBe('steered answer')
+      expect(clientRequests.find(request => request.method === 'turn/steer')?.params).toMatchObject({
+        threadId: 'thr-live',
+        expectedTurnId: 'turn-live',
+        input: [{ type: 'text', text: 'change direction' }],
+      })
+    } finally {
+      rmSync(sharedHome, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('ACP live steering', () => {
+  it('cancels the active ACP prompt and runs the steered input in the same session and process', async () => {
+    const clientToAgent = new PassThrough()
+    const agentToClient = new PassThrough()
+    let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+    const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve) => {
+      doneResolve = resolve
+    })
+    const prompts: string[] = []
+    const firstPromptSeen = Promise.withResolvers<void>()
+    let pendingPromptId: unknown
+    let spawnCount = 0
+    let buf = ''
+    clientToAgent.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (line === '') continue
+        const msg = JSON.parse(line) as {
+          id?: unknown
+          method?: string
+          params?: { sessionId?: string; prompt?: Array<{ type?: string; text?: string }> }
+        }
+        if (msg.method === 'initialize') {
+          agentToClient.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } },
+          })}\n`)
+        } else if (msg.method === 'session/new') {
+          agentToClient.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { sessionId: 'acp-steer-session' },
+          })}\n`)
+        } else if (msg.method === 'session/prompt') {
+          const text = (msg.params?.prompt ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('')
+          prompts.push(text)
+          if (prompts.length === 1) {
+            pendingPromptId = msg.id
+            firstPromptSeen.resolve()
+          } else {
+            agentToClient.write(`${JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: 'acp-steer-session',
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'steered answer' } },
+              },
+            })}\n`)
+            agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })}\n`)
+          }
+        } else if (msg.method === 'session/cancel') {
+          if (pendingPromptId !== undefined) {
+            agentToClient.write(`${JSON.stringify({
+              jsonrpc: '2.0',
+              id: pendingPromptId,
+              result: { stopReason: 'cancelled' },
+            })}\n`)
+            pendingPromptId = undefined
+          }
+        } else if (msg.id !== undefined) {
+          agentToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+        }
+      }
+    })
+    clientToAgent.once('finish', () => {
+      agentToClient.end()
+      doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+    })
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/agy',
+      spawn: () => {
+        spawnCount += 1
+        return {
+          stdin: clientToAgent,
+          stdout: agentToClient,
+          done,
+          collected: { stderr: { readFrom: () => ({ text: '' }) } },
+          terminate: () => {
+            agentToClient.end()
+            doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+          },
+        }
+      },
+    } as unknown as SubprocessRuntime
+
+    let steerHandler: ExternalSteerHandler | undefined
+    const steerReady = Promise.withResolvers<ExternalSteerHandler>()
+    const adapter = new AgyAdapter()
+    const run = adapter.runTurn(fakeSubprocess, {
+      prompt: 'start work',
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      registerSteer: (handler) => {
+        steerHandler = handler
+        steerReady.resolve(handler)
+      },
+    })
+    await firstPromptSeen.promise
+    await steerReady.promise
+    expect(await steerHandler!({ prompt: 'change direction' })).toBe(true)
+    const outcome = await run
+    expect(outcome.finalText).toBe('steered answer')
+    expect(prompts).toEqual(['start work', 'change direction'])
+    expect(spawnCount).toBe(1)
+    await adapter.dispose()
+  })
+})
+
+describe('Claude live steering delivery confirmation', () => {
+  it('resolves a steered message as rejected when the CLI reports message_undelivered', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    let doneResolve!: (res: { exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }) => void
+    const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve) => {
+      doneResolve = resolve
+    })
+    const initialSeen = Promise.withResolvers<void>()
+    let userFrames = 0
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (line === '') continue
+        const frame = JSON.parse(line) as { type?: string }
+        if (frame.type !== 'user') continue
+        userFrames += 1
+        if (userFrames === 1) {
+          initialSeen.resolve()
+        } else {
+          stdout.write(`${JSON.stringify({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'first answer',
+            session_id: 'claude-undelivered',
+            message_undelivered: 'session_not_opened',
+          })}\n`)
+        }
+      }
+    })
+    stdin.once('finish', () => {
+      stdout.end()
+      doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+    })
+    const fakeSubprocess = {
+      resolveExecutable: async () => '/usr/local/bin/claude',
+      spawn: () => ({
+        stdin,
+        stdout,
+        done,
+        collected: { stderr: { readFrom: () => ({ text: '' }) } },
+        terminate: () => {
+          stdout.end()
+          doneResolve({ exitCode: 0, signal: null, stdout: '', stderr: '' })
+        },
+      }),
+    } as unknown as SubprocessRuntime
+
+    let steerHandler: ExternalSteerHandler | undefined
+    const steerReady = Promise.withResolvers<ExternalSteerHandler>()
+    const adapter = new ClaudeCodeAdapter([], { steerSettleMs: 1_000 })
+    const run = adapter.runTurn(fakeSubprocess, {
+      prompt: 'start work',
+      cwd: '/tmp',
+      permissionPolicy: 'allow',
+      signal: new AbortController().signal,
+      onEvent: () => {},
+      registerSteer: (handler) => {
+        steerHandler = handler
+        steerReady.resolve(handler)
+      },
+    })
+    await initialSeen.promise
+    await steerReady.promise
+    expect(await steerHandler!({ prompt: 'change direction' })).toBe(false)
+    const outcome = await run
+    expect(outcome.finalText).toBe('first answer')
   })
 })

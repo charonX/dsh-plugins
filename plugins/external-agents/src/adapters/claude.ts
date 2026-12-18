@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -51,6 +52,7 @@ export const CLAUDE_PERMISSION_MODES = [
 ] as const
 
 const DEFAULT_ERROR_RESULT_GRACE_MS = 10_000
+const DEFAULT_CLAUDE_STEER_SETTLE_MS = 8_000
 const RESUME_REJECTED_PHRASES = [
   'no conversation found',
   'no saved session found',
@@ -68,6 +70,7 @@ export interface ClaudeModelUsageEntry {
 
 export interface ClaudeCodeAdapterOptions {
   readonly errorResultGraceMs?: number
+  readonly steerSettleMs?: number
 }
 
 export interface ClaudeParseState {
@@ -584,8 +587,9 @@ export function parseClaudeLine(rawLine: string, state: ClaudeParseState): reado
       if (isClaudeResumeRejectedText(errMsg)) {
         state.resumeRejected = true
       }
-    } else if (typeof record.result === 'string') {
-      state.resultText = record.result
+    } else {
+      delete state.errorText
+      if (typeof record.result === 'string') state.resultText = record.result
     }
 
     const contextWindow = extractClaudeResultContextWindow(record)
@@ -654,7 +658,11 @@ export function parseClaudeInitResponse(payload: unknown): {
   }
 }
 
-export function buildClaudeStreamUserMessage(prompt: string, images: readonly ExternalImageInput[]): string {
+export function buildClaudeStreamUserMessage(
+  prompt: string,
+  images: readonly ExternalImageInput[],
+  uuid?: string,
+): string {
   const content: Array<Record<string, unknown>> = []
   if (prompt.trim() !== '') {
     content.push({ type: 'text', text: prompt })
@@ -671,6 +679,7 @@ export function buildClaudeStreamUserMessage(prompt: string, images: readonly Ex
   }
   return JSON.stringify({
     type: 'user',
+    ...(uuid === undefined ? {} : { uuid }),
     message: {
       role: 'user',
       content,
@@ -715,6 +724,7 @@ export function buildClaudeRunArgs(
     '--input-format', 'stream-json',
     '--verbose',
     '--include-partial-messages',
+    '--replay-user-messages',
     '--permission-mode', permissionMode,
     '--permission-prompt-tool', 'stdio',
     '--disallowedTools', 'AskUserQuestion',
@@ -741,6 +751,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
   readonly id = 'claude-code' as const
   readonly label = 'Claude Code'
   readonly command = 'claude'
+  readonly supportsLiveSteer = true
   readonly permissionModes = CLAUDE_PERMISSION_MODES
   readonly reasoning = CLAUDE_REASONING
   readonly defaultPermissionMode = 'acceptEdits'
@@ -949,8 +960,30 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       ? captureClaudeUsageBaseline(request.cwd, request.externalSessionId!)
       : undefined
     const errorResultGraceMs = this.options.errorResultGraceMs ?? DEFAULT_ERROR_RESULT_GRACE_MS
+    const steerSettleMs = this.options.steerSettleMs ?? DEFAULT_CLAUDE_STEER_SETTLE_MS
 
     let errorLingerTimer: ReturnType<typeof setTimeout> | undefined
+    let steerSettleTimer: ReturnType<typeof setTimeout> | undefined
+    const pendingSteers = new Map<string, (accepted: boolean) => void>()
+    const clearSteerSettleTimer = (): void => {
+      if (steerSettleTimer !== undefined) {
+        clearTimeout(steerSettleTimer)
+        steerSettleTimer = undefined
+      }
+    }
+    const settleSteer = (uuid: string, accepted: boolean): void => {
+      const resolve = pendingSteers.get(uuid)
+      if (resolve === undefined) return
+      pendingSteers.delete(uuid)
+      if (pendingSteers.size === 0) clearSteerSettleTimer()
+      resolve(accepted)
+    }
+    const resolvePendingSteers = (accepted: boolean): void => {
+      clearSteerSettleTimer()
+      const entries = [...pendingSteers.values()]
+      pendingSteers.clear()
+      for (const resolve of entries) resolve(accepted)
+    }
     try {
       let handle: SubprocessHandle
       try {
@@ -990,6 +1023,22 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           try { stdin.end() } catch { /* ignore */ }
         })
       }
+      request.registerSteer?.(async (input) => {
+        if (closeRequested) return false
+        const uuid = randomUUID()
+        const frame = `${buildClaudeStreamUserMessage(input.prompt, input.images ?? [], uuid)}\n`
+        return await new Promise<boolean>((resolve) => {
+          pendingSteers.set(uuid, resolve)
+          const writePromise = writeChain.then(() => new Promise<void>((res, rej) => {
+            stdin.write(frame, (err) => {
+              if (err != null) rej(err)
+              else res()
+            })
+          }))
+          writeChain = writePromise.catch(() => {})
+          writePromise.catch(() => { settleSteer(uuid, false) })
+        })
+      })
 
       const state: ClaudeParseState = {
         sawStreamDeltas: false,
@@ -1009,9 +1058,11 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           } catch {
             return
           }
-          if (typeof parsed === 'object' && parsed !== null) {
-            const rec = parsed as Record<string, unknown>
-            const controlReply = buildClaudeControlResponse(rec, request.permissionPolicy)
+          const record = typeof parsed === 'object' && parsed !== null
+            ? parsed as Record<string, unknown>
+            : undefined
+          if (record !== undefined) {
+            const controlReply = buildClaudeControlResponse(record, request.permissionPolicy)
             if (controlReply !== undefined) {
               pendingControls += 1
               writeChain = writeChain.then(() => new Promise<void>((resolve) => {
@@ -1022,16 +1073,32 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
               })
               return
             }
+            if (record.type === 'user' && typeof record.uuid === 'string') {
+              settleSteer(record.uuid, true)
+            }
           }
 
           for (const event of parseClaudeLine(line, state)) {
             await request.onEvent(event)
           }
 
-          if (state.sawResult) {
-            closeRequested = true
-            maybeCloseStdin()
-            if (state.errorText !== undefined && errorLingerTimer === undefined) {
+          if (record?.type === 'result') {
+            if (typeof record.message_undelivered === 'string') {
+              for (const uuid of [...pendingSteers.keys()]) settleSteer(uuid, false)
+            }
+            if (pendingSteers.size === 0) {
+              clearSteerSettleTimer()
+              closeRequested = true
+              maybeCloseStdin()
+            } else if (steerSettleTimer === undefined) {
+              steerSettleTimer = setTimeout(() => {
+                steerSettleTimer = undefined
+                const entries = [...pendingSteers.entries()]
+                pendingSteers.clear()
+                for (const [, resolve] of entries) resolve(false)
+              }, steerSettleMs)
+            }
+            if (pendingSteers.size === 0 && state.errorText !== undefined && errorLingerTimer === undefined) {
               errorLingerTimer = setTimeout(() => {
                 try { handle.terminate() } catch { /* ignore */ }
               }, errorResultGraceMs)
@@ -1040,6 +1107,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         }),
       ])
 
+      resolvePendingSteers(false)
       if (errorLingerTimer !== undefined) {
         clearTimeout(errorLingerTimer)
         errorLingerTimer = undefined
@@ -1081,6 +1149,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         finalText: state.resultText !== undefined && state.resultText !== '' ? state.resultText : deliverableText(state),
       }
     } finally {
+      resolvePendingSteers(false)
       if (errorLingerTimer !== undefined) {
         clearTimeout(errorLingerTimer)
       }

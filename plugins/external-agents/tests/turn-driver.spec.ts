@@ -1096,6 +1096,527 @@ describe('external turn driver', () => {
     expect(turnEnd?.type === 'turn/end' ? turnEnd.data.reason.kind : undefined).toBe('aborted')
   })
 
+  it('delivers steering submitted during a running external turn as another step in the same turn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-steer-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin)
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-steer-1', 'agy')
+
+    const firstStarted = Promise.withResolvers<void>()
+    const releaseFirst = Promise.withResolvers<void>()
+    const prompts: string[] = []
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        prompts.push(request.prompt)
+        if (prompts.length === 1) {
+          firstStarted.resolve()
+          await releaseFirst.promise
+          await request.onEvent({ type: 'text_delta', delta: 'first reply' })
+          return { externalSessionId: 'agy-steer-session', finalText: 'first reply' }
+        }
+        expect(request.externalSessionId).toBe('agy-steer-session')
+        await request.onEvent({ type: 'text_delta', delta: `steered:${request.prompt}` })
+        return { externalSessionId: 'agy-steer-session', finalText: `steered:${request.prompt}` }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => { events.push(event) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-steer-1'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    const agent = handle.agent
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'start work' }],
+      source: { kind: 'user' },
+    }))
+    await firstStarted.promise
+    agent.steer(createUserMessage({
+      content: [{ type: 'text', text: 'change direction' }],
+      source: { kind: 'user' },
+    }))
+    releaseFirst.resolve()
+    await agent.whenIdle()
+
+    expect(errors).toEqual([])
+    expect(prompts).toEqual(['start work', 'change direction'])
+    expect(agent.inbox.nextStep).toEqual([])
+    const userTexts = events
+      .filter(event => event.type === 'user/message')
+      .map(event => event.type === 'user/message'
+        ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
+        : '')
+    expect(userTexts).toEqual(['start work', 'change direction'])
+    const turnEnds = events.filter(event => event.type === 'turn/end')
+    expect(turnEnds).toHaveLength(1)
+    expect(turnEnds[0]?.type === 'turn/end' ? turnEnds[0].data.reason.kind : undefined).toBe('completed')
+    assertV4ToolStepLifecycle(events)
+  })
+
+  it('drains follow-up input queued during a running external turn instead of stranding it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-queue-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin)
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-queue-1', 'agy')
+
+    const firstStarted = Promise.withResolvers<void>()
+    const releaseFirst = Promise.withResolvers<void>()
+    const prompts: string[] = []
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        prompts.push(request.prompt)
+        if (prompts.length === 1) {
+          firstStarted.resolve()
+          await releaseFirst.promise
+        }
+        await request.onEvent({ type: 'text_delta', delta: `reply:${request.prompt}` })
+        return { externalSessionId: 'agy-queue-session', finalText: `reply:${request.prompt}` }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => { events.push(event) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-queue-1'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    const agent = handle.agent
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'start work' }],
+      source: { kind: 'user' },
+    }))
+    await firstStarted.promise
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'queued task' }],
+      source: { kind: 'user' },
+    }))
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'queued task 2' }],
+      source: { kind: 'user' },
+    }))
+    releaseFirst.resolve()
+
+    await vi.waitFor(() => {
+      expect(prompts).toEqual(['start work', 'queued task', 'queued task 2'])
+    })
+    await agent.whenIdle()
+
+    expect(errors).toEqual([])
+    expect(agent.inbox.nextTurn).toEqual([])
+    const turnEnds = events.filter(event => event.type === 'turn/end')
+    expect(turnEnds).toHaveLength(3)
+    assertV4ToolStepLifecycle(events)
+  })
+
+  it('interrupts a running external turn on steering when the adapter cannot steer live', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-steer-fallback-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin)
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-steer-fallback', 'agy')
+
+    const firstStarted = Promise.withResolvers<void>()
+    let firstSignal: AbortSignal | undefined
+    const prompts: string[] = []
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        prompts.push(request.prompt)
+        if (prompts.length === 1) {
+          await request.onEvent({ type: 'session', externalSessionId: 'agy-fallback-session' })
+          firstSignal = request.signal
+          firstStarted.resolve()
+          await new Promise<void>((_resolve, reject) => {
+            if (request.signal.aborted) {
+              reject(request.signal.reason ?? new Error('aborted'))
+              return
+            }
+            request.signal.addEventListener(
+              'abort',
+              () => reject(request.signal.reason ?? new Error('aborted')),
+              { once: true },
+            )
+          })
+        }
+        await request.onEvent({ type: 'text_delta', delta: `reply:${request.prompt}` })
+        return { externalSessionId: 'agy-fallback-session', finalText: `reply:${request.prompt}` }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => { events.push(event) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-steer-fallback'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    const agent = handle.agent
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'start work' }],
+      source: { kind: 'user' },
+    }))
+    await firstStarted.promise
+    agent.steer(createUserMessage({
+      content: [{ type: 'text', text: 'change direction' }],
+      source: { kind: 'user' },
+    }))
+
+    await vi.waitFor(() => {
+      expect(prompts).toEqual(['start work', 'change direction'])
+    })
+    await agent.whenIdle()
+
+    expect(firstSignal?.aborted).toBe(true)
+    expect(errors).toEqual([])
+    expect(agent.inbox.nextStep).toEqual([])
+    const userTexts = events
+      .filter(event => event.type === 'user/message')
+      .map(event => event.type === 'user/message'
+        ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
+        : '')
+    expect(userTexts).toEqual(['start work', 'change direction'])
+    const turnEnds = events.filter(event => event.type === 'turn/end')
+    expect(turnEnds).toHaveLength(1)
+    expect(turnEnds[0]?.type === 'turn/end' ? turnEnds[0].data.reason.kind : undefined).toBe('completed')
+    assertV4ToolStepLifecycle(events)
+  })
+
+  it('falls back to abort and resume when a live steer handler rejects the message', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-steer-reject-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin)
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-steer-reject', 'agy')
+
+    const firstStarted = Promise.withResolvers<void>()
+    let firstSignal: AbortSignal | undefined
+    const prompts: string[] = []
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      supportsLiveSteer: true,
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        prompts.push(request.prompt)
+        await request.onEvent({ type: 'session', externalSessionId: 'agy-reject-session' })
+        if (prompts.length === 1) {
+          request.registerSteer?.(async () => false)
+          firstSignal = request.signal
+          firstStarted.resolve()
+          await new Promise<void>((_resolve, reject) => {
+            if (request.signal.aborted) {
+              reject(request.signal.reason ?? new Error('aborted'))
+              return
+            }
+            request.signal.addEventListener(
+              'abort',
+              () => reject(request.signal.reason ?? new Error('aborted')),
+              { once: true },
+            )
+          })
+        }
+        await request.onEvent({ type: 'text_delta', delta: `reply:${request.prompt}` })
+        return { externalSessionId: 'agy-reject-session', finalText: `reply:${request.prompt}` }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => { events.push(event) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-steer-reject'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    const agent = handle.agent
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'start work' }],
+      source: { kind: 'user' },
+    }))
+    await firstStarted.promise
+    agent.steer(createUserMessage({
+      content: [{ type: 'text', text: 'change direction' }],
+      source: { kind: 'user' },
+    }))
+
+    await vi.waitFor(() => {
+      expect(prompts).toEqual(['start work', 'change direction'])
+    })
+    await agent.whenIdle()
+
+    expect(firstSignal?.aborted).toBe(true)
+    expect(errors).toEqual([])
+    expect(agent.inbox.nextStep).toEqual([])
+    const turnEnds = events.filter(event => event.type === 'turn/end')
+    expect(turnEnds).toHaveLength(1)
+    assertV4ToolStepLifecycle(events)
+  })
+
+  it('forwards steering to an adapter live handler without interrupting the running turn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ext-steer-live-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionPlugin)
+    await ctx.plugin(LlmPlugin)
+    await ctx.plugin(ToolsPlugin)
+    await ctx.plugin(NativeToolRegistryPlugin)
+    await ctx.plugin(SystemPromptPlugin)
+    await ctx.plugin(SubprocessLocalPlugin)
+    await ctx.plugin(AgentRegistryPlugin)
+    await ctx.plugin(AgentLoopPlugin)
+
+    const store = new ExternalSessionStore(join(dir, 'sessions.json'))
+    store.setAgent('sess-steer-live', 'agy')
+
+    const firstStarted = Promise.withResolvers<void>()
+    const releaseFirst = Promise.withResolvers<void>()
+    let firstSignal: AbortSignal | undefined
+    const prompts: string[] = []
+    const steeredPrompts: string[] = []
+    const fakeAgy: ExternalAgentAdapter = {
+      id: 'agy',
+      label: 'Antigravity',
+      command: 'agy',
+      permissionModes: [],
+      supportsLiveSteer: true,
+      probe: async () => ({
+        available: true,
+        command: 'agy',
+        models: [{ id: 'default', name: 'Default' }],
+        defaultModel: 'default',
+        permissionModes: [],
+      }),
+      runTurn: async (_subprocess, request) => {
+        prompts.push(request.prompt)
+        firstSignal = request.signal
+        request.registerSteer?.(async (input) => {
+          steeredPrompts.push(input.prompt)
+          return true
+        })
+        await request.onEvent({ type: 'session', externalSessionId: 'agy-live-session' })
+        firstStarted.resolve()
+        await releaseFirst.promise
+        await request.onEvent({ type: 'text_delta', delta: 'live reply' })
+        return { externalSessionId: 'agy-live-session', finalText: 'live reply' }
+      },
+    }
+
+    cleanups.push(installExternalTurnDriver({
+      ctx,
+      adapters: new Map([['agy', fakeAgy]]),
+      store,
+      getSubprocess: () => ctx.get('subprocess') as SubprocessRuntime | undefined,
+      getPermissionPolicy: () => 'allow',
+      resolvePresetForSession: () => null,
+    }))
+
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) }, { global: true })
+    const events: SessionEvent[] = []
+    ctx.on('session/event', (_session, event) => { events.push(event) }, { global: true })
+
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('sess-steer-live'),
+      meta: { cwd: dir },
+      agentOptions: { provider: 'ext-agy', model: 'default' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    const agent = handle.agent
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'start work' }],
+      source: { kind: 'user' },
+    }))
+    await firstStarted.promise
+    agent.steer(createUserMessage({
+      content: [{ type: 'text', text: 'change direction' }],
+      source: { kind: 'user' },
+    }))
+
+    await vi.waitFor(() => {
+      expect(steeredPrompts).toEqual(['change direction'])
+    })
+    agent.steer(createUserMessage({
+      content: [{ type: 'text', text: 'also check tests' }],
+      source: { kind: 'user' },
+    }))
+    await vi.waitFor(() => {
+      expect(steeredPrompts).toEqual(['change direction', 'also check tests'])
+    })
+    expect(firstSignal?.aborted).toBe(false)
+    releaseFirst.resolve()
+    await agent.whenIdle()
+
+    expect(errors).toEqual([])
+    expect(prompts).toEqual(['start work'])
+    expect(agent.inbox.nextStep).toEqual([])
+    const userTexts = events
+      .filter(event => event.type === 'user/message')
+      .map(event => event.type === 'user/message'
+        ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
+        : '')
+    expect(userTexts).toEqual(['start work', 'change direction', 'also check tests'])
+    const turnEnds = events.filter(event => event.type === 'turn/end')
+    expect(turnEnds).toHaveLength(1)
+    assertV4ToolStepLifecycle(events)
+  })
+
   it('fails closed when terminalConfirmed is false and isolates pre-tool interim narration from final step', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ext-fail-closed-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
