@@ -215,3 +215,38 @@ export interface AnalyticsReviewInfo {
   readonly updatedAt: string
   readonly excerpt: string
 }
+
+export type AnalyticsSyncStatus = 'idle' | 'running' | 'auth_expired' | 'error'
+
+export interface AnalyticsSyncSummary {
+  readonly fetchedArticles: number
+  readonly importedArticles: number
+  readonly importedComments: number
+  readonly skippedFrozen: number
+  readonly skippedUnchangedComments: number
+  readonly skippedCursorStop: boolean
+  readonly durationMs: number
+}
+
+export interface AnalyticsSyncStateView {
+  readonly status: AnalyticsSyncStatus
+  readonly lastSyncedAt: string | null
+  readonly lastErrorCode: string | null
+  readonly lastErrorMessage: string | null
+  readonly lastSummary: AnalyticsSyncSummary | null
+  readonly autoSyncEnabled: boolean
+  readonly autoSyncHour: number
+  readonly autoSyncMinute: number
+  readonly lastAutoSyncDate: string | null
+}
+
+export interface AnalyticsSyncConfigPatch {
+  readonly autoSyncEnabled?: boolean
+  readonly autoSyncHour?: number
+  readonly autoSyncMinute?: number
+}
+
+export interface AnalyticsSyncRunResponse {
+  readonly syncState: AnalyticsSyncStateView
+  readonly summary: AnalyticsSyncSummary | null
+}

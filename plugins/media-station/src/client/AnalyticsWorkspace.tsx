@@ -17,12 +17,12 @@ import type {
   AnalyticsPlatformFilter,
   AnalyticsRange,
   AnalyticsReviewInfo,
+  AnalyticsSyncStateView,
   ArticleSummary,
 } from '../shared/api.ts'
 import {
   buildAnalyticsArticlePrompt,
   buildAnalyticsCommentTopicsPrompt,
-  buildAnalyticsSyncViaBrowserPrompt,
   buildAnalyticsWeeklyReviewPrompt,
 } from '../shared/sessionPrompt.ts'
 import { mediaApi } from './api.ts'
@@ -100,6 +100,8 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
   const [snapshot, setSnapshot] = useState<AnalyticsDashboardSnapshot | null>(null)
   const [comments, setComments] = useState<AnalyticsCommentRecord[]>([])
   const [reviews, setReviews] = useState<AnalyticsReviewInfo[]>([])
+  const [syncState, setSyncState] = useState<AnalyticsSyncStateView | null>(null)
+  const [syncing, setSyncing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -120,15 +122,17 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
     setLoading(true)
     setError(null)
     try {
-      const [dash, cmts, revs] = await Promise.all([
+      const [dash, cmts, revs, syncStatus] = await Promise.all([
         mediaApi.getAnalyticsDashboard(platform, range),
         mediaApi.listAnalyticsComments({ platform, cluster: clusterFilter, query: debouncedQuery }),
         mediaApi.listAnalyticsReviews(),
+        mediaApi.getAnalyticsSyncStatus().catch(() => null),
       ])
       if (seq !== loadSeqRef.current) return
       setSnapshot(dash)
       setComments(cmts.comments)
       setReviews(revs.reviews)
+      if (syncStatus) setSyncState(syncStatus)
     } catch (err) {
       if (seq !== loadSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
@@ -154,6 +158,54 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
       setDrawerLoading(false)
     }
   }, [props])
+
+  const handleSyncWechat = async (forceFull = false): Promise<void> => {
+    setSyncing(true)
+    try {
+      const res = await mediaApi.syncWechatAnalytics(forceFull)
+      setSyncState(res.syncState)
+      if (res.syncState.status === 'auth_expired') {
+        props.onNotify(res.syncState.lastErrorMessage || props.t('analyticsAuthExpiredTitle'), 'error')
+        return
+      }
+      await loadData()
+      const s = res.summary
+      if (s) {
+        props.onNotify(
+          `同步完成：更新 ${s.importedArticles} 篇，跳过 ${s.skippedFrozen} 篇冻结历史，新增 ${s.importedComments} 条留言`,
+        )
+      }
+    } catch (err) {
+      const st = await mediaApi.getAnalyticsSyncStatus().catch(() => null)
+      if (st) setSyncState(st)
+      props.onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleToggleAutoSync = async (enabled: boolean): Promise<void> => {
+    const prev = syncState
+    setSyncState((cur) => ({
+      status: cur?.status ?? 'idle',
+      lastSyncedAt: cur?.lastSyncedAt ?? null,
+      lastErrorCode: cur?.lastErrorCode ?? null,
+      lastErrorMessage: cur?.lastErrorMessage ?? null,
+      lastSummary: cur?.lastSummary ?? null,
+      autoSyncEnabled: enabled,
+      autoSyncHour: cur?.autoSyncHour ?? 8,
+      autoSyncMinute: cur?.autoSyncMinute ?? 30,
+      lastAutoSyncDate: cur?.lastAutoSyncDate ?? null,
+    }))
+    try {
+      const next = await mediaApi.updateAnalyticsSyncConfig({ autoSyncEnabled: enabled })
+      setSyncState(next)
+      props.onNotify(enabled ? '已开启每日 08:30 后自动增量同步' : '已关闭每日自动同步')
+    } catch (err) {
+      setSyncState(prev)
+      props.onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
 
   const handleImportSubmit = async (): Promise<void> => {
     if (!importRawText.trim()) return
@@ -401,6 +453,19 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
           <span style={snapshot?.lastSyncedAt ? successPillStyle : pillBaseStyle}>
             {formatSyncTime(snapshot?.lastSyncedAt ?? null, props.t)}
           </span>
+          {syncState?.autoSyncEnabled && (
+            <span style={brandPillStyle}>
+              每日 {String(syncState.autoSyncHour).padStart(2, '0')}:{String(syncState.autoSyncMinute).padStart(2, '0')} 自动同步
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncWechat(false)}
+            style={secondaryBtnStyle}
+          >
+            {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
+          </button>
           <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
             {props.t('analyticsSyncAction')}
           </button>
@@ -430,6 +495,26 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
 
       <div style={scrollAreaStyle}>
         <div style={containerMaxStyle}>
+          {syncState?.status === 'auth_expired' && (
+            <div style={errorPanelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <strong>{props.t('analyticsAuthExpiredTitle')}</strong>
+                <span style={pillBaseStyle}>{syncState.lastErrorCode ?? 'SYNC_AUTH_EXPIRED'}</span>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
+                {syncState.lastErrorMessage ?? '请先在 ego-browser 中扫码登录 mp.weixin.qq.com 后点重试，本地历史数据不受影响。'}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" disabled={syncing} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
+                  {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsRetrySyncBtn')}
+                </button>
+                <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
+                  {props.t('analyticsSyncAction')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {error !== null && (
             <div style={errorPanelStyle}>
               <strong>加载复盘数据失败</strong>
@@ -525,15 +610,11 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               <strong style={{ fontSize: 15 }}>{props.t('analyticsEmptyTitle')}</strong>
               <span style={{ color: 'var(--dsw-alias-label-secondary)' }}>{props.t('analyticsEmptyHint')}</span>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" onClick={() => setShowImportModal(true)} style={primaryBtnStyle}>
-                  {props.t('analyticsSyncAction')}
+                <button type="button" disabled={syncing} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
+                  {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => props.onRequestAiPrompt(buildAnalyticsSyncViaBrowserPrompt())}
-                  style={secondaryBtnStyle}
-                >
-                  {props.t('analyticsQuickBrowserSync')}
+                <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
+                  {props.t('analyticsSyncAction')}
                 </button>
               </div>
             </div>
@@ -843,18 +924,27 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               <button type="button" onClick={() => setShowImportModal(false)} style={miniBtnStyle}>{props.t('close')}</button>
             </div>
             <div style={degradedBoxStyle}>
-              个人订阅号无官方 Server API 权限。可通过右侧 AI 助手调用 <code>ego-browser</code> 只读读取已登录的 <code>mp.weixin.qq.com</code> 后台，或直接粘贴/导入导出的 CSV / JSON。
+              自动同步默认通过本机 <code>ego-browser</code> 只读抓取已登录的 <code>mp.weixin.qq.com</code> 后台并按 30 天窗口与留言游标增量更新；也可在此粘贴 CSV / JSON 作为兜底导入。
             </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={syncState?.autoSyncEnabled ?? false}
+                onChange={(e) => void handleToggleAutoSync(e.target.checked)}
+              />
+              <span>{props.t('analyticsAutoSyncLabel')}</span>
+            </label>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <button
                 type="button"
+                disabled={syncing}
                 onClick={() => {
                   setShowImportModal(false)
-                  props.onRequestAiPrompt(buildAnalyticsSyncViaBrowserPrompt())
+                  void handleSyncWechat(true)
                 }}
                 style={secondaryBtnStyle}
               >
-                {props.t('analyticsQuickBrowserSync')}
+                全量刷新公众号（忽略冻结与游标）
               </button>
               <select
                 value={importFormat}

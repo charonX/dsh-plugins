@@ -20,6 +20,7 @@ import { registerDbsSkills } from './host/skillRegistration.js'
 import { DbsSkillLoader } from './host/skills.js'
 import { TopicStore } from './host/topics.js'
 import { VaultService } from './host/vaultService.js'
+import { WechatSyncService } from './host/wechatMpSync.js'
 import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from './shared/api.js'
 import { StyleStore } from './styles/styleStore.js'
 
@@ -134,7 +135,18 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     topics,
     getVaultDir: () => settings.getRaw().vaultDir,
   })
-  ctx.effect(() => () => { analytics.close() }, 'media-station: analytics db')
+  const wechatSync = new WechatSyncService({
+    analytics,
+    autoStartTimer: true,
+    logger: {
+      warn: (msg) => ctx.logger.warn(msg),
+      info: (msg) => ctx.logger.info(msg),
+    },
+  })
+  ctx.effect(() => () => {
+    wechatSync.dispose()
+    analytics.close()
+  }, 'media-station: analytics db & sync')
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
   const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
@@ -154,6 +166,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     articles,
     topics,
     analytics,
+    wechatSync,
     vault,
     styles,
     settings,

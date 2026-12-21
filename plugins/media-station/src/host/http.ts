@@ -7,6 +7,7 @@ import type {
   AnalyticsPlatformFilter,
   AnalyticsRange,
   AnalyticsSessionInfo,
+  AnalyticsSyncConfigPatch,
   ApiErrorBody,
   AspectRatio,
   MediaStationSettingsPatch,
@@ -28,12 +29,14 @@ import type { SettingsStore } from './settings.js'
 import type { DbsSkillLoader } from './skills.js'
 import { renderTopicSeed, type TopicStore } from './topics.js'
 import type { VaultService } from './vaultService.js'
+import type { WechatSyncService } from './wechatMpSync.js'
 
 export interface HttpDeps {
   readonly prefix: string
   readonly articles: ArticleStore
   readonly topics: TopicStore
   readonly analytics?: AnalyticsStore
+  readonly wechatSync?: WechatSyncService
   readonly vault?: VaultService
   readonly styles?: StyleStore
   readonly settings: SettingsStore
@@ -898,6 +901,36 @@ async function dispatchAnalytics(
     const result = deps.analytics.importData(body)
     sendJson(response, 200, result)
     return
+  }
+
+  if (section === 'sync') {
+    if (!deps.wechatSync) {
+      throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'WeChat sync service is not configured')
+    }
+    if (targetId === 'status' && segments.length === 4) {
+      requireMethod(method, ['GET', 'HEAD'])
+      sendJson(response, 200, deps.wechatSync.getStatus())
+      return
+    }
+    if (targetId === 'wechat' && segments.length === 4) {
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const forceFull = optBoolean(body, 'forceFull')
+      const result = await deps.wechatSync.syncNow({ forceFull })
+      sendJson(response, 200, result)
+      return
+    }
+    if (targetId === 'config' && segments.length === 4) {
+      requireMethod(method, ['PUT', 'PATCH'])
+      const body = await readJsonObject(request)
+      const patch: AnalyticsSyncConfigPatch = {
+        autoSyncEnabled: optBoolean(body, 'autoSyncEnabled'),
+        autoSyncHour: optNumber(body, 'autoSyncHour'),
+        autoSyncMinute: optNumber(body, 'autoSyncMinute'),
+      }
+      sendJson(response, 200, deps.wechatSync.updateConfig(patch))
+      return
+    }
   }
 
   if (section === 'articles' && targetId) {

@@ -205,6 +205,35 @@ describe('AnalyticsWorkspace + SessionPane UI behavior', () => {
       if (url.includes('/api/analytics/reviews')) {
         return jsonResponse({ reviews: [] })
       }
+      if (url.includes('/api/analytics/sync/status')) {
+        return jsonResponse({
+          status: 'idle',
+          lastSyncedAt: '2026-12-21T08:15:00.000Z',
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          lastSummary: null,
+          autoSyncEnabled: false,
+          autoSyncHour: 8,
+          autoSyncMinute: 30,
+          lastAutoSyncDate: null,
+        })
+      }
+      if (url.includes('/api/analytics/sync/wechat') && init?.method === 'POST') {
+        return jsonResponse({
+          syncState: {
+            status: 'auth_expired',
+            lastSyncedAt: '2026-12-21T08:15:00.000Z',
+            lastErrorCode: 'SYNC_AUTH_EXPIRED',
+            lastErrorMessage: 'mp.weixin.qq.com 登录态已过期',
+            lastSummary: null,
+            autoSyncEnabled: false,
+            autoSyncHour: 8,
+            autoSyncMinute: 30,
+            lastAutoSyncDate: null,
+          },
+          summary: null,
+        })
+      }
       return jsonResponse({ code: 'NOT_FOUND', message: url }, 404)
     }) as typeof fetch
 
@@ -259,6 +288,12 @@ describe('AnalyticsWorkspace + SessionPane UI behavior', () => {
     fireEvent.click(promoteBtns[0]!)
     await waitFor(() => {
       expect(onTopicsChanged).toHaveBeenCalled()
+    })
+
+    // AC-5: Trigger sync button and verify SYNC_AUTH_EXPIRED banner renders without wiping data
+    fireEvent.click(screen.getByText(zh.analyticsSyncWechatBtn))
+    await waitFor(() => {
+      expect(screen.getByText(zh.analyticsAuthExpiredTitle)).toBeTruthy()
     })
   })
 

@@ -31,6 +31,28 @@ import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { TopicStore } from './topics.js'
 
+export interface WechatSyncPlanArticle {
+  readonly reads: number
+  readonly commentsCount: number
+  readonly commentId: string | null
+  readonly lastCommentCursor: string | null
+  readonly frozen: boolean
+}
+
+export interface WechatSyncPlan {
+  readonly cutoffDate: string
+  readonly forceFull: boolean
+  readonly articles: Record<string, WechatSyncPlanArticle>
+}
+
+export interface ArticleCursorUpdate {
+  readonly externalId: string
+  readonly platform: PlatformId
+  readonly commentId?: string | null
+  readonly lastCommentCursor?: string | null
+  readonly frozen?: boolean
+}
+
 export interface AnalyticsStoreOptions {
   readonly dbPath: string
   readonly articles: ArticleStore
@@ -223,6 +245,97 @@ export class AnalyticsStore {
         value TEXT NOT NULL
       );
     `)
+
+    const columns = this.db.prepare('PRAGMA table_info(analytics_articles)').all() as Array<{ name: string }>
+    const existingCols = new Set(columns.map((c) => c.name))
+    if (!existingCols.has('comment_id')) {
+      this.db.exec('ALTER TABLE analytics_articles ADD COLUMN comment_id TEXT')
+    }
+    if (!existingCols.has('last_comment_cursor')) {
+      this.db.exec('ALTER TABLE analytics_articles ADD COLUMN last_comment_cursor TEXT')
+    }
+    if (!existingCols.has('frozen')) {
+      this.db.exec('ALTER TABLE analytics_articles ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0')
+    }
+  }
+
+  setSyncMeta(key: string, value: string): void {
+    this.setMeta(key, value)
+  }
+
+  getSyncMeta(key: string): string | null {
+    return this.getMeta(key)
+  }
+
+  getNow(): Date {
+    return this.now()
+  }
+
+  getSyncPlan(options?: { forceFull?: boolean; platform?: PlatformId }): WechatSyncPlan {
+    const now = this.now()
+    const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
+    const cutoffDate = cutoff.toISOString().slice(0, 10)
+    const forceFull = Boolean(options?.forceFull)
+    const platform = options?.platform ?? 'wechat'
+
+    if (!forceFull) {
+      this.db.prepare(
+        'UPDATE analytics_articles SET frozen = 1 WHERE platform = ? AND substr(published_at, 1, 10) < ?',
+      ).run(platform, cutoffDate)
+    }
+
+    const rows = this.db.prepare(`
+      SELECT external_id, published_at, reads, comments_count, comment_id, last_comment_cursor, frozen
+      FROM analytics_articles
+      WHERE platform = ?
+    `).all(platform) as Array<{
+      external_id: string
+      published_at: string
+      reads: number
+      comments_count: number
+      comment_id: string | null
+      last_comment_cursor: string | null
+      frozen: number
+    }>
+
+    const articles: Record<string, WechatSyncPlanArticle> = {}
+    for (const row of rows) {
+      articles[row.external_id] = {
+        reads: row.reads,
+        commentsCount: row.comments_count,
+        commentId: row.comment_id,
+        lastCommentCursor: row.last_comment_cursor,
+        frozen: !forceFull && (row.frozen === 1 || row.published_at.slice(0, 10) < cutoffDate),
+      }
+    }
+    return { cutoffDate, forceFull, articles }
+  }
+
+  updateArticleCursors(updates: readonly ArticleCursorUpdate[]): void {
+    if (updates.length === 0) return
+    const stmt = this.db.prepare(`
+      UPDATE analytics_articles
+      SET comment_id = COALESCE(?, comment_id),
+          last_comment_cursor = COALESCE(?, last_comment_cursor),
+          frozen = COALESCE(?, frozen)
+      WHERE platform = ? AND external_id = ?
+    `)
+    this.db.exec('BEGIN')
+    try {
+      for (const item of updates) {
+        stmt.run(
+          item.commentId ?? null,
+          item.lastCommentCursor ?? null,
+          item.frozen === undefined ? null : (item.frozen ? 1 : 0),
+          item.platform,
+          item.externalId,
+        )
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   private setMeta(key: string, value: string): void {
