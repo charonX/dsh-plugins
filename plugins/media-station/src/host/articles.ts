@@ -481,6 +481,55 @@ export class ArticleStore {
     return this.getArticle(bundle.slug)
   }
 
+  linkPublishedMetadata(
+    slug: string,
+    meta: { url?: string; published?: string; platform?: PlatformId },
+  ): ArticleDetail {
+    const entry = this.resolveArticleEntry(slug)
+    const raw = normalizeLineEndings(readFileSync(entry.draftPath, 'utf8'))
+    const fmMatch = /^---\n(?:([\s\S]*?)\n)?---\n?([\s\S]*)$/u.exec(raw)
+    const lines = fmMatch?.[1] ? fmMatch[1].split('\n') : []
+    const body = fmMatch ? fmMatch[2]! : raw
+
+    const setScalar = (key: string, formatted: string): void => {
+      const idx = lines.findIndex((line) => new RegExp(`^${key}\\s*:`).test(line))
+      const nextLine = `${key}: ${formatted}`
+      if (idx >= 0) {
+        lines[idx] = nextLine
+      } else {
+        lines.push(nextLine)
+      }
+    }
+
+    setScalar('status', 'published')
+    if (meta.published) setScalar('published', meta.published)
+    if (meta.url) setScalar('url', JSON.stringify(meta.url))
+    if (meta.platform) {
+      const { frontmatter } = extractFrontmatter(raw)
+      const current = Array.isArray(frontmatter.platforms)
+        ? frontmatter.platforms.map((item) => String(item).trim()).filter(Boolean)
+        : typeof frontmatter.platforms === 'string' && frontmatter.platforms.trim() !== ''
+          ? [frontmatter.platforms.trim()]
+          : []
+      const merged = Array.from(new Set([...current, meta.platform]))
+      const listIdx = lines.findIndex((line) => /^platforms\s*:/.test(line))
+      if (listIdx >= 0) {
+        let endIdx = listIdx + 1
+        while (endIdx < lines.length && /^\s*-\s+/.test(lines[endIdx]!)) {
+          endIdx += 1
+        }
+        lines.splice(listIdx, endIdx - listIdx, `platforms: [${merged.join(', ')}]`)
+      } else {
+        lines.push(`platforms: [${merged.join(', ')}]`)
+      }
+    }
+
+    const nextContent = `---\n${lines.join('\n')}\n---\n${body.startsWith('\n') ? body : `\n${body}`}`
+    writeFileSync(entry.draftPath, nextContent, 'utf8')
+    this.draftBaseline.set(entry.slug, nextContent)
+    return this.getArticle(entry.slug)
+  }
+
   saveAssetBuffer(slug: string, filename: string, buffer: Buffer): { asset: AssetInfo; slug: string } {
     const ext = assertImageExtension(filename)
     const bundle = this.ensureBundle(slug)

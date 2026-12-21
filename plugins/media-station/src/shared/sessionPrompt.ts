@@ -157,3 +157,40 @@ export function buildStyleExtractPrompt(stylesPath?: string): string {
     '请把下面提供的参考图/样文或描述萃取出统一设计语言 style.json，并生成预览与双媒介目标后运行 style-lint 验绿入库：',
   ].join('\n')
 }
+
+export function buildAnalyticsWeeklyReviewPrompt(range: '7d' | '30d' | 'all' = '7d'): string {
+  return [
+    `请先调用 media_station_get_analytics（range="${range}"）和 media_station_list_comments，基于工作台里已同步的真实文章指标、底稿归因与读者留言：`,
+    '1. 对比不同文章的阅读量、读完率（若有）、转发与净增关注，分析标题、字数与排版风格差异；',
+    '2. 总结评论区的高频提问、争议点和共鸣点；',
+    '3. 提炼 2–3 个可执行下周选题（若需要可直接调用 media_station_save_topics 存入选题库）；',
+    '4. 将完整复盘简报调用 media_station_save_review 写入 30_Outputs/reviews/。',
+  ].join('\n')
+}
+
+export function buildAnalyticsCommentTopicsPrompt(): string {
+  return [
+    '请先调用 media_station_list_comments 读取全部已同步留言：',
+    '1. 按「高频提问 / 争议质疑 / 正向共鸣」聚类读者反馈；',
+    '2. 找出最值得展开写成下一篇文章的 2–3 个问题；',
+    '3. 调用 media_station_save_topics 直接写入选题库，并在回复中附上每条选题对应的原始留言依据。',
+  ].join('\n')
+}
+
+export function buildAnalyticsArticlePrompt(articleId: string, title: string): string {
+  return [
+    `请调用 media_station_get_analytics（articleId="${articleId}"）和 media_station_list_comments（articleId="${articleId}"），针对《${title}》做单篇深度复盘：`,
+    '1. 诊断阅读来源分布、读完率（若有）与分享转化表现；',
+    '2. 逐条给出高赞/未回复留言的回复草稿建议（只读模式，不直接向公众号后台写入）；',
+    '3. 指出可拆分成后续新文章的读者追问。',
+  ].join('\n')
+}
+
+export function buildAnalyticsSyncViaBrowserPrompt(): string {
+  return [
+    '请读取 ego-browser 技能说明并使用我本机已登录的 mp.weixin.qq.com 公众号后台会话（只读采集，严禁绕过登录墙或验证码）：',
+    '1. 若未登录或出现验证码，立刻停下提示我手动扫码；',
+    '2. 从「内容分析 / 图文统计」与「留言管理」只读提取近期已发文章指标（标题、链接、发布时间、阅读、读完率、阅读来源、转发、赞藏、净增关注）及评论列表；',
+    '3. 整理为标准 JSON 后调用 media_station_import_analytics（syncSource="ego-browser"）写入工作台复盘库。',
+  ].join('\n')
+}

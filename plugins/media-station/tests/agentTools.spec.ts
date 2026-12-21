@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMediaStationTools } from '../src/host/agentTools.js'
+import { AnalyticsStore } from '../src/host/analyticsStore.js'
 import { ArticleStore } from '../src/host/articles.js'
 import { SessionBindingStore } from '../src/host/sessionBinding.js'
 import { TopicStore } from '../src/host/topics.js'
@@ -24,16 +25,23 @@ function setup() {
   })
   const bindings = new SessionBindingStore(join(root, 'ai-sessions.json'))
   const topics = new TopicStore({ getTopicsDir: () => join(root, 'topics') })
+  const analytics = new AnalyticsStore({
+    dbPath: join(root, 'analytics.db'),
+    articles,
+    topics,
+    getVaultDir: () => root,
+  })
   const created = articles.createArticle('工具测试')
   bindings.bind(created.summary.slug, 'sess-1')
   writeFileSync(join(draftsDir, created.summary.slug, 'interview.md'), '# 采访\n\n已有采访。', 'utf8')
   const tools = createMediaStationTools({
     articles,
     topics,
+    analytics,
     bindings,
     getHomeRoot: () => root,
   })
-  return { root, articles, topics, created, tools }
+  return { root, articles, topics, analytics, created, tools }
 }
 
 function tool(tools: ReturnType<typeof createMediaStationTools>, name: string) {
@@ -133,5 +141,72 @@ describe('media-station agent tools', () => {
     expect(stored.filter((topic) => topic.title === '选题一：边界与权限')).toHaveLength(1)
     expect(topics.getTopic(stored.find((topic) => topic.title === '选题一：边界与权限')!.id).body)
       .toBe('补充素材')
+  })
+
+  it('AC-6: queries analytics, lists comments, and saves reviews to 30_Outputs/reviews', async () => {
+    const { root, analytics, tools } = setup()
+    try {
+      analytics.importData({
+        format: 'json',
+        platform: 'wechat',
+        articles: [
+          {
+            externalId: 'wx-tool-1',
+            title: '工具测试复盘文章',
+            publishedAt: '2026-12-20 12:00',
+            reads: 920,
+            completionRate: 63.5,
+            shares: 45,
+          },
+        ],
+        comments: [
+          {
+            externalCommentId: 'tc-1',
+            externalArticleId: 'wx-tool-1',
+            author: '读者甲',
+            content: '请问这套流程能支持多平台吗？',
+            likes: 7,
+            cluster: 'question',
+            createdAt: '2026-12-20 13:00',
+          },
+        ],
+      })
+
+      const summary = await tool(tools, 'media_station_get_analytics').execute(
+        { range: '30d' },
+        { agent: { id: 'analytics-sess' } } as never,
+      )
+      expect(String(summary)).toContain('reads=920')
+      expect(String(summary)).toContain('工具测试复盘文章')
+
+      const comments = await tool(tools, 'media_station_list_comments').execute(
+        { cluster: 'question' },
+        { agent: { id: 'analytics-sess' } } as never,
+      )
+      expect(String(comments)).toContain('读者甲')
+      expect(String(comments)).toContain('请问这套流程能支持多平台吗？')
+
+      const saved = await tool(tools, 'media_station_save_review').execute(
+        { title: '本周复盘简报', content: '## 结论\n\n实操内容表现最好。', filename: 'weekly-test' },
+        { agent: { id: 'analytics-sess' } } as never,
+      )
+      expect(String(saved)).toContain('30_Outputs/reviews/weekly-test.md')
+      expect(readFileSync(join(root, '30_Outputs', 'reviews', 'weekly-test.md'), 'utf8')).toContain('实操内容表现最好')
+
+      const importedViaTool = await tool(tools, 'media_station_import_analytics').execute(
+        {
+          platform: 'wechat',
+          syncSource: 'ego-browser',
+          payloadJson: JSON.stringify({
+            articles: [{ externalId: 'wx-ego-1', title: '浏览器同步文章', publishedAt: '2026-12-21', reads: 400 }],
+          }),
+        },
+        { agent: { id: 'analytics-sess' } } as never,
+      )
+      expect(String(importedViaTool)).toContain('imported 1 articles')
+      expect(analytics.getDashboard({ range: '30d' }).articles.some((a) => a.title === '浏览器同步文章')).toBe(true)
+    } finally {
+      analytics.close()
+    }
   })
 })

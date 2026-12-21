@@ -2,7 +2,7 @@ import type { TopicSummary } from './api.js'
 import { filterTopics } from './layoutHelpers.js'
 
 export type TopDomain = 'create' | 'knowledge'
-export type CreateStageId = 'topics' | 'drafts' | 'publish'
+export type CreateStageId = 'topics' | 'drafts' | 'publish' | 'analytics'
 export type KnowledgeStageId = 'overview' | 'reader' | 'search' | 'health'
 export type TopicStatusFilter = 'active' | 'drafted' | 'archived' | 'all'
 
@@ -17,6 +17,7 @@ export const CREATE_STAGES: readonly StageDescriptor<CreateStageId>[] = [
   { id: 'topics', labelKey: 'stageTopics' },
   { id: 'drafts', labelKey: 'stageDrafts' },
   { id: 'publish', labelKey: 'stagePublish' },
+  { id: 'analytics', labelKey: 'stageAnalytics' },
 ]
 
 export const KNOWLEDGE_STAGES: readonly StageDescriptor<KnowledgeStageId>[] = [

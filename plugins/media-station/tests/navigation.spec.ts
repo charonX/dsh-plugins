@@ -25,7 +25,7 @@ function topic(partial: Partial<TopicSummary> & { id: string; title: string }): 
 
 describe('navigation registry & helpers', () => {
   it('registers only live create stages without placeholder entries', () => {
-    expect(CREATE_STAGES.map((stage) => stage.id)).toEqual(['topics', 'drafts', 'publish'])
+    expect(CREATE_STAGES.map((stage) => stage.id)).toEqual(['topics', 'drafts', 'publish', 'analytics'])
     expect(KNOWLEDGE_STAGES.map((stage) => stage.id)).toEqual(['overview', 'reader', 'search', 'health'])
   })
 

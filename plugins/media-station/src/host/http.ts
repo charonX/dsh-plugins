@@ -2,6 +2,11 @@ import { createReadStream, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, resolve } from 'node:path'
 import type {
+  AnalyticsCommentFilter,
+  AnalyticsImportRequest,
+  AnalyticsPlatformFilter,
+  AnalyticsRange,
+  AnalyticsSessionInfo,
   ApiErrorBody,
   AspectRatio,
   MediaStationSettingsPatch,
@@ -13,6 +18,7 @@ import { renderCards } from '../styles/cardsRender.js'
 import { validateCards } from '../styles/cardsValidate.js'
 import type { StyleStore } from '../styles/styleStore.js'
 import { validateWechatHtml } from '../styles/wechatValidate.js'
+import type { AnalyticsStore } from './analyticsStore.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
@@ -27,6 +33,7 @@ export interface HttpDeps {
   readonly prefix: string
   readonly articles: ArticleStore
   readonly topics: TopicStore
+  readonly analytics?: AnalyticsStore
   readonly vault?: VaultService
   readonly styles?: StyleStore
   readonly settings: SettingsStore
@@ -804,5 +811,161 @@ async function dispatch(
     }
   }
 
+  if (res === 'analytics') {
+    await dispatchAnalytics(deps, request, response, method, segments, searchParams)
+    return
+  }
+
   throw new MediaStationError(404, 'NOT_FOUND', `Unknown media-station endpoint: ${segments.join('/')}`)
+}
+
+function getAnalyticsSessionInfo(deps: HttpDeps): AnalyticsSessionInfo {
+  const homeRoot = deps.getHomeRoot()
+  if (homeRoot === null || homeRoot === '') {
+    throw new MediaStationError(503, 'SESSION_CWD_UNAVAILABLE', '无法定位 home-repos 工作区，会话不可用')
+  }
+  return {
+    scope: 'analytics',
+    title: '复盘数据分析助手',
+    sessionId: deps.bindings.getScope('analytics')?.sessionId ?? null,
+    cwd: homeRoot,
+    reviewsDir: '30_Outputs/reviews',
+  }
+}
+
+const VALID_ANALYTICS_PLATFORMS = new Set<string>(['all', 'wechat', 'xiaohongshu', 'wechat-tuwen'])
+const VALID_ANALYTICS_RANGES = new Set<string>(['7d', '30d', 'all'])
+const VALID_COMMENT_CLUSTERS = new Set<string>(['all', 'question', 'challenge', 'resonance', 'unclassified'])
+
+function parseEnumQuery<T extends string>(raw: string | null, valid: Set<string>, fallback: T, name: string): T {
+  if (raw === null || raw === '') return fallback
+  if (!valid.has(raw)) {
+    throw new MediaStationError(400, 'INVALID_QUERY', `Invalid ${name} "${raw}"`)
+  }
+  return raw as T
+}
+
+async function dispatchAnalytics(
+  deps: HttpDeps,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  segments: readonly string[],
+  searchParams: URLSearchParams,
+): Promise<void> {
+  const [, , section, targetId, action] = segments
+
+  if (section === 'session' && segments.length === 3) {
+    if (method === 'GET' || method === 'HEAD') {
+      sendJson(response, 200, getAnalyticsSessionInfo(deps))
+      return
+    }
+    if (method === 'PUT') {
+      const info = getAnalyticsSessionInfo(deps)
+      const body = await readJsonObject(request)
+      const sessionId = reqString(body, 'sessionId')
+      const sessionCwd = deps.resolveSessionCwd(sessionId)
+      if (sessionCwd === null || resolve(sessionCwd) !== resolve(info.cwd)) {
+        throw new MediaStationError(400, 'INVALID_SESSION_CWD', '绑定会话的工作区与当前仓库不一致')
+      }
+      deps.bindings.bindScope('analytics', sessionId)
+      sendJson(response, 200, getAnalyticsSessionInfo(deps))
+      return
+    }
+    if (method === 'DELETE') {
+      deps.bindings.unbindScope('analytics')
+      sendJson(response, 200, { ok: true })
+      return
+    }
+    throw new MediaStationError(405, 'METHOD_NOT_ALLOWED', `Method ${method} not allowed`)
+  }
+
+  if (!deps.analytics) {
+    throw new MediaStationError(503, 'ANALYTICS_UNAVAILABLE', 'Analytics store is not configured')
+  }
+
+  if (section === 'dashboard' && segments.length === 3) {
+    requireMethod(method, ['GET', 'HEAD'])
+    const platform = parseEnumQuery<AnalyticsPlatformFilter>(searchParams.get('platform'), VALID_ANALYTICS_PLATFORMS, 'all', 'platform')
+    const range = parseEnumQuery<AnalyticsRange>(searchParams.get('range'), VALID_ANALYTICS_RANGES, '7d', 'range')
+    sendJson(response, 200, deps.analytics.getDashboard({ platform, range }))
+    return
+  }
+
+  if (section === 'import' && segments.length === 3) {
+    requireMethod(method, ['POST'])
+    const body = (await readJsonObject(request)) as unknown as AnalyticsImportRequest
+    const result = deps.analytics.importData(body)
+    sendJson(response, 200, result)
+    return
+  }
+
+  if (section === 'articles' && targetId) {
+    if (segments.length === 4) {
+      requireMethod(method, ['GET', 'HEAD'])
+      sendJson(response, 200, deps.analytics.getArticleDetail(targetId))
+      return
+    }
+    if (action === 'bind' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const slug = reqString(body, 'slug')
+      sendJson(response, 200, deps.analytics.bindDraft(targetId, slug))
+      return
+    }
+  }
+
+  if (section === 'comments') {
+    if (segments.length === 3) {
+      requireMethod(method, ['GET', 'HEAD'])
+      const articleId = searchParams.get('articleId') ?? undefined
+      const platform = parseEnumQuery<AnalyticsPlatformFilter>(searchParams.get('platform'), VALID_ANALYTICS_PLATFORMS, 'all', 'platform')
+      const cluster = parseEnumQuery<AnalyticsCommentFilter>(searchParams.get('cluster'), VALID_COMMENT_CLUSTERS, 'all', 'cluster')
+      const query = searchParams.get('q') ?? undefined
+      sendJson(response, 200, {
+        comments: deps.analytics.listComments({ articleId, platform, cluster, query }),
+      })
+      return
+    }
+    if (targetId && action === 'draft-reply' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const draftReply = reqString(body, 'draftReply')
+      sendJson(response, 200, {
+        comment: deps.analytics.saveCommentDraftReply(targetId, draftReply),
+      })
+      return
+    }
+    if (targetId && action === 'promote' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      const body = await readJsonObject(request)
+      const result = deps.analytics.promoteCommentToTopic(targetId, {
+        title: optString(body, 'title'),
+        angle: optString(body, 'angle'),
+        audience: optString(body, 'audience'),
+      })
+      sendJson(response, 200, result)
+      return
+    }
+  }
+
+  if (section === 'reviews' && segments.length === 3) {
+    if (method === 'GET' || method === 'HEAD') {
+      sendJson(response, 200, { reviews: deps.analytics.listReviews() })
+      return
+    }
+    if (method === 'POST') {
+      const body = await readJsonObject(request)
+      const review = deps.analytics.saveReviewMarkdown({
+        title: reqString(body, 'title'),
+        content: reqString(body, 'content'),
+        filename: optString(body, 'filename'),
+      })
+      sendJson(response, 201, { review })
+      return
+    }
+    throw new MediaStationError(405, 'METHOD_NOT_ALLOWED', `Method ${method} not allowed`)
+  }
+
+  throw new MediaStationError(404, 'NOT_FOUND', `Unknown analytics endpoint: ${segments.join('/')}`)
 }
