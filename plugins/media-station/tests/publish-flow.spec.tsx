@@ -363,4 +363,18 @@ describe('PublishWorkspace clarification flow', () => {
     expect((generate as HTMLButtonElement).disabled).toBe(true)
     expect(onRequestPublishPlan).toHaveBeenCalledTimes(1)
   })
+
+  it('opens on the existing output for legacy layouts without a stored plan', () => {
+    const article = makeArticle()
+    article.platforms.wechatHtml = '<section><p><span leaf="">之前排好的正文。</span></p></section>'
+    render(<PublishWorkspace {...makeProps(article)} />)
+
+    expect(screen.getByText('publishWechatLayoutTitle')).toBeTruthy()
+    expect(screen.queryByText('publishFlowBriefTitle')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /publishFlowStep1/ }))
+    expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /publishFlowStep3/ }))
+    expect(screen.getByText('publishWechatLayoutTitle')).toBeTruthy()
+  })
 })
