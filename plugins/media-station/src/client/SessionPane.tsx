@@ -10,8 +10,14 @@ import {
 } from 'react'
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRenderSlots, SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { ArticleSessionInfo, DbsSkillInfo, PlatformId } from '../shared/api.ts'
-import { buildPlatformPrompt, buildPrompt } from '../shared/sessionPrompt.ts'
+import type { AnalyticsSessionInfo, ArticleSessionInfo, DbsSkillInfo, PlatformId } from '../shared/api.ts'
+import {
+  buildAnalyticsCommentTopicsPrompt,
+  buildAnalyticsSyncViaBrowserPrompt,
+  buildAnalyticsWeeklyReviewPrompt,
+  buildPlatformPrompt,
+  buildPrompt,
+} from '../shared/sessionPrompt.ts'
 import { mediaApi } from './api.ts'
 import type { SelectionRange } from './DraftEditor.tsx'
 import type { NotifyOptions } from './FloatingToast.tsx'
@@ -32,7 +38,7 @@ export interface SessionQuickRequest {
 export interface SessionPaneProps {
   readonly slug: string | null
   readonly title: string | null
-  readonly mode: 'writing' | 'publish'
+  readonly mode: 'writing' | 'publish' | 'analytics'
   readonly isEmptyDraft: boolean
   readonly skills: readonly DbsSkillInfo[]
   readonly selection: SelectionRange | null
@@ -48,9 +54,11 @@ export interface SessionPaneProps {
   readonly renderSlot: PropsRenderSlots<'media-station.conversation'>['renderSlot']
 }
 
+type BoundSessionInfo = ArticleSessionInfo | AnalyticsSessionInfo
+
 interface EnsuredSession {
   readonly reference: SessionReference
-  readonly info: ArticleSessionInfo
+  readonly info: BoundSessionInfo
 }
 
 const WRITING_STAGE_ORDER = [
@@ -77,8 +85,8 @@ function errorText(error: unknown): string {
 }
 
 export function SessionPane(props: SessionPaneProps): ReactElement {
-  const [info, setInfo] = useState<ArticleSessionInfo | null>(null)
-  const infoRef = useRef<ArticleSessionInfo | null>(null)
+  const [info, setInfo] = useState<BoundSessionInfo | null>(null)
+  const infoRef = useRef<BoundSessionInfo | null>(null)
   const [reference, setReference] = useState<SessionReference | null>(null)
   const referenceRef = useRef<SessionReference | null>(null)
   const [loading, setLoading] = useState(false)
@@ -93,14 +101,16 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   const lastPendingRef = useRef<number | null>(null)
   const previousRunningRef = useRef<boolean | null>(null)
   const reconciledSessionRef = useRef<string | null>(null)
-  const slugRef = useRef(props.slug)
+  const isAnalyticsMode = props.mode === 'analytics'
+  const targetKey = isAnalyticsMode ? '__analytics__' : props.slug
+  const targetKeyRef = useRef(targetKey)
   const onArticleSyncedRef = useRef(props.onArticleSynced)
   const tRef = useRef(props.t)
-  slugRef.current = props.slug
+  targetKeyRef.current = targetKey
   onArticleSyncedRef.current = props.onArticleSynced
   tRef.current = props.t
 
-  const setInfoState = useCallback((next: ArticleSessionInfo | null): void => {
+  const setInfoState = useCallback((next: BoundSessionInfo | null): void => {
     infoRef.current = next
     setInfo(next)
   }, [])
@@ -136,14 +146,16 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     setError(null)
     setNotice(null)
     setBusy(false)
-    if (props.slug === null) {
+    if (targetKey === null) {
       setLoading(false)
       return
     }
     setLoading(true)
     void (async () => {
       try {
-        const next = await mediaApi.getArticleSession(props.slug!)
+        const next = isAnalyticsMode
+          ? await mediaApi.getAnalyticsSession()
+          : await mediaApi.getArticleSession(targetKey)
         if (!aliveRef.current || seq !== loadSeqRef.current) return
         setInfoState(next)
         if (next.sessionId !== null) {
@@ -158,7 +170,8 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
           } catch {
             ref.release()
             try {
-              await mediaApi.unbindArticleSession(props.slug!)
+              if (isAnalyticsMode) await mediaApi.unbindAnalyticsSession()
+              else await mediaApi.unbindArticleSession(targetKey)
             } catch {
             }
             if (!aliveRef.current || seq !== loadSeqRef.current) return
@@ -172,10 +185,10 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         if (aliveRef.current && seq === loadSeqRef.current) setLoading(false)
       }
     })()
-  }, [props.slug, props.sessionClient, props.reloadKey, reloadNonce, releaseReference, replaceReference, setInfoState])
+  }, [targetKey, isAnalyticsMode, props.sessionClient, props.reloadKey, reloadNonce, releaseReference, replaceReference, setInfoState])
 
   const ensureSession = useCallback(async (forceNew = false): Promise<EnsuredSession | null> => {
-    if (props.slug === null) return null
+    if (targetKey === null) return null
     if (!forceNew && referenceRef.current !== null && infoRef.current?.sessionId === referenceRef.current.sessionId) {
       return { reference: referenceRef.current, info: infoRef.current }
     }
@@ -193,14 +206,17 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         let current = infoRef.current
         if (forceNew) {
           try {
-            await mediaApi.unbindArticleSession(props.slug!)
+            if (isAnalyticsMode) await mediaApi.unbindAnalyticsSession()
+            else await mediaApi.unbindArticleSession(targetKey)
           } catch {
           }
           releaseReference()
           if (current !== null) current = { ...current, sessionId: null }
         }
         if (current === null) {
-          current = await mediaApi.getArticleSession(props.slug!)
+          current = isAnalyticsMode
+            ? await mediaApi.getAnalyticsSession()
+            : await mediaApi.getArticleSession(targetKey)
           if (!aliveRef.current || seq !== loadSeqRef.current) return null
           setInfoState(current)
         }
@@ -217,7 +233,8 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
           } catch {
             ref.release()
             try {
-              await mediaApi.unbindArticleSession(props.slug!)
+              if (isAnalyticsMode) await mediaApi.unbindAnalyticsSession()
+              else await mediaApi.unbindArticleSession(targetKey)
             } catch {
             }
             current = { ...current, sessionId: null }
@@ -225,7 +242,9 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         }
         const sessionId = await props.sessionClient.createSession(current.cwd)
         if (!aliveRef.current || seq !== loadSeqRef.current) return null
-        const bound = await mediaApi.bindArticleSession(props.slug!, sessionId)
+        const bound = isAnalyticsMode
+          ? await mediaApi.bindAnalyticsSession(sessionId)
+          : await mediaApi.bindArticleSession(targetKey, sessionId)
         if (!aliveRef.current || seq !== loadSeqRef.current) return null
         setInfoState(bound)
         const ref = props.sessionClient.retainSession(bound.sessionId ?? sessionId)
@@ -257,7 +276,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     } finally {
       if (ensurePromiseRef.current === task) ensurePromiseRef.current = null
     }
-  }, [props.slug, props.sessionClient, props.onNotify, releaseReference, replaceReference, setInfoState])
+  }, [targetKey, isAnalyticsMode, props.sessionClient, props.onNotify, releaseReference, replaceReference, setInfoState])
 
   const session = reference?.binding.session
   const subscribe = useCallback((listener: () => void): (() => void) => {
@@ -268,16 +287,15 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   const running = useSyncExternalStore(subscribe, getRunning)
 
   const reconcileNow = useCallback(async (): Promise<void> => {
-    const slug = props.slug
-    if (slug === null) return
+    if (isAnalyticsMode || targetKey === null) return
     const seq = loadSeqRef.current
     try {
-      const detail = await mediaApi.reconcileArticle(slug)
-      if (!aliveRef.current || seq !== loadSeqRef.current || slugRef.current !== slug) return
+      const detail = await mediaApi.reconcileArticle(targetKey)
+      if (!aliveRef.current || seq !== loadSeqRef.current || targetKeyRef.current !== targetKey) return
       onArticleSyncedRef.current(detail)
     } catch {
     }
-  }, [props.slug])
+  }, [isAnalyticsMode, targetKey])
 
   useEffect(() => {
     if (reference === null) {
@@ -297,28 +315,42 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   }, [reference, running, reconcileNow])
 
   const fillQuick = useCallback(async (skillId: string, topic?: string): Promise<void> => {
+    if (isAnalyticsMode) return
     const ensured = await ensureSession()
     if (ensured === null) return
     try {
       await props.sessionClient.fillDraft(
         ensured.reference,
-        buildPrompt(ensured.info, skillId, props.selection, topic),
+        buildPrompt(ensured.info as ArticleSessionInfo, skillId, props.selection, topic),
       )
     } catch (caught) {
       const text = errorText(caught)
       setError(text)
       props.onNotify(text, 'error')
     }
-  }, [ensureSession, props.sessionClient, props.selection, props.onNotify])
+  }, [isAnalyticsMode, ensureSession, props.sessionClient, props.selection, props.onNotify])
 
   const fillPlatformPrompt = useCallback(async (platform: Exclude<PlatformId, 'wechat'>): Promise<void> => {
+    if (isAnalyticsMode) return
     const ensured = await ensureSession()
     if (ensured === null) return
     try {
       await props.sessionClient.fillDraft(
         ensured.reference,
-        buildPlatformPrompt(ensured.info, platform),
+        buildPlatformPrompt(ensured.info as ArticleSessionInfo, platform),
       )
+    } catch (caught) {
+      const text = errorText(caught)
+      setError(text)
+      props.onNotify(text, 'error')
+    }
+  }, [isAnalyticsMode, ensureSession, props.sessionClient, props.onNotify])
+
+  const fillAnalyticsPrompt = useCallback(async (prompt: string): Promise<void> => {
+    const ensured = await ensureSession()
+    if (ensured === null) return
+    try {
+      await props.sessionClient.fillDraft(ensured.reference, prompt)
     } catch (caught) {
       const text = errorText(caught)
       setError(text)
@@ -327,7 +359,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   }, [ensureSession, props.sessionClient, props.onNotify])
 
   useEffect(() => {
-    if (props.pendingRequest === null || props.slug === null) return
+    if (props.pendingRequest === null || targetKey === null) return
     if (lastPendingRef.current === props.pendingRequest.id) return
     if (info === null || loading) return
     lastPendingRef.current = props.pendingRequest.id
@@ -346,8 +378,8 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         const draftPrompt = req.customPrompt !== undefined
           ? req.customPrompt
           : req.platform !== undefined
-            ? buildPlatformPrompt(ensured.info, req.platform)
-            : buildPrompt(ensured.info, req.skillId ?? 'draft-writing', null, req.topic)
+            ? buildPlatformPrompt(ensured.info as ArticleSessionInfo, req.platform)
+            : buildPrompt(ensured.info as ArticleSessionInfo, req.skillId ?? 'draft-writing', null, req.topic)
         await props.sessionClient.fillDraft(ensured.reference, draftPrompt)
       } catch (caught) {
         props.onNotify(errorText(caught), 'error')
@@ -355,48 +387,50 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         props.onPendingConsumed()
       }
     })()
-  }, [props.pendingRequest, props.slug, props.sessionClient, info, loading, error, ensureSession, props.onPendingConsumed, props.onNotify])
+  }, [props.pendingRequest, targetKey, props.sessionClient, info, loading, error, ensureSession, props.onPendingConsumed, props.onNotify])
 
-  const handleRestoreSession = useCallback((targetSlug: string, previousSessionId: string): void => {
-    void mediaApi.bindArticleSession(targetSlug, previousSessionId).then(() => {
-      if (aliveRef.current && slugRef.current === targetSlug) {
+  const handleRestoreSession = useCallback((scopeOrSlug: string, previousSessionId: string): void => {
+    const req = isAnalyticsMode
+      ? mediaApi.bindAnalyticsSession(previousSessionId)
+      : mediaApi.bindArticleSession(scopeOrSlug, previousSessionId)
+    void req.then(() => {
+      if (aliveRef.current && targetKeyRef.current === scopeOrSlug) {
         setReloadNonce((value) => value + 1)
       }
       props.onNotify(props.t('sessionRestoredNotice'))
     }).catch((caught) => {
       props.onNotify(errorText(caught), 'error')
     })
-  }, [props])
+  }, [isAnalyticsMode, props])
 
   const handleNewSession = useCallback(async (): Promise<void> => {
-    const targetSlug = props.slug
-    if (targetSlug === null) return
+    if (targetKey === null) return
     const previousSessionId = referenceRef.current?.sessionId ?? infoRef.current?.sessionId ?? null
     if (previousSessionId === null) return
     const ensured = await ensureSession(true)
     if (ensured === null) return
     props.onNotify(props.t('sessionResetNotice'), 'info', {
       undoLabel: props.t('undo'),
-      onUndo: () => handleRestoreSession(targetSlug, previousSessionId),
+      onUndo: () => handleRestoreSession(targetKey, previousSessionId),
     })
-  }, [ensureSession, handleRestoreSession, props])
+  }, [targetKey, ensureSession, handleRestoreSession, props])
 
   const handleUnbindSession = useCallback(async (): Promise<void> => {
-    const targetSlug = props.slug
-    if (targetSlug === null) return
+    if (targetKey === null) return
     const previousSessionId = referenceRef.current?.sessionId ?? infoRef.current?.sessionId ?? null
     if (previousSessionId === null) return
     const seq = loadSeqRef.current
     setBusy(true)
     setError(null)
     try {
-      await mediaApi.unbindArticleSession(targetSlug)
-      if (!aliveRef.current || seq !== loadSeqRef.current || slugRef.current !== targetSlug) return
+      if (isAnalyticsMode) await mediaApi.unbindAnalyticsSession()
+      else await mediaApi.unbindArticleSession(targetKey)
+      if (!aliveRef.current || seq !== loadSeqRef.current || targetKeyRef.current !== targetKey) return
       releaseReference()
       setInfoState(infoRef.current ? { ...infoRef.current, sessionId: null } : null)
       props.onNotify(props.t('sessionUnboundNotice'), 'info', {
         undoLabel: props.t('undo'),
-        onUndo: () => handleRestoreSession(targetSlug, previousSessionId),
+        onUndo: () => handleRestoreSession(targetKey, previousSessionId),
       })
     } catch (caught) {
       if (aliveRef.current && seq === loadSeqRef.current) {
@@ -405,7 +439,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
     } finally {
       if (aliveRef.current && seq === loadSeqRef.current) setBusy(false)
     }
-  }, [handleRestoreSession, props, releaseReference, setInfoState])
+  }, [targetKey, isAnalyticsMode, handleRestoreSession, props, releaseReference, setInfoState])
 
   const handleOpenInMain = useCallback((): void => {
     const current = referenceRef.current
@@ -414,6 +448,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   }, [props.sessionClient])
 
   const groups = useMemo(() => {
+    if (props.mode === 'analytics') return []
     const order = props.mode === 'publish' ? PUBLISH_STAGE_ORDER : WRITING_STAGE_ORDER
     return order.map((entry) => ({
       key: entry.stage,
@@ -423,24 +458,25 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
   }, [props.skills, props.mode])
 
   const hasBoundSession = reference !== null || (info !== null && info.sessionId !== null)
-  const disabled = props.slug === null || loading || busy || error !== null
+  const disabled = targetKey === null || loading || busy || error !== null
   const sessionStatus = reference === null
     ? (loading ? props.t('sessionStatusLoading') : props.t('sessionStatusNotStarted'))
     : running ? props.t('sessionStatusRunning') : props.t('sessionStatusIdle')
+  const displayTitle = isAnalyticsMode ? props.t('analyticsSessionTitle') : (props.title ?? props.t('sessionUntitled'))
 
   return (
     <div style={rootStyle}>
       <style>{SESSION_CONV_HOST_CSS}</style>
       <div style={headerStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 160px' }}>
-          <span style={titleStyle} title={props.title ?? ''}>{props.title ?? props.t('sessionUntitled')}</span>
+          <span style={titleStyle} title={displayTitle}>{displayTitle}</span>
           <span style={statusStyle}>{sessionStatus}</span>
         </div>
         <div style={headerActionsStyle}>
           {hasBoundSession && (
             <button
               type="button"
-              disabled={props.slug === null || loading || busy}
+              disabled={targetKey === null || loading || busy}
               onClick={() => void handleNewSession()}
               style={newSessionBtnStyle}
               title={props.t('sessionNewHint')}
@@ -487,7 +523,37 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
         </div>
         {expanded && (
           <div style={quickGroupsStyle}>
-            {props.mode === 'writing' ? (
+            {props.mode === 'analytics' ? (
+              <div style={groupStyle}>
+                <span style={groupLabelStyle}>{props.t('analyticsSessionStage')}</span>
+                <div style={chipsStyle}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillAnalyticsPrompt(buildAnalyticsWeeklyReviewPrompt())}
+                    style={chipStyle}
+                  >
+                    {props.t('analyticsQuickWeekly')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillAnalyticsPrompt(buildAnalyticsCommentTopicsPrompt())}
+                    style={chipStyle}
+                  >
+                    {props.t('analyticsQuickCommentTopics')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void fillAnalyticsPrompt(buildAnalyticsSyncViaBrowserPrompt())}
+                    style={chipStyle}
+                  >
+                    {props.t('analyticsQuickBrowserSync')}
+                  </button>
+                </div>
+              </div>
+            ) : props.mode === 'writing' ? (
               <div style={groupStyle}>
                 <span style={groupLabelStyle}>{props.t('sessionStageDraft')}</span>
                 <div style={chipsStyle}>
@@ -559,7 +625,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
       )}
 
       <div className="ms-session-conv-host" style={conversationHostStyle}>
-        {props.slug === null ? (
+        {targetKey === null ? (
           <div style={emptyStyle}>{props.t('sessionNoArticleHint')}</div>
         ) : loading ? (
           <div style={emptyStyle}>{props.t('sessionPreparing')}</div>

@@ -10,6 +10,7 @@ export interface AiSessionBinding {
 interface StoredSessions {
   version: number
   articles: Record<string, AiSessionBinding>
+  scopes?: Record<string, AiSessionBinding>
 }
 
 function isBinding(value: unknown): value is AiSessionBinding {
@@ -32,6 +33,8 @@ export class SessionBindingStore {
   private readonly now: () => Date
   private bySlug = new Map<string, AiSessionBinding>()
   private bySession = new Map<string, string>()
+  private byScope = new Map<string, AiSessionBinding>()
+  private scopeBySession = new Map<string, string>()
 
   constructor(filePath: string, now: () => Date = () => new Date()) {
     this.filePath = filePath
@@ -53,6 +56,10 @@ export class SessionBindingStore {
     if (existingSlug !== undefined && existingSlug !== slug) {
       throw new MediaStationError(409, 'SESSION_ALREADY_BOUND', `Session is already bound to article "${existingSlug}"`)
     }
+    const existingScope = this.scopeBySession.get(normalized)
+    if (existingScope !== undefined) {
+      throw new MediaStationError(409, 'SESSION_ALREADY_BOUND', `Session is already bound to scope "${existingScope}"`)
+    }
     const previous = this.bySlug.get(slug)
     if (previous !== undefined && previous.sessionId !== normalized) {
       this.bySession.delete(previous.sessionId)
@@ -73,29 +80,85 @@ export class SessionBindingStore {
     return true
   }
 
+  getScope(scope: string): AiSessionBinding | null {
+    return this.byScope.get(scope) ?? null
+  }
+
+  bindScope(scope: string, sessionId: string): AiSessionBinding {
+    const normalized = normalizeSessionId(sessionId)
+    const existingSlug = this.bySession.get(normalized)
+    if (existingSlug !== undefined) {
+      throw new MediaStationError(409, 'SESSION_ALREADY_BOUND', `Session is already bound to article "${existingSlug}"`)
+    }
+    const existingScope = this.scopeBySession.get(normalized)
+    if (existingScope !== undefined && existingScope !== scope) {
+      throw new MediaStationError(409, 'SESSION_ALREADY_BOUND', `Session is already bound to scope "${existingScope}"`)
+    }
+    const previous = this.byScope.get(scope)
+    if (previous !== undefined && previous.sessionId !== normalized) {
+      this.scopeBySession.delete(previous.sessionId)
+    }
+    const binding: AiSessionBinding = { sessionId: normalized, createdAt: this.now().toISOString() }
+    this.byScope.set(scope, binding)
+    this.scopeBySession.set(normalized, scope)
+    this.persist()
+    return binding
+  }
+
+  unbindScope(scope: string): boolean {
+    const previous = this.byScope.get(scope)
+    if (previous === undefined) return false
+    this.byScope.delete(scope)
+    this.scopeBySession.delete(previous.sessionId)
+    this.persist()
+    return true
+  }
+
   private load(): void {
     if (!existsSync(this.filePath)) return
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as { articles?: unknown }
-      if (typeof parsed !== 'object' || parsed === null || typeof parsed.articles !== 'object' || parsed.articles === null) {
+      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as { articles?: unknown; scopes?: unknown }
+      if (typeof parsed !== 'object' || parsed === null) {
         return
       }
-      for (const [slug, raw] of Object.entries(parsed.articles as Record<string, unknown>)) {
-        if (!isBinding(raw)) continue
-        const binding: AiSessionBinding = { sessionId: raw.sessionId.trim(), createdAt: raw.createdAt }
-        if (binding.sessionId === '' || this.bySlug.has(slug) || this.bySession.has(binding.sessionId)) continue
-        this.bySlug.set(slug, binding)
-        this.bySession.set(binding.sessionId, slug)
+      if (typeof parsed.articles === 'object' && parsed.articles !== null) {
+        for (const [slug, raw] of Object.entries(parsed.articles as Record<string, unknown>)) {
+          if (!isBinding(raw)) continue
+          const binding: AiSessionBinding = { sessionId: raw.sessionId.trim(), createdAt: raw.createdAt }
+          if (binding.sessionId === '' || this.bySlug.has(slug) || this.bySession.has(binding.sessionId)) continue
+          this.bySlug.set(slug, binding)
+          this.bySession.set(binding.sessionId, slug)
+        }
+      }
+      if (typeof parsed.scopes === 'object' && parsed.scopes !== null) {
+        for (const [scope, raw] of Object.entries(parsed.scopes as Record<string, unknown>)) {
+          if (!isBinding(raw)) continue
+          const binding: AiSessionBinding = { sessionId: raw.sessionId.trim(), createdAt: raw.createdAt }
+          if (
+            binding.sessionId === ''
+            || this.byScope.has(scope)
+            || this.bySession.has(binding.sessionId)
+            || this.scopeBySession.has(binding.sessionId)
+          ) continue
+          this.byScope.set(scope, binding)
+          this.scopeBySession.set(binding.sessionId, scope)
+        }
       }
     } catch {
       this.bySlug = new Map()
       this.bySession = new Map()
+      this.byScope = new Map()
+      this.scopeBySession = new Map()
     }
   }
 
   private persist(): void {
     mkdirSync(dirname(this.filePath), { recursive: true })
-    const payload: StoredSessions = { version: 1, articles: Object.fromEntries(this.bySlug) }
+    const payload: StoredSessions = {
+      version: 1,
+      articles: Object.fromEntries(this.bySlug),
+      ...(this.byScope.size > 0 ? { scopes: Object.fromEntries(this.byScope) } : {}),
+    }
     const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
     const tmpPath = `${this.filePath}.${suffix}.tmp`
     writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })

@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { PlatformId } from '../shared/api.js'
+import type { AnalyticsCommentFilter, AnalyticsPlatformFilter, AnalyticsRange, PlatformId } from '../shared/api.js'
 import type { StyleStore } from '../styles/styleStore.js'
+import type { AnalyticsStore } from './analyticsStore.js'
 import type { ArticleStore } from './articles.js'
 import type { SessionBindingStore } from './sessionBinding.js'
 import type { TopicStore } from './topics.js'
@@ -10,6 +11,7 @@ import type { TopicStore } from './topics.js'
 export interface MediaStationToolDeps {
   readonly articles: ArticleStore
   readonly topics: TopicStore
+  readonly analytics?: AnalyticsStore
   readonly bindings: SessionBindingStore
   readonly styles?: StyleStore
   readonly getHomeRoot: () => string | null
@@ -245,6 +247,164 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
           parts.push(`updated: ${result.updated.map((topic) => topic.id).join(', ')}`)
         }
         return Promise.resolve(parts.length === 0 ? 'saved 0 topics' : parts.join('\n'))
+      },
+    }),
+    defineTool({
+      name: 'media_station_get_analytics',
+      host: 'independent',
+      description: 'Query published article analytics and performance summary from the media-station workbench (KPIs, trend, article metrics, and optional single-article detail).',
+      parameters: {
+        platform: {
+          type: 'string',
+          enum: ['all', 'wechat', 'xiaohongshu', 'wechat-tuwen'],
+          description: 'Optional platform filter (default all).',
+        },
+        range: {
+          type: 'string',
+          enum: ['7d', '30d', 'all'],
+          description: 'Optional time window (default 7d).',
+        },
+        articleId: {
+          type: 'string',
+          description: 'Optional analytics article id to return detailed daily metrics and read sources.',
+        },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      isConcurrencySafe: () => true,
+      execute: (args) => {
+        if (!deps.analytics) {
+          return Promise.resolve('analytics store not configured')
+        }
+        if (args.articleId && args.articleId.trim() !== '') {
+          const detail = deps.analytics.getArticleDetail(args.articleId.trim())
+          const a = detail.article
+          const lines = [
+            `article: ${a.id} | ${a.title}`,
+            `platform: ${a.platform} | published: ${a.publishedAt} | draftSlug: ${a.articleSlug ?? 'unlinked'}`,
+            `reads: ${a.reads} | readUsers: ${a.readUsers ?? 'N/A'} | completionRate: ${a.completionRate ?? 'N/A'} | shares: ${a.shares} | likes: ${a.likes} | favorites: ${a.favorites} | comments: ${a.commentsCount} | netFollows: ${a.netFollows}`,
+            ...(a.readSources ? [`readSources: ${a.readSources.map((s) => `${s.label}:${s.percentage}%`).join(', ')}`] : []),
+          ]
+          return Promise.resolve(lines.join('\n'))
+        }
+        const snap = deps.analytics.getDashboard({
+          platform: (args.platform ?? 'all') as AnalyticsPlatformFilter,
+          range: (args.range ?? '7d') as AnalyticsRange,
+        })
+        const header = [
+          `range: ${snap.range} | platform: ${snap.platform} | lastSyncedAt: ${snap.lastSyncedAt ?? 'never'}`,
+          `kpis: articles=${snap.kpis.totalArticles}, reads=${snap.kpis.totalReads}, avgCompletionRate=${snap.kpis.avgCompletionRate ?? 'N/A'}, shares=${snap.kpis.totalShares}, netFollows=${snap.kpis.totalNetFollows}, comments=${snap.kpis.totalComments}`,
+        ]
+        const rows = snap.articles.map((a) =>
+          `- [${a.id}] ${a.title} (${a.publishedAt}) reads=${a.reads}, completion=${a.completionRate ?? 'N/A'}, shares=${a.shares}, comments=${a.commentsCount}, draft=${a.articleSlug ?? 'unlinked'}`
+        )
+        return Promise.resolve([...header, ...rows].join('\n'))
+      },
+    }),
+    defineTool({
+      name: 'media_station_list_comments',
+      host: 'independent',
+      description: 'List reader comments synchronized into the media-station analytics store, filtered by articleId, AI cluster, or keyword.',
+      parameters: {
+        articleId: { type: 'string', description: 'Optional analytics article id.' },
+        cluster: {
+          type: 'string',
+          enum: ['all', 'question', 'challenge', 'resonance', 'unclassified'],
+          description: 'Optional comment cluster filter.',
+        },
+        query: { type: 'string', description: 'Optional keyword filter.' },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      isConcurrencySafe: () => true,
+      execute: (args) => {
+        if (!deps.analytics) {
+          return Promise.resolve('analytics store not configured')
+        }
+        const comments = deps.analytics.listComments({
+          articleId: args.articleId?.trim() || undefined,
+          cluster: (args.cluster ?? 'all') as AnalyticsCommentFilter,
+          query: args.query?.trim() || undefined,
+        })
+        if (comments.length === 0) {
+          return Promise.resolve('no comments')
+        }
+        return Promise.resolve(comments.map((c) => [
+          `comment: ${c.id} [${c.cluster}] (${c.createdAt}, likes=${c.likes}, replied=${c.replied})`,
+          `article: ${c.articleTitle}`,
+          `author: ${c.author}`,
+          `content: ${c.content}`,
+          ...(c.topicId ? [`promotedTopic: ${c.topicId}`] : []),
+        ].join('\n')).join('\n---\n'))
+      },
+    }),
+    defineTool({
+      name: 'media_station_save_review',
+      host: 'independent',
+      description: 'Save a data review report or weekly retrospective Markdown file into 30_Outputs/reviews/ inside the knowledge vault.',
+      parameters: {
+        title: { type: 'string', required: true, description: 'Review report title.' },
+        content: { type: 'string', required: true, description: 'Markdown body of the review report.' },
+        filename: { type: 'string', description: 'Optional target filename (without directory).' },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      execute: (args) => {
+        if (!deps.analytics) {
+          return Promise.resolve('analytics store not configured')
+        }
+        const saved = deps.analytics.saveReviewMarkdown({
+          title: args.title,
+          content: args.content,
+          filename: args.filename,
+        })
+        return Promise.resolve(`saved review ${saved.relativePath}`)
+      },
+    }),
+    defineTool({
+      name: 'media_station_import_analytics',
+      host: 'independent',
+      description: 'Import normalized article performance metrics and reader comments into the media-station analytics database (e.g. extracted via ego-browser from mp.weixin.qq.com or parsed from exported files).',
+      parameters: {
+        platform: {
+          type: 'string',
+          enum: ['wechat', 'xiaohongshu', 'wechat-tuwen'],
+          description: 'Target platform (default wechat).',
+        },
+        syncSource: {
+          type: 'string',
+          enum: ['ego-browser', 'import', 'official-api'],
+          description: 'Where the data came from (default ego-browser).',
+        },
+        payloadJson: {
+          type: 'string',
+          required: true,
+          description: 'JSON string containing { articles?: [...], comments?: [...], accountDaily?: [...] }.',
+        },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      execute: (args) => {
+        if (!deps.analytics) {
+          return Promise.resolve('analytics store not configured')
+        }
+        const result = deps.analytics.importData({
+          format: 'json',
+          platform: (args.platform ?? 'wechat') as PlatformId,
+          syncSource: (args.syncSource ?? 'ego-browser') as 'ego-browser' | 'import' | 'official-api',
+          rawText: args.payloadJson,
+        })
+        return Promise.resolve(
+          `imported ${result.importedArticles} articles, ${result.importedComments} comments, ${result.importedDaily} daily rows (syncedAt: ${result.lastSyncedAt})`,
+        )
       },
     }),
   ]

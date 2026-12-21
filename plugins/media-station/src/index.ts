@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { Config, type Config as ConfigShape } from './config.js'
 import { createMediaStationTools } from './host/agentTools.js'
+import { AnalyticsStore } from './host/analyticsStore.js'
 import { ArticleStore } from './host/articles.js'
 import { createRequestHandler } from './host/http.js'
 import { ImageGenService } from './host/images.js'
@@ -127,13 +128,20 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   const topics = new TopicStore({
     getTopicsDir: () => join(settings.getRaw().vaultDir, '30_Outputs', 'topics'),
   })
+  const analytics = new AnalyticsStore({
+    dbPath: join(dirname(statePath), 'analytics.db'),
+    articles,
+    topics,
+    getVaultDir: () => settings.getRaw().vaultDir,
+  })
+  ctx.effect(() => () => { analytics.close() }, 'media-station: analytics db')
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
   const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
 
   const resolveSessionCwd = (sessionId: string): string | null => resolveAgentSessionCwd(ctx, sessionId)
 
-  const tools = createMediaStationTools({ articles, topics, bindings, styles, getHomeRoot })
+  const tools = createMediaStationTools({ articles, topics, analytics, bindings, styles, getHomeRoot })
   ctx.inject(['tools'], (scope) => {
     for (const tool of tools) {
       scope.effect(() => scope.tools.register(tool), `media-station: tool ${tool.name}`)
@@ -145,6 +153,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     prefix: routePrefix,
     articles,
     topics,
+    analytics,
     vault,
     styles,
     settings,

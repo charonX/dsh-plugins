@@ -54,6 +54,7 @@ import {
   type WorkspaceRoute,
 } from '../shared/navigation.ts'
 import { mediaApi } from './api.ts'
+import { AnalyticsWorkspace } from './AnalyticsWorkspace.tsx'
 import { AssetManagerPane } from './AssetManagerPane.tsx'
 import { DraftCatalog } from './DraftCatalog.tsx'
 import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
@@ -63,6 +64,7 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconBook,
+  IconChart,
   IconFile,
   IconLayouts,
   IconPen,
@@ -122,6 +124,7 @@ function writeStoredRoute(route: WorkspaceRoute): void {
 function stageIcon(id: CreateStageId): ReactElement {
   if (id === 'topics') return <IconTarget size={13} />
   if (id === 'drafts') return <IconFile size={13} />
+  if (id === 'analytics') return <IconChart size={13} />
   return <IconLayouts size={13} />
 }
 
@@ -1009,7 +1012,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
   const inWritingStage = domain === 'create' && createStage === 'drafts' && inEditor
   const inPublishStage = domain === 'create' && createStage === 'publish'
-  const showWorkspaceSplit = inWritingStage || inPublishStage
+  const inAnalyticsStage = domain === 'create' && createStage === 'analytics'
+  const showWorkspaceSplit = inWritingStage || inPublishStage || inAnalyticsStage
   const showCreateSubnav = domain === 'create' && !inWritingStage
 
   const dockTabs: readonly DockTabDescriptor[] = inPublishStage
@@ -1017,16 +1021,24 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         { id: 'assets', label: `${t('dockAssets')}${article ? ` (${article.assets.length})` : ''}` },
         { id: 'session', label: t('dockAssistant') },
       ]
-    : [
-        { id: 'session', label: t('dockAssistant') },
-        { id: 'snapshots', label: `${t('dockSnapshots')}${article ? ` (${article.snapshots.length})` : ''}` },
-      ]
+    : inAnalyticsStage
+      ? [
+          { id: 'session', label: t('dockAssistant') },
+        ]
+      : [
+          { id: 'session', label: t('dockAssistant') },
+          { id: 'snapshots', label: `${t('dockSnapshots')}${article ? ` (${article.snapshots.length})` : ''}` },
+        ]
 
-  const activeDockTab: DockTab = inPublishStage ? publishDockTab : editorDockTab
+  const activeDockTab: DockTab = inPublishStage
+    ? publishDockTab
+    : inAnalyticsStage
+      ? 'session'
+      : editorDockTab
   const handleDockTabChange = (tab: DockTab): void => {
     if (inPublishStage) {
       if (tab === 'assets' || tab === 'session') setPublishDockTab(tab)
-    } else if (tab === 'session' || tab === 'snapshots') {
+    } else if (!inAnalyticsStage && (tab === 'session' || tab === 'snapshots')) {
       setEditorDockTab(tab)
     }
   }
@@ -1218,7 +1230,25 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         }}
       >
         <main style={primaryColStyle}>
-          {inPublishStage ? (
+          {inAnalyticsStage ? (
+            <AnalyticsWorkspace
+              active={inAnalyticsStage}
+              articles={articles}
+              onOpenArticle={openArticleInEditor}
+              onRefreshArticles={refreshArticleList}
+              onTopicsChanged={() => {
+                void mediaApi.listTopics().then((res) => {
+                  const active = res.topics.filter((item) => item.status === 'candidate' || item.status === 'planned').length
+                  setTopicsActiveCount(active)
+                }).catch(() => {})
+              }}
+              onRequestAiPrompt={(prompt) => {
+                setPendingRequest({ id: Date.now(), customPrompt: prompt })
+              }}
+              onNotify={notify}
+              t={tr}
+            />
+          ) : inPublishStage ? (
             <PublishWorkspace
               t={tr}
               articles={articles}
@@ -1405,12 +1435,12 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           sessionPane={(
             <SessionPane
               t={tr}
-              slug={article?.summary.slug ?? null}
-              title={article?.summary.title ?? null}
-              mode={inPublishStage ? 'publish' : 'writing'}
+              slug={inAnalyticsStage ? null : (article?.summary.slug ?? null)}
+              title={inAnalyticsStage ? t('analyticsSessionTitle') : (article?.summary.title ?? null)}
+              mode={inAnalyticsStage ? 'analytics' : inPublishStage ? 'publish' : 'writing'}
               isEmptyDraft={emptyDraft}
               skills={skills}
-              selection={inPublishStage ? null : selection}
+              selection={inPublishStage || inAnalyticsStage ? null : selection}
               onClearSelection={() => setSelection(null)}
               pendingRequest={pendingRequest}
               onPendingConsumed={handlePendingConsumed}

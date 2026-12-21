@@ -1,4 +1,16 @@
 import type {
+  AnalyticsArticleDetailResponse,
+  AnalyticsBindDraftResponse,
+  AnalyticsCommentFilter,
+  AnalyticsCommentRecord,
+  AnalyticsDashboardSnapshot,
+  AnalyticsImportRequest,
+  AnalyticsImportResponse,
+  AnalyticsPlatformFilter,
+  AnalyticsPromoteCommentResponse,
+  AnalyticsRange,
+  AnalyticsReviewInfo,
+  AnalyticsSessionInfo,
   ApiErrorBody,
   ArticleDetail,
   ArticleSessionInfo,
@@ -280,4 +292,73 @@ export const mediaApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  getAnalyticsDashboard: (
+    platform: AnalyticsPlatformFilter = 'all',
+    range: AnalyticsRange = '7d',
+  ): Promise<AnalyticsDashboardSnapshot> =>
+    requestJson(
+      `/api/analytics/dashboard?platform=${encodeURIComponent(platform)}&range=${encodeURIComponent(range)}`,
+      { method: 'GET' },
+    ),
+
+  getAnalyticsArticleDetail: (id: string): Promise<AnalyticsArticleDetailResponse> =>
+    requestJson(`/api/analytics/articles/${encodeURIComponent(id)}`, { method: 'GET' }),
+
+  bindAnalyticsDraft: (id: string, slug: string): Promise<AnalyticsBindDraftResponse> =>
+    requestJson(`/api/analytics/articles/${encodeURIComponent(id)}/bind`, {
+      method: 'POST',
+      body: JSON.stringify({ slug }),
+    }),
+
+  listAnalyticsComments: (params?: {
+    articleId?: string
+    platform?: AnalyticsPlatformFilter
+    cluster?: AnalyticsCommentFilter
+    query?: string
+  }): Promise<{ comments: AnalyticsCommentRecord[] }> => {
+    const sp = new URLSearchParams()
+    if (params?.articleId) sp.set('articleId', params.articleId)
+    if (params?.platform) sp.set('platform', params.platform)
+    if (params?.cluster) sp.set('cluster', params.cluster)
+    if (params?.query) sp.set('q', params.query)
+    const qs = sp.toString()
+    return requestJson(`/api/analytics/comments${qs ? `?${qs}` : ''}`, { method: 'GET' })
+  },
+
+  saveCommentDraftReply: (commentId: string, draftReply: string): Promise<{ comment: AnalyticsCommentRecord }> =>
+    requestJson(`/api/analytics/comments/${encodeURIComponent(commentId)}/draft-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ draftReply }),
+    }),
+
+  promoteAnalyticsComment: (
+    commentId: string,
+    payload?: { title?: string; angle?: string; audience?: string },
+  ): Promise<AnalyticsPromoteCommentResponse> =>
+    requestJson(`/api/analytics/comments/${encodeURIComponent(commentId)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  importAnalytics: (payload: AnalyticsImportRequest): Promise<AnalyticsImportResponse> =>
+    requestJson('/api/analytics/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listAnalyticsReviews: (): Promise<{ reviews: AnalyticsReviewInfo[] }> =>
+    requestJson('/api/analytics/reviews', { method: 'GET' }),
+
+  getAnalyticsSession: (signal?: AbortSignal): Promise<AnalyticsSessionInfo> =>
+    requestJson('/api/analytics/session', { method: 'GET', signal }),
+
+  bindAnalyticsSession: (sessionId: string): Promise<AnalyticsSessionInfo> =>
+    requestJson('/api/analytics/session', {
+      method: 'PUT',
+      body: JSON.stringify({ sessionId }),
+    }),
+
+  unbindAnalyticsSession: (): Promise<{ ok: boolean }> =>
+    requestJson('/api/analytics/session', { method: 'DELETE' }),
 }

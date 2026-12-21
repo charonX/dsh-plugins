@@ -251,3 +251,11 @@ export function IconDots({ size = 14 }: IconProps): ReactElement {
     </svg>
   )
 }
+
+export function IconChart({ size = 13 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 13.2h11M4.2 11V8M8 11V4.5M11.8 11V6.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  )
+}
