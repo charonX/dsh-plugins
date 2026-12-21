@@ -445,7 +445,29 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const effectiveWechatPaletteId = selectedWechatPaletteId || effectiveWechatStyle?.defaultPalette || ''
 
   const handleSelectChannel = async (next: PlatformId): Promise<void> => {
+    if (next === channel) return
     await flushPlatformSave()
+    const targetPrep = article.publishPrep?.[next]
+    const targetStarted = targetPrep?.plan != null
+      || targetPrep?.brief != null
+      || hasExistingOutput(article, next)
+    const localTarget = briefDrafts[next] ?? EMPTY_BRIEF
+    const targetIsBlank = localTarget.audience.trim() === ''
+      && localTarget.goal.trim() === ''
+      && localTarget.length.trim() === ''
+      && localTarget.constraints.trim() === ''
+    if (!targetStarted && targetIsBlank
+      && (briefDraft.audience.trim() !== '' || briefDraft.goal.trim() !== '' || briefDraft.constraints.trim() !== '')) {
+      setBriefDrafts((prev) => ({
+        ...prev,
+        [next]: {
+          audience: briefDraft.audience,
+          goal: briefDraft.goal,
+          length: '',
+          constraints: briefDraft.constraints,
+        },
+      }))
+    }
     setChannel(next)
   }
 
@@ -576,6 +598,13 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const eligibleStyles = props.styles.filter((item) => (channel === 'wechat' ? item.hasWechat : item.hasCards))
   const chosenStyle = eligibleStyles.find((item) => item.id === chosenStyleId) ?? null
   const chosenPalette = chosenStyle?.palettes.find((item) => item.id === chosenPaletteId) ?? null
+  const channelStatusLabel = (pid: PlatformId): string => {
+    if (hasExistingOutput(article, pid)) return props.t('publishFlowChannelDone')
+    const state = stepOf(article, pid)
+    if (state === 2) return props.t('publishFlowChannelPlan')
+    if (state === 3) return props.t('publishFlowChannelConfirmed')
+    return props.t('publishFlowChannelNew')
+  }
 
   const requestPlan = async (revisionText: string): Promise<void> => {
     if (!canRequestPlan || planBusyRef.current) return
@@ -658,6 +687,28 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     planBusyRef.current = false
     setPlanBusy(false)
     setStep(3)
+  }
+
+  const renderOtherChannels = (): ReactElement => {
+    const others = (['wechat', 'xiaohongshu', 'wechat-tuwen'] as const).filter((id) => id !== channel)
+    return (
+      <div style={flowReuseBarStyle}>
+        <span style={flowNoteStyle}>{props.t('publishFlowMoreChannels')}</span>
+        {others.map((pid) => {
+          return (
+            <button
+              key={pid}
+              type="button"
+              onClick={() => void handleSelectChannel(pid)}
+              style={secondaryBtnStyle}
+            >
+              {platformName(pid)} · {channelStatusLabel(pid)} →
+            </button>
+          )
+        })}
+        <span style={flowNoteStyle}>{props.t('publishFlowReuseHint')}</span>
+      </div>
+    )
   }
 
   const renderStepper = (): ReactElement => {
@@ -1036,6 +1087,30 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
           </button>
         </div>
 
+        <div style={channelSegStyle} role="tablist" aria-label="Publish channel">
+          {(['wechat', 'xiaohongshu', 'wechat-tuwen'] as const).map((pid) => {
+            const active = channel === pid
+            const status = channelStatusLabel(pid)
+            return (
+              <button
+                key={pid}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => void handleSelectChannel(pid)}
+                style={{ ...channelBtnStyle, ...(active ? channelBtnActiveStyle : {}) }}
+              >
+                {props.t(pid === 'wechat'
+                  ? 'platformWechat'
+                  : pid === 'xiaohongshu'
+                    ? 'platformXiaohongshu'
+                    : 'platformWechatTuwen')}
+                <span style={{ marginLeft: 4, fontSize: 10.5, color: 'var(--dsw-alias-label-tertiary)' }}>{status}</span>
+              </button>
+            )
+          })}
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button type="button" onClick={() => props.onOpenDock('assets')} style={secondaryBtnStyle}>
             {props.t('dockAssets')}{article.assets.length > 0 ? ` (${article.assets.length})` : ''}
@@ -1055,6 +1130,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
             renderPlanStep()
           ) : (
             <>
+              {renderOtherChannels()}
               {outputPending && (
                 <div style={flowBusyBannerStyle}>{props.t('publishFlowOutputGenerating')}</div>
               )}
@@ -1571,6 +1647,18 @@ const flowWrapStyle: CSSProperties = {
   maxWidth: 980,
   width: '100%',
   margin: '0 auto',
+}
+
+const flowReuseBarStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 8,
+  marginBottom: 10,
+  padding: '8px 10px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
 }
 
 const flowStepperStyle: CSSProperties = {
