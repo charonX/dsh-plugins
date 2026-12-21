@@ -15,6 +15,7 @@ export interface MediaStationSessionClient {
   readonly createSession: (cwd: string) => Promise<string>
   readonly openInMain: (sessionId: string) => void
   readonly fillDraft: (reference: SessionReference, text: string) => Promise<void>
+  readonly fillAndSubmitDraft: (reference: SessionReference, text: string) => Promise<'submitted' | 'held'>
 }
 
 export function createMediaStationSessionClient(ctx: Context): MediaStationSessionClient {
@@ -46,6 +47,24 @@ export function createMediaStationSessionClient(ctx: Context): MediaStationSessi
       const existing = input.state.getSnapshot().draft.trim()
       input.setDraft(existing === '' ? text : `${text}\n\n${existing}`)
       input.focus()
+    },
+    fillAndSubmitDraft: async (reference, text) => {
+      await reference.ready
+      const scope = sessions.scope(reference.sessionId)
+      const conversation = scope?.get('conversation')
+      if (scope === undefined || conversation === undefined) {
+        throw new Error('conversation is not available for this session')
+      }
+      const input = conversation.input.for(scope)
+      const existing = input.state.getSnapshot().draft.trim()
+      if (existing !== '') {
+        input.setDraft(`${text}\n\n${existing}`)
+        input.focus()
+        return 'held'
+      }
+      input.setDraft(text)
+      input.submit()
+      return 'submitted'
     },
   }
 }

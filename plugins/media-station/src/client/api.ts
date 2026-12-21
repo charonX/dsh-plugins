@@ -31,6 +31,7 @@ import type {
   MediaStationSettingsView,
   PlatformId,
   PromoteTopicResult,
+  PublishBrief,
   SearchScope,
   SnapshotSource,
   StyleSummary,
@@ -165,6 +166,26 @@ export const mediaApi = {
     requestJson(`/api/articles/${encodeURIComponent(slug)}/platforms`, {
       method: 'PUT',
       body: JSON.stringify({ platform, content, ...meta }),
+    }),
+
+  savePublishBrief: (
+    slug: string,
+    channel: PlatformId,
+    brief: PublishBrief,
+  ): Promise<ArticleDetail> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/publish-prep`, {
+      method: 'PUT',
+      body: JSON.stringify({ channel, brief }),
+    }),
+
+  confirmPublishPlan: (
+    slug: string,
+    channel: PlatformId,
+    selection?: { styleId?: string; paletteId?: string },
+  ): Promise<ArticleDetail> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/publish-prep`, {
+      method: 'PUT',
+      body: JSON.stringify({ channel, confirm: true, ...(selection ?? {}) }),
     }),
 
   validateWechat: (

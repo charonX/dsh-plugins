@@ -23,17 +23,19 @@
 
 ### 排版分发（Publish）与配图
 
-- 独立全屏「排版分发」阶段，顶部支持作品下拉切换与「改底稿文字」回跳，渠道切换为 **「公众号 | 小红书 | 小绿书」**。
+- 独立全屏「排版分发」阶段，顶部支持作品下拉切换与「改底稿文字」回跳。进入后是 **「说清楚 → 看方案 → 出成品」** 三步：第 1 步填写发布简报（渠道、读者 / 场景、看完记住什么、篇幅、硬约束），也可点「AI 先帮我拟一份简报」走 `/publish-brief` 按底稿预填四项；`生成内容方案` 把 `/publish-plan` 发给当前文章会话；第 2 步读回 AI 写回的方案（主心骨、标题、内容骨架 / 3:4 页序、推荐风格与理由），可写修改意见；**确认方案后**才发对应生成 Skill（公众号 → `wechat-layout`，小红书 / 小绿书 → `xiaohongshu-note` + `social-cards` 套图指令）并在第 3 步回到现有成品、校验与复制。简报和方案按文章 × 渠道存 `publish-prep.json`；方案请求超时 45 秒转可重试的失败态。
+- 渠道选择收进第 1 步「发到哪」的三张选择卡；第 2 / 3 步可点步骤条回简报换渠道。风格 / 色板在方案阶段只给 1 个推荐 + 「换一个」，不再在首屏常驻铺开。
 - **公众号**：实时渲染内置风格并宽屏预览，支持封面展示与一键「复制公众号排版」（即时状态反馈）。
-- **小红书 / 小绿书**：空白态提供「让 AI 生成」一键在右侧「AI 助手」预填生成并写回（复用同一文章持久会话，切换不中断），正文编辑自动保存。
-- 右侧辅助区提供 **「配图 | AI 助手」** 两个同级 Tab，集中管理本篇 `assets/` 图片上传、知识库选图归集、内置生图（密钥仅存本机 `~/.dsh/media-station/settings.json`，权限 `0600`）与删除二次确认。
+- **小红书 / 小绿书**：空白态提供「让 AI 生成」一键在右侧「AI 助手」预填 `/xiaohongshu-note`（渠道、底稿与卡片目录）并写回（复用同一文章持久会话，切换不中断），正文编辑自动保存。
+- 排版分发中的右侧 **「配图 | AI 助手」** 栏默认收起，「配图」与「AI 助手」从顶部右上角按需展开，展开后可用栏内「收起」回到全宽预览；集中管理本篇 `assets/` 图片上传、知识库选图归集、内置生图（密钥仅存本机 `~/.dsh/media-station/settings.json`，权限 `0600`）与删除二次确认。
+- 「配图」面板提供 **Gemini 配图（AI 助手）**：填写可选需求、画幅和分辨率后，会把 `/gemini-image` 指令连同底稿、`assets` 路径预填到当前文章的绑定会话；确认发送后由 AI 助手通过本机已登录的 `ego-browser` 调用 `gemini-image` 生成图片，会话结束后工作台自动刷新配图。`social-cards` 的「允许 AI 生成插画」策略也会在缺图时走同一条生图链路。
 
 ### 宿主工具与技能
 
-- 全局注册、按当前 session 绑定解析文章的工具：`media_station_current_article`、`media_station_save_draft`、`media_station_save_platform_copy`。未绑定 session 的调用返回明确错误；`save_draft` 会写入快照。
+- 全局注册、按当前 session 绑定解析文章的工具：`media_station_current_article`、`media_station_save_draft`、`media_station_save_platform_copy`、`media_station_save_publish_plan`、`media_station_save_publish_brief`。未绑定 session 的调用返回明确错误；`save_draft` 会写入快照，`save_publish_plan` 写回当前渠道的内容方案（确认前不改成品），`save_publish_brief` 回填第 1 步的四项简报。
 - 选题工具 `media_station_list_topics` 与 `media_station_save_topics` 不要求 session 绑定文章；`save_topics` 按「标题 + 来源」去重，重复调用会更新已有选题而不是产生副本。会话已绑定底稿且未显式给出来源时，来源默认记为当前底稿 slug。
 - `skills/dbs/subskills/<id>/SKILL.md` 的 8 个 dbs 子技能注册为运行时技能（`modelInvocable: false`、`userInvocable: true`），可通过 composer 的 `/` 菜单调用。
-- `/draft-writing`、`/dbs` 由项目 skill 发现机制从 `home-repos/.dsh/skills`（指向 `skills/`）发现；会话 cwd 为 home-repos 根时生效。
+- `/draft-writing`、`/dbs` 由项目 skill 发现机制从 `home-repos/.dsh/skills`（指向 `skills/`）发现；`/xiaohongshu-note` 等排版分发 Skill 也走同一机制，会话 cwd 为 home-repos 根时生效。
 - 要求 DSH >= `0.2.3-alpha.3`，以提供共享 Conversation 嵌入与 session 创建能力。
 
 ## 域二：知识库（Knowledge）

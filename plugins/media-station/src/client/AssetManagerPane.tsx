@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
-import type { ArticleDetail, AspectRatio, MediaStationSettingsView } from '../shared/api.ts'
+import type {
+  ArticleDetail,
+  AspectRatio,
+  GeminiImageAspectRatio,
+  GeminiImageResolution,
+  MediaStationSettingsView,
+} from '../shared/api.ts'
 import { InlineActionMenu } from './InlineActionMenu.tsx'
 import type { Translate } from './locales.ts'
 
@@ -11,6 +17,11 @@ export interface AssetManagerPaneProps {
   readonly onImportExtraAsset: (extraId: string) => Promise<void>
   readonly onDeleteAsset: (assetName: string) => Promise<void>
   readonly onGenerateImage: (prompt: string, aspectRatio: AspectRatio) => Promise<void>
+  readonly onRequestGeminiImage: (
+    prompt: string,
+    aspectRatio: GeminiImageAspectRatio,
+    resolution: GeminiImageResolution,
+  ) => void
   readonly onOpenSettings: () => void
   readonly onNotify: (text: string, type?: 'info' | 'error') => void
   readonly t: Translate
@@ -18,6 +29,9 @@ export interface AssetManagerPaneProps {
 
 export function AssetManagerPane(props: AssetManagerPaneProps): ReactElement {
   const [imagePrompt, setImagePrompt] = useState('')
+  const [geminiPrompt, setGeminiPrompt] = useState('')
+  const [geminiAspectRatio, setGeminiAspectRatio] = useState<GeminiImageAspectRatio>('3:4')
+  const [geminiResolution, setGeminiResolution] = useState<GeminiImageResolution>('2K')
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(
     props.settings?.imageGen.defaultAspectRatio ?? '21:9',
   )
@@ -26,6 +40,7 @@ export function AssetManagerPane(props: AssetManagerPaneProps): ReactElement {
 
   useEffect(() => {
     setImagePrompt('')
+    setGeminiPrompt('')
     setPreviewUrl(null)
   }, [props.article?.summary.slug])
 
@@ -145,6 +160,50 @@ export function AssetManagerPane(props: AssetManagerPaneProps): ReactElement {
             ))}
           </div>
         )}
+      </div>
+
+      <div style={sectionCardStyle}>
+        <span style={sectionTitleStyle}>{props.t('assetsSkillTitle')}</span>
+        <div style={mutedTextStyle}>{props.t('assetsSkillHint')}</div>
+        <textarea
+          value={geminiPrompt}
+          onChange={(event) => setGeminiPrompt(event.target.value)}
+          placeholder={props.t('assetsSkillPromptPlaceholder')}
+          style={promptInputStyle}
+        />
+        <div style={rowBetweenStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+            <select
+              aria-label={props.t('assetsSkillAspect')}
+              value={geminiAspectRatio}
+              onChange={(event) => setGeminiAspectRatio(event.target.value as GeminiImageAspectRatio)}
+              style={selectStyle}
+            >
+              <option value="3:4">3:4</option>
+              <option value="4:3">4:3</option>
+              <option value="16:9">16:9</option>
+              <option value="1:1">1:1</option>
+              <option value="9:16">9:16</option>
+            </select>
+            <select
+              aria-label={props.t('assetsSkillResolution')}
+              value={geminiResolution}
+              onChange={(event) => setGeminiResolution(event.target.value as GeminiImageResolution)}
+              style={selectStyle}
+            >
+              <option value="2K">2K</option>
+              <option value="1K">1K</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            disabled={props.busyAction !== null}
+            onClick={() => props.onRequestGeminiImage(geminiPrompt, geminiAspectRatio, geminiResolution)}
+            style={primaryBtnStyle}
+          >
+            {props.t('assetsSkillSubmit')}
+          </button>
+        </div>
       </div>
 
       <div style={sectionCardStyle}>

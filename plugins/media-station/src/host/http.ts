@@ -659,6 +659,53 @@ async function dispatch(
       return
     }
 
+    if (sub === 'publish-prep' && segments.length === 4) {
+      requireMethod(method, ['PUT'])
+      const body = await readJsonObject(request)
+      const channel = reqString(body, 'channel')
+      if (channel !== 'wechat' && channel !== 'xiaohongshu' && channel !== 'wechat-tuwen') {
+        throw new MediaStationError(400, 'INVALID_PLATFORM', 'Invalid channel')
+      }
+      if (body.confirm === true) {
+        const styleId = optString(body, 'styleId')
+        const paletteId = optString(body, 'paletteId')
+        const styles = deps.styles?.listStyles() ?? []
+        const currentPlan = deps.articles.getArticle(id).publishPrep[channel].plan
+        const effectiveStyleId = styleId !== undefined && styleId.trim() !== '' ? styleId : (currentPlan?.styleId ?? '')
+        const effectivePaletteId = paletteId !== undefined && paletteId.trim() !== ''
+          ? paletteId
+          : (styleId === undefined ? (currentPlan?.paletteId ?? '') : '')
+        if (effectiveStyleId !== '' && styles.length > 0) {
+          const style = styles.find((item) => item.id === effectiveStyleId)
+          if (style === undefined) {
+            throw new MediaStationError(400, 'STYLE_NOT_FOUND', `Style "${effectiveStyleId}" not found`)
+          }
+          if (channel === 'wechat' ? !style.hasWechat : !style.hasCards) {
+            throw new MediaStationError(400, 'STYLE_NOT_SUPPORTED', `Style "${effectiveStyleId}" does not support ${channel}`)
+          }
+          if (effectivePaletteId !== '' && !style.palettes.some((item) => item.id === effectivePaletteId)) {
+            throw new MediaStationError(400, 'PALETTE_NOT_FOUND', `Palette "${effectivePaletteId}" not found in style "${effectiveStyleId}"`)
+          }
+        }
+        const updated = deps.articles.confirmPublishPlan(id, channel, { styleId, paletteId })
+        sendJson(response, 200, updated)
+        return
+      }
+      const rawBrief = body.brief
+      if (rawBrief === null || typeof rawBrief !== 'object' || Array.isArray(rawBrief)) {
+        throw new MediaStationError(400, 'INVALID_FIELD', '"brief" must be an object')
+      }
+      const brief = rawBrief as Record<string, unknown>
+      const updated = deps.articles.savePublishBrief(id, channel, {
+        audience: optString(brief, 'audience') ?? '',
+        goal: optString(brief, 'goal') ?? '',
+        length: optString(brief, 'length') ?? '',
+        constraints: optString(brief, 'constraints') ?? '',
+      })
+      sendJson(response, 200, updated)
+      return
+    }
+
     if (sub === 'wechat' && item === 'validate' && segments.length === 5) {
       requireMethod(method, ['POST'])
       const body = await readJsonObject(request)

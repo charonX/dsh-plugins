@@ -2,12 +2,32 @@ import type {
   ArticleSessionInfo,
   CardChannel,
   CardValidationFindingView,
+  GeminiImageAspectRatio,
+  GeminiImageResolution,
   PlatformId,
+  PublishBrief,
+  PublishPlan,
   WechatValidationFindingView,
 } from './api.js'
 
 export interface PromptSelection {
   readonly text: string
+}
+
+function platformLabel(platform: PlatformId): string {
+  if (platform === 'wechat') return '公众号精排'
+  return platform === 'xiaohongshu' ? '小红书 3:4 套图' : '小绿书 3:4 套图'
+}
+
+function buildPlanSummaryLines(plan: PublishPlan, includeStyle = true): string[] {
+  return [
+    `方案标题：${plan.title}`,
+    `方案主心骨：${plan.claim}`,
+    ...plan.blocks.map((block, index) => `方案块 ${index + 1}：${block.heading} — ${block.detail}`),
+    ...(includeStyle
+      ? [`方案风格：${plan.styleId}${plan.paletteId === '' ? '' : ` / ${plan.paletteId}`}`]
+      : []),
+  ]
 }
 
 export function buildPrompt(
@@ -31,18 +51,62 @@ export function buildPrompt(
 export function buildPlatformPrompt(
   info: ArticleSessionInfo,
   platform: Exclude<PlatformId, 'wechat'>,
+  plan?: PublishPlan | null,
 ): string {
   const platformName = platform === 'xiaohongshu' ? '小红书' : '小绿书'
   return [
-    `请根据当前底稿生成适合${platformName}发布的版本。`,
+    '/xiaohongshu-note',
+    `渠道：${platform}（${platformName}）`,
     `底稿：${info.draftPath}`,
-    `完成后直接调用 media_station_save_platform_copy（platform: "${platform}"）保存，无需让我手动复制粘贴。`,
+    ...(info.cardsPath ? [`卡片目录：${info.cardsPath}/${platform}`] : []),
+    ...(plan ? ['已确认方案：', ...buildPlanSummaryLines(plan, false)] : []),
+    `完成后调用 media_station_save_platform_copy（platform: "${platform}"）保存，无需让我手动复制粘贴。`,
+  ].join('\n')
+}
+
+export function buildPublishPlanPrompt(
+  info: ArticleSessionInfo,
+  channel: PlatformId,
+  brief: PublishBrief,
+  options: { readonly revision?: string; readonly previous?: PublishPlan | null } = {},
+): string {
+  const revision = options.revision?.trim() ?? ''
+  return [
+    '/publish-plan',
+    `渠道：${channel}（${platformLabel(channel)}）`,
+    `底稿：${info.draftPath}`,
+    ...(info.interviewPath !== null ? [`采访实录：${info.interviewPath}`] : []),
+    ...(info.stylesPath ? [`风格库目录：${info.stylesPath}`] : []),
+    '发布简报：',
+    `- 读者 / 场景：${brief.audience.trim() || '（未填，按底稿给建议）'}`,
+    `- 看完记住：${brief.goal.trim() || '（未填，按底稿给建议）'}`,
+    `- 篇幅：${brief.length.trim() || '（未填，按底稿给建议）'}`,
+    `- 硬约束：${brief.constraints.trim() || '（未填）'}`,
+    ...(options.previous ? ['当前方案：', ...buildPlanSummaryLines(options.previous)] : []),
+    ...(revision === '' ? [] : [`修改意见：${revision}`]),
+    revision === ''
+      ? '请读底稿与简报，按 publish-plan Skill 产出可确认的内容方案，并用 media_station_save_publish_plan 按渠道写回。不要开始排版、出图或改底稿。'
+      : '请按修改意见调整当前方案，用 media_station_save_publish_plan 按渠道写回；无关的部分不要重写，不要开始排版、出图或改底稿。',
+  ].join('\n')
+}
+
+export function buildPublishBriefPrompt(
+  info: ArticleSessionInfo,
+  channel: PlatformId,
+): string {
+  return [
+    '/publish-brief',
+    `渠道：${channel}（${platformLabel(channel)}）`,
+    `底稿：${info.draftPath}`,
+    ...(info.interviewPath !== null ? [`采访实录：${info.interviewPath}`] : []),
+    '请读底稿，按 publish-brief Skill 为这条内容拟一份发布简报：读者 / 场景、看完记住什么、建议篇幅、可能的硬约束。',
+    `用 media_station_save_publish_brief 写回 channel: "${channel}"。只填简报，不要出方案、不要排版或出图。`,
   ].join('\n')
 }
 
 export function buildWechatLayoutPrompt(
   info: ArticleSessionInfo,
-  options: { readonly styleId: string; readonly paletteId?: string },
+  options: { readonly styleId: string; readonly paletteId?: string; readonly plan?: PublishPlan | null },
 ): string {
   const lines = [
     '/wechat-layout',
@@ -50,6 +114,7 @@ export function buildWechatLayoutPrompt(
     `风格：${options.styleId}`,
     ...(options.paletteId ? [`色板：${options.paletteId}`] : []),
     ...(info.stylesPath ? [`风格库目录：${info.stylesPath}`] : []),
+    ...(options.plan ? ['已确认方案：', ...buildPlanSummaryLines(options.plan, false)] : []),
     '请按所选风格规范完成公众号 HTML 精排并运行 wechat-validate 到 0 ERROR；',
     `完成后调用 media_station_save_platform_copy（platform: "wechat", styleId: "${options.styleId}"${options.paletteId ? `, paletteId: "${options.paletteId}"` : ''}）写回，工作台会自动展示。`,
   ]
@@ -84,6 +149,7 @@ export function buildCardsGeneratePrompt(
     readonly paletteId?: string
     readonly pageCount?: number
     readonly imagePolicy?: 'assets-first' | 'search-fallback' | 'ai-gen'
+    readonly plan?: PublishPlan | null
   },
 ): string {
   const channelLabel =
@@ -96,19 +162,63 @@ export function buildCardsGeneratePrompt(
     options.imagePolicy === 'search-fallback'
       ? '优先本篇配图，不足时可补公开图库素材'
       : options.imagePolicy === 'ai-gen'
-        ? '优先本篇配图，不足时可提示生成插画'
+        ? '优先本篇配图；如仍缺图，调用 gemini-image 生成本篇配图后再引用'
         : '优先使用本篇 assets/ 已有配图与截图'
 
   return [
     '/social-cards',
     `渠道：${options.channel}（${channelLabel}）`,
     `底稿：${info.draftPath}`,
+    `配图目录：${info.assetsPath}`,
     `风格：${options.styleId}`,
     ...(options.paletteId ? [`色板：${options.paletteId}`] : []),
     ...(options.pageCount ? [`目标页数：${options.pageCount} 页`] : []),
     `配图策略：${policyLabel}`,
     `输出目录：${info.cardsPath ? `${info.cardsPath}/${options.channel}` : `cards/${options.channel}`}`,
+    ...(options.plan ? ['已确认方案：', ...buildPlanSummaryLines(options.plan, false)] : []),
     '完成后请运行 cards-validate 与 cards-render 输出 PNG 到 output/，工作台会自动加载画廊。',
+  ].join('\n')
+}
+
+export function buildPublishCardsAddendum(
+  info: ArticleSessionInfo,
+  channel: Exclude<PlatformId, 'wechat'>,
+  plan: PublishPlan,
+): string {
+  const cardsPrompt = buildCardsGeneratePrompt(info, {
+    channel,
+    styleId: plan.styleId,
+    paletteId: plan.paletteId,
+    pageCount: plan.blocks.length,
+    imagePolicy: 'assets-first',
+    plan,
+  })
+  return [
+    '',
+    '同一轮还要按已确认方案完成 3:4 套图：先读 skills/social-cards/SKILL.md 并按其流程执行，下面是对应的卡片生成指令（不要只做文案）。',
+    cardsPrompt.replace(/^\/social-cards\r?\n/, ''),
+  ].join('\n')
+}
+
+export function buildGeminiImagePrompt(
+  info: ArticleSessionInfo,
+  options: {
+    readonly prompt: string
+    readonly aspectRatio: GeminiImageAspectRatio
+    readonly resolution?: GeminiImageResolution
+  },
+): string {
+  const requirement = options.prompt.trim()
+  return [
+    '/gemini-image',
+    `底稿：${info.draftPath}`,
+    `输出目录：${info.assetsPath}`,
+    `画幅：${options.aspectRatio}`,
+    `分辨率：${options.resolution ?? '2K'}`,
+    requirement === ''
+      ? '图片需求：先读底稿与现有配图，自行提炼一张与文章主旨相符且区别于现有配图的插图。'
+      : `图片需求：${requirement}`,
+    '请直接按 gemini-image Skill 执行并写入输出目录；完成后看图验收，返回文件名与像素尺寸。不要改正文，不要覆盖已有图片。',
   ].join('\n')
 }
 

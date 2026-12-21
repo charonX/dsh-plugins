@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -13,6 +14,8 @@ import type {
   CardChannel,
   CardValidationResponse,
   PlatformId,
+  PublishBrief,
+  PublishPlan,
   StyleSummary,
   WechatValidationResponse,
 } from '../shared/api.ts'
@@ -49,9 +52,59 @@ export interface PublishWorkspaceProps {
   readonly onApplyCardAsCover: (channel: CardChannel, filename: string) => Promise<void>
   readonly onRequestExtractStyle: () => void
   readonly onRefreshStyles: () => void
+  readonly onRequestPublishPlan: (
+    channel: PlatformId,
+    brief: PublishBrief,
+    options?: { revision?: string; previous?: PublishPlan | null },
+  ) => Promise<boolean>
+  readonly onRequestPublishBrief: (channel: PlatformId) => Promise<boolean>
+  readonly onConfirmPublishPlan: (
+    channel: PlatformId,
+    selection?: { styleId?: string; paletteId?: string },
+  ) => Promise<boolean>
+  readonly onOpenDock: (tab: 'assets' | 'session') => void
+  readonly onCloseDock: () => void
   readonly onFocusAssets: () => void
   readonly onNotify: (text: string, type?: 'info' | 'error') => void
   readonly t: Translate
+}
+
+const EMPTY_BRIEF: PublishBrief = { audience: '', goal: '', length: '', constraints: '' }
+
+function briefOf(article: ArticleDetail | null, channel: PlatformId): PublishBrief {
+  const brief = article?.publishPrep?.[channel]?.brief
+  return brief === null || brief === undefined ? { ...EMPTY_BRIEF } : { ...brief }
+}
+
+function stepOf(article: ArticleDetail | null, channel: PlatformId): 1 | 2 | 3 {
+  const plan = article?.publishPrep?.[channel]?.plan
+  if (plan?.confirmedAt) return 3
+  if (plan) return 2
+  return 1
+}
+
+function platformName(platform: PlatformId): string {
+  if (platform === 'wechat') return '公众号精排'
+  return platform === 'xiaohongshu' ? '小红书 3:4 套图' : '小绿书 3:4 套图'
+}
+
+function outputSignature(article: ArticleDetail, channel: PlatformId): string {
+  if (channel === 'wechat') {
+    return [
+      article.platforms.wechatHtml.length,
+      article.platforms.wechatMeta?.updatedAt ?? '',
+      article.cards['wechat-cover'].images.length,
+      article.cards['wechat-cover'].meta?.updatedAt ?? '',
+    ].join(':')
+  }
+  const text = channel === 'xiaohongshu' ? article.platforms.xiaohongshu : article.platforms.wechatTuwen
+  const deck = article.cards[channel]
+  return [text.length, deck.images.length, deck.meta?.updatedAt ?? ''].join(':')
+}
+
+function briefValueKey(brief: PublishBrief | null): string {
+  if (brief === null) return 'null'
+  return JSON.stringify([brief.audience, brief.goal, brief.length, brief.constraints])
 }
 
 async function copyRichHtml(html: string): Promise<void> {
@@ -81,6 +134,19 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const [copiedChannel, setCopiedChannel] = useState<PlatformId | null>(null)
   const [savingChannel, setSavingChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
   const [failedChannel, setFailedChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
+  const [step, setStep] = useState<1 | 2 | 3>(() => stepOf(props.article, 'wechat'))
+  const [briefDrafts, setBriefDrafts] = useState<Record<PlatformId, PublishBrief>>(() => ({
+    wechat: briefOf(props.article, 'wechat'),
+    xiaohongshu: briefOf(props.article, 'xiaohongshu'),
+    'wechat-tuwen': briefOf(props.article, 'wechat-tuwen'),
+  }))
+  const [planBusy, setPlanBusy] = useState(false)
+  const [planFailed, setPlanFailed] = useState(false)
+  const [outputPending, setOutputPending] = useState(false)
+  const [briefBusy, setBriefBusy] = useState(false)
+  const [revision, setRevision] = useState('')
+  const [showStylePicker, setShowStylePicker] = useState(false)
+  const [styleDraft, setStyleDraft] = useState<{ styleId: string; paletteId: string } | null>(null)
 
   const wechatStyles = useMemo(() => props.styles.filter((s) => s.hasWechat), [props.styles])
   const [selectedWechatStyleId, setSelectedWechatStyleId] = useState<string>(
@@ -96,6 +162,15 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const saveTimerRef = useRef<number | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const inFlightRef = useRef<Promise<void> | null>(null)
+  const planStampRef = useRef<string>(props.article?.publishPrep?.wechat.plan?.generatedAt ?? '')
+  const planBusyRef = useRef(false)
+  const planRequestIdRef = useRef(0)
+  const planTimeoutRef = useRef<number | null>(null)
+  const briefTimeoutRef = useRef<number | null>(null)
+  const briefRef = useRef<string>('null')
+  const outputStampRef = useRef<string>('')
+  const channelRef = useRef<PlatformId>(channel)
+  channelRef.current = channel
   const draftValuesRef = useRef<{ xiaohongshu: string | null; 'wechat-tuwen': string | null }>({
     xiaohongshu: null,
     'wechat-tuwen': null,
@@ -128,6 +203,100 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   useEffect(() => {
     setWechatValidation(null)
   }, [props.articleKey, props.article?.platforms.wechatHtml])
+
+  useEffect(() => {
+    setStep(stepOf(props.article, channel))
+    setRevision('')
+    setPlanBusy(false)
+    planBusyRef.current = false
+    planRequestIdRef.current += 1
+    if (planTimeoutRef.current !== null) {
+      window.clearTimeout(planTimeoutRef.current)
+      planTimeoutRef.current = null
+    }
+    setPlanFailed(false)
+    setOutputPending(false)
+    setBriefBusy(false)
+    if (briefTimeoutRef.current !== null) {
+      window.clearTimeout(briefTimeoutRef.current)
+      briefTimeoutRef.current = null
+    }
+    setShowStylePicker(false)
+    setStyleDraft(null)
+    planStampRef.current = props.article?.publishPrep?.[channel]?.plan?.generatedAt ?? ''
+  }, [props.articleKey, channel])
+
+  useEffect(() => {
+    setBriefDrafts({
+      wechat: briefOf(props.article, 'wechat'),
+      xiaohongshu: briefOf(props.article, 'xiaohongshu'),
+      'wechat-tuwen': briefOf(props.article, 'wechat-tuwen'),
+    })
+  }, [props.articleKey])
+
+  const briefDraft = briefDrafts[channel] ?? EMPTY_BRIEF
+  const briefFromArticle = props.article?.publishPrep?.[channel]?.brief ?? null
+  const setBriefDraft = (updater: PublishBrief | ((prev: PublishBrief) => PublishBrief)): void => {
+    setBriefDrafts((prev) => {
+      const current = prev[channel] ?? EMPTY_BRIEF
+      const next = typeof updater === 'function' ? updater(current) : updater
+      return { ...prev, [channel]: next }
+    })
+  }
+
+  const currentPlan = props.article?.publishPrep?.[channel]?.plan ?? null
+  const briefValue = briefValueKey(briefFromArticle)
+
+  useEffect(() => {
+    if (!briefBusy) return
+    if (briefValue === briefRef.current) return
+    setBriefBusy(false)
+    if (briefFromArticle !== null) {
+      setBriefDrafts((prev) => ({ ...prev, [channel]: { ...briefFromArticle } }))
+    }
+    if (briefTimeoutRef.current !== null) {
+      window.clearTimeout(briefTimeoutRef.current)
+      briefTimeoutRef.current = null
+    }
+  }, [briefBusy, briefValue, channel])
+
+  useEffect(() => {
+    if (planBusy && (currentPlan?.generatedAt ?? '') !== planStampRef.current) {
+      planBusyRef.current = false
+      setPlanBusy(false)
+      setStyleDraft(null)
+      if (planTimeoutRef.current !== null) {
+        window.clearTimeout(planTimeoutRef.current)
+        planTimeoutRef.current = null
+      }
+    }
+  }, [planBusy, currentPlan?.generatedAt])
+
+  useEffect(() => {
+    if (currentPlan !== null) setPlanFailed(false)
+  }, [currentPlan?.generatedAt])
+
+  useEffect(() => {
+    if (!outputPending || props.article === null) return
+    if (outputSignature(props.article, channel) !== outputStampRef.current) setOutputPending(false)
+  }, [outputPending, props.article, channel])
+
+  useEffect(() => {
+    return () => {
+      if (planTimeoutRef.current !== null) window.clearTimeout(planTimeoutRef.current)
+      if (briefTimeoutRef.current !== null) window.clearTimeout(briefTimeoutRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (step === 3 && currentPlan !== null && currentPlan.confirmedAt === null) setStep(2)
+  }, [step, currentPlan])
+
+  useEffect(() => {
+    if (currentPlan === null || channel !== 'wechat') return
+    setSelectedWechatStyleId(currentPlan.styleId)
+    if (currentPlan.paletteId !== '') setSelectedWechatPaletteId(currentPlan.paletteId)
+  }, [channel, currentPlan?.styleId, currentPlan?.paletteId])
 
   useEffect(() => {
     if (!showCoverPair) return
@@ -370,6 +539,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
           channel={platform}
           deck={article.cards[platform]}
           styles={props.styles}
+          preferredStyleId={currentPlan?.styleId}
+          preferredPaletteId={currentPlan?.paletteId}
+          preferredPageCount={currentPlan?.blocks.length}
           busyAction={props.busyAction}
           onGenerateCards={props.onRequestCardsGenerate}
           onRethemeCards={props.onRethemeCards}
@@ -382,6 +554,443 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
           t={props.t}
         />
       </div>
+    )
+  }
+
+  const canRequestPlan = briefDraft.audience.trim() !== '' && briefDraft.goal.trim() !== ''
+  const chosenStyleId = styleDraft?.styleId ?? currentPlan?.styleId ?? ''
+  const chosenPaletteId = styleDraft?.paletteId ?? currentPlan?.paletteId ?? ''
+  const eligibleStyles = props.styles.filter((item) => (channel === 'wechat' ? item.hasWechat : item.hasCards))
+  const chosenStyle = eligibleStyles.find((item) => item.id === chosenStyleId) ?? null
+  const chosenPalette = chosenStyle?.palettes.find((item) => item.id === chosenPaletteId) ?? null
+
+  const requestPlan = async (revisionText: string): Promise<void> => {
+    if (!canRequestPlan || planBusyRef.current) return
+    planBusyRef.current = true
+    planStampRef.current = currentPlan?.generatedAt ?? ''
+    const requestId = ++planRequestIdRef.current
+    const requestChannel = channel
+    setPlanBusy(true)
+    setPlanFailed(false)
+    if (planTimeoutRef.current !== null) window.clearTimeout(planTimeoutRef.current)
+    planTimeoutRef.current = window.setTimeout(() => {
+      if (planRequestIdRef.current !== requestId) return
+      if (!planBusyRef.current) return
+      planBusyRef.current = false
+      setPlanBusy(false)
+      setPlanFailed(true)
+    }, 45000)
+    let ok = false
+    try {
+      ok = await props.onRequestPublishPlan(channel, briefDraft, {
+        ...(revisionText.trim() === '' ? {} : { revision: revisionText.trim() }),
+        ...(currentPlan === null ? {} : { previous: currentPlan }),
+      })
+    } catch (error) {
+      props.onNotify(error instanceof Error ? error.message : String(error), 'error')
+    }
+    if (requestId !== planRequestIdRef.current || channelRef.current !== requestChannel) return
+    if (!ok) {
+      planBusyRef.current = false
+      setPlanBusy(false)
+      setPlanFailed(true)
+      setStep(2)
+      if (planTimeoutRef.current !== null) {
+        window.clearTimeout(planTimeoutRef.current)
+        planTimeoutRef.current = null
+      }
+      return
+    }
+    setStep(2)
+    if (revisionText.trim() !== '') setRevision('')
+  }
+
+  const requestBrief = async (): Promise<void> => {
+    if (briefBusy) return
+    briefRef.current = briefValue
+    setBriefBusy(true)
+    if (briefTimeoutRef.current !== null) window.clearTimeout(briefTimeoutRef.current)
+    briefTimeoutRef.current = window.setTimeout(() => {
+      briefTimeoutRef.current = null
+      setBriefBusy(false)
+    }, 45000)
+    const ok = await props.onRequestPublishBrief(channel)
+    if (!ok) {
+      setBriefBusy(false)
+      if (briefTimeoutRef.current !== null) {
+        window.clearTimeout(briefTimeoutRef.current)
+        briefTimeoutRef.current = null
+      }
+    }
+  }
+
+  const returnToBrief = (): void => {
+    setStep(1)
+    setShowStylePicker(false)
+  }
+
+  const confirmPlan = async (): Promise<void> => {
+    if (planBusyRef.current || currentPlan === null) return
+    planBusyRef.current = true
+    setPlanBusy(true)
+    const ok = await props.onConfirmPublishPlan(channel, styleDraft ?? undefined)
+    if (!ok) {
+      planBusyRef.current = false
+      setPlanBusy(false)
+      return
+    }
+    outputStampRef.current = outputSignature(article, channel)
+    setOutputPending(true)
+    setShowStylePicker(false)
+    planBusyRef.current = false
+    setPlanBusy(false)
+    setStep(3)
+  }
+
+  const renderStepper = (): ReactElement => {
+    const steps = [
+      [1, props.t('publishFlowStep1'), props.t('publishFlowStep1Hint')],
+      [2, props.t('publishFlowStep2'), props.t('publishFlowStep2Hint')],
+      [3, props.t('publishFlowStep3'), props.t('publishFlowStep3Hint')],
+    ] as const
+    return (
+      <div style={flowStepperStyle}>
+        {steps.map(([num, label, hint], index) => {
+          const active = step === num
+          const done = step > num
+          const canVisit = num === 1
+            || (num === 2 ? currentPlan !== null : currentPlan?.confirmedAt != null)
+          return (
+            <Fragment key={num}>
+              <button
+                type="button"
+                disabled={active || !canVisit}
+                onClick={() => {
+                  if (active || !canVisit) return
+                  if (num === 1) returnToBrief()
+                  else setStep(num)
+                }}
+                style={{
+                  ...flowStepStyle,
+                  ...(active ? flowStepActiveStyle : {}),
+                  ...(done ? flowStepDoneStyle : {}),
+                  cursor: active || !canVisit ? 'default' : 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    ...flowStepNumStyle,
+                    ...(active ? flowStepNumActiveStyle : {}),
+                    ...(done ? flowStepNumDoneStyle : {}),
+                  }}
+                >
+                  {num}
+                </span>
+                <span style={{ textAlign: 'left' }}>
+                  <strong style={{ display: 'block', fontSize: 12.5 }}>{label}</strong>
+                  <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' }}>{hint}</span>
+                </span>
+              </button>
+              {index < steps.length - 1 && <div style={flowStepLineStyle} />}
+            </Fragment>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const renderBriefStep = (): ReactElement => {
+    const channels: readonly PlatformId[] = ['wechat', 'xiaohongshu', 'wechat-tuwen']
+    const channelHint = (pid: PlatformId): string => {
+      if (pid === 'wechat') return props.t('platformWechat')
+      return pid === 'xiaohongshu' ? props.t('platformXiaohongshu') : props.t('platformWechatTuwen')
+    }
+    return (
+      <section style={flowCardStyle}>
+        <div style={flowEyebrowStyle}>{props.t('publishFlowEyebrow1')}</div>
+        <h1 style={flowTitleStyle}>{props.t('publishFlowBriefTitle')}</h1>
+        <p style={flowLedeStyle}>{props.t('publishFlowBriefSub')}</p>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <button
+            type="button"
+            disabled={briefBusy}
+            onClick={() => void requestBrief()}
+            style={secondaryBtnStyle}
+          >
+            {briefBusy ? props.t('publishFlowPrefillingBrief') : props.t('publishFlowPrefillBrief')}
+          </button>
+          <span style={flowNoteStyle}>{props.t('publishFlowPrefillHint')}</span>
+        </div>
+
+        <div style={flowFieldStyle}>
+          <div style={flowFieldLabelStyle}>
+            {props.t('publishFlowChannel')}
+            <span style={flowOptionalStyle}>{props.t('publishFlowChannelHint')}</span>
+          </div>
+          <div style={flowChoiceRowStyle}>
+            {channels.map((pid) => {
+              const active = channel === pid
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => void handleSelectChannel(pid)}
+                  style={{ ...flowChoiceStyle, ...(active ? flowChoiceActiveStyle : {}) }}
+                >
+                  <strong>{platformName(pid)}</strong>
+                  <span style={flowChoiceHintStyle}>{channelHint(pid)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div style={flowFieldStyle}>
+          <label htmlFor="publish-flow-audience" style={flowFieldLabelStyle}>
+            {props.t('publishFlowAudience')}
+            <span style={flowRequiredStyle}>{props.t('publishFlowRequired')}</span>
+          </label>
+          <input
+            id="publish-flow-audience"
+            value={briefDraft.audience}
+            placeholder={props.t('publishFlowAudiencePlaceholder')}
+            onChange={(event) => setBriefDraft((prev) => ({ ...prev, audience: event.target.value }))}
+            style={flowInputStyle}
+          />
+        </div>
+        <div style={flowFieldStyle}>
+          <label htmlFor="publish-flow-goal" style={flowFieldLabelStyle}>
+            {props.t('publishFlowGoal')}
+            <span style={flowRequiredStyle}>{props.t('publishFlowRequired')}</span>
+          </label>
+          <input
+            id="publish-flow-goal"
+            value={briefDraft.goal}
+            placeholder={props.t('publishFlowGoalPlaceholder')}
+            onChange={(event) => setBriefDraft((prev) => ({ ...prev, goal: event.target.value }))}
+            style={flowInputStyle}
+          />
+        </div>
+        <div style={flowFieldStyle}>
+          <label htmlFor="publish-flow-length" style={flowFieldLabelStyle}>
+            {props.t('publishFlowLength')}
+            <span style={flowOptionalStyle}>{props.t('publishFlowOptional')}</span>
+          </label>
+          <input
+            id="publish-flow-length"
+            value={briefDraft.length}
+            placeholder={props.t('publishFlowLengthPlaceholder')}
+            onChange={(event) => setBriefDraft((prev) => ({ ...prev, length: event.target.value }))}
+            style={flowInputStyle}
+          />
+        </div>
+        <div style={flowFieldStyle}>
+          <div style={flowFieldLabelStyle}>{props.t('publishFlowMaterials')}</div>
+          <div style={flowChipRowStyle}>
+            <span style={flowTagStyle}>
+              {props.t('publishFlowMaterialsDraft', { count: article.summary.wordCount })}
+            </span>
+            <span style={flowTagStyle}>{article.assets.length} · {props.t('dockAssets')}</span>
+            <button type="button" onClick={() => props.onOpenDock('assets')} style={flowInlineButtonStyle}>
+              {props.t('publishFlowManageAssets')}
+            </button>
+          </div>
+        </div>
+        <div style={flowFieldStyle}>
+          <label htmlFor="publish-flow-constraints" style={flowFieldLabelStyle}>
+            {props.t('publishFlowConstraints')}
+            <span style={flowOptionalStyle}>{props.t('publishFlowOptional')}</span>
+          </label>
+          <textarea
+            id="publish-flow-constraints"
+            value={briefDraft.constraints}
+            placeholder={props.t('publishFlowConstraintsPlaceholder')}
+            onChange={(event) => setBriefDraft((prev) => ({ ...prev, constraints: event.target.value }))}
+            style={flowTextareaStyle}
+          />
+        </div>
+
+        <div style={flowFootRowStyle}>
+          <button
+            type="button"
+            disabled={!canRequestPlan || planBusy}
+            onClick={() => void requestPlan('')}
+            style={primaryBtnStyle}
+          >
+            {planBusy ? props.t('publishFlowGeneratingPlan') : props.t('publishFlowGeneratePlan')}
+          </button>
+          <button type="button" onClick={() => props.onOpenDock('session')} style={flowInlineButtonStyle}>
+            {props.t('publishFlowOpenAssistant')}
+          </button>
+          <span style={flowNoteStyle}>{props.t('publishFlowConfirmGate')}</span>
+        </div>
+      </section>
+    )
+  }
+
+  const renderPlanStep = (): ReactElement => {
+    if (currentPlan === null) {
+      return (
+        <section style={flowCardStyle}>
+          <div style={flowEyebrowStyle}>{props.t('publishFlowEyebrow2')}</div>
+          <h1 style={flowTitleStyle}>
+            {planBusy
+              ? props.t('publishFlowGeneratingPlan')
+              : planFailed
+                ? props.t('publishFlowPlanFailedTitle')
+                : props.t('publishFlowPlanNotReady')}
+          </h1>
+          <p style={flowLedeStyle}>
+            {planFailed
+              ? props.t('publishFlowPlanFailedBody')
+              : props.t('publishFlowPlanPendingBody')}
+          </p>
+          {!planBusy && !planFailed && <p style={flowLedeStyle}>{props.t('publishFlowPlanNotReadyBody')}</p>}
+          <div style={flowFootRowStyle}>
+            <button
+              type="button"
+              disabled={planBusy || !canRequestPlan}
+              onClick={() => void requestPlan('')}
+              style={primaryBtnStyle}
+            >
+              {props.t('publishFlowRetryPlan')}
+            </button>
+            <button type="button" onClick={returnToBrief} style={secondaryBtnStyle}>
+              {props.t('publishFlowBackBrief')}
+            </button>
+            <button type="button" onClick={() => props.onOpenDock('session')} style={flowInlineButtonStyle}>
+              {props.t('publishFlowOpenAssistant')}
+            </button>
+          </div>
+        </section>
+      )
+    }
+
+    return (
+      <section style={flowCardStyle}>
+        <div style={flowEyebrowStyle}>{props.t('publishFlowEyebrow2')}</div>
+        <h1 style={flowTitleStyle}>{props.t('publishFlowPlanTitle')}</h1>
+        <p style={flowLedeStyle}>
+          {platformName(channel)} · {briefDraft.audience}
+          {briefDraft.goal === '' ? '' : ` · ${briefDraft.goal}`}
+        </p>
+        {planBusy && <div style={flowBusyBannerStyle}>{props.t('publishFlowPlanBusyEdit')}</div>}
+        {!planBusy && planFailed && (
+          <div style={flowBusyBannerStyle}>{props.t('publishFlowPlanFailedBody')}</div>
+        )}
+
+        <div style={flowPlanBlockStyle}>
+          <div style={flowMiniLabelStyle}>{props.t('publishFlowClaim')}</div>
+          <div style={flowClaimStyle}>{currentPlan.claim}</div>
+        </div>
+        <div style={flowPlanBlockStyle}>
+          <div style={flowMiniLabelStyle}>{props.t('publishFlowPlanTitleLabel')}</div>
+          <div style={flowPlanTitleStyle}>{currentPlan.title}</div>
+        </div>
+        <div style={flowPlanBlockStyle}>
+          <div style={flowMiniLabelStyle}>
+            {channel === 'wechat' ? props.t('publishFlowOutline') : props.t('publishFlowOutlineCards')}
+          </div>
+          <ol style={flowOutlineStyle}>
+            {currentPlan.blocks.map((block, index) => (
+              <li key={`${index}-${block.heading}`} style={flowOutlineItemStyle}>
+                <span style={flowOutlineNoStyle}>{String(index + 1).padStart(2, '0')}</span>
+                <strong style={flowBlockHeadingStyle}>{block.heading}</strong>
+                <span style={flowBlockDetailStyle}>{block.detail}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+        <div style={flowPlanBlockStyle}>
+          <div style={flowMiniLabelStyle}>{props.t('publishFlowStyle')}</div>
+          <div style={flowStyleCardStyle}>
+            <div>
+              <strong style={flowStyleNameStyle}>{chosenStyle?.name ?? chosenStyleId}</strong>
+              {chosenPalette && (
+                <span style={flowStyleReasonStyle}> · {chosenPalette.name}</span>
+              )}
+              <div style={flowStyleReasonStyle}>
+                {styleDraft === null
+                  ? currentPlan.styleReason
+                  : props.t('publishFlowStyleManual')}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowStylePicker((prev) => !prev)}
+              style={flowInlineButtonStyle}
+            >
+              {props.t('publishFlowChangeStyle')}
+            </button>
+          </div>
+          {showStylePicker && (
+            <div style={{ marginTop: 10 }}>
+              <StylePickerBar
+                target={channel === 'wechat' ? 'wechat' : 'cards'}
+                styles={props.styles}
+                selectedStyleId={chosenStyleId}
+                selectedPaletteId={chosenPaletteId}
+                onSelectStyle={(styleId, defaultPalette) => {
+                  setStyleDraft({ styleId, paletteId: defaultPalette })
+                  if (channel === 'wechat') {
+                    setSelectedWechatStyleId(styleId)
+                    setSelectedWechatPaletteId(defaultPalette)
+                  }
+                }}
+                onSelectPalette={(paletteId) => {
+                  setStyleDraft({
+                    styleId: chosenStyleId,
+                    paletteId: paletteId === '' ? chosenPaletteId : paletteId,
+                  })
+                  if (channel === 'wechat') setSelectedWechatPaletteId(paletteId)
+                }}
+                onExtractStyle={props.onRequestExtractStyle}
+                onRefreshStyles={props.onRefreshStyles}
+                t={props.t}
+              />
+            </div>
+          )}
+        </div>
+        <div style={flowPlanBlockStyle}>
+          <label htmlFor="publish-flow-revision" style={flowMiniLabelStyle}>
+            {props.t('publishFlowRevise')}
+          </label>
+          <div style={flowRevisionRowStyle}>
+            <textarea
+              id="publish-flow-revision"
+              value={revision}
+              placeholder={props.t('publishFlowRevisePlaceholder')}
+              onChange={(event) => setRevision(event.target.value)}
+              style={flowTextareaStyle}
+            />
+            <button
+              type="button"
+              disabled={planBusy || revision.trim() === ''}
+              onClick={() => void requestPlan(revision)}
+              style={secondaryBtnStyle}
+            >
+              {props.t('publishFlowReviseApply')}
+            </button>
+          </div>
+        </div>
+        <div style={flowFootRowStyle}>
+          <button type="button" onClick={returnToBrief} style={secondaryBtnStyle}>
+            {props.t('publishFlowBackBrief')}
+          </button>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            disabled={planBusy || chosenStyleId === ''}
+            onClick={() => void confirmPlan()}
+            style={primaryBtnStyle}
+          >
+            {channel === 'wechat'
+              ? props.t('publishFlowConfirmWechat')
+              : props.t('publishFlowConfirmCards')}
+          </button>
+        </div>
+      </section>
     )
   }
 
@@ -413,31 +1022,29 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
           </button>
         </div>
 
-        <div style={channelSegStyle} role="tablist" aria-label="Publish channel">
-          {([
-            ['wechat', 'platformWechat'],
-            ['xiaohongshu', 'platformXiaohongshu'],
-            ['wechat-tuwen', 'platformWechatTuwen'],
-          ] as const).map(([pid, key]) => {
-            const active = channel === pid
-            return (
-              <button
-                key={pid}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => void handleSelectChannel(pid)}
-                style={{ ...channelBtnStyle, ...(active ? channelBtnActiveStyle : {}) }}
-              >
-                {props.t(key)}
-              </button>
-            )
-          })}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button type="button" onClick={() => props.onOpenDock('assets')} style={secondaryBtnStyle}>
+            {props.t('dockAssets')}{article.assets.length > 0 ? ` (${article.assets.length})` : ''}
+          </button>
+          <button type="button" onClick={() => props.onOpenDock('session')} style={secondaryBtnStyle}>
+            {props.t('dockAssistant')}
+          </button>
         </div>
       </div>
 
       <div style={stageScrollStyle}>
-        {channel === 'wechat' ? (
+        <div style={flowWrapStyle}>
+          {renderStepper()}
+          {step === 1 ? (
+            renderBriefStep()
+          ) : step === 2 ? (
+            renderPlanStep()
+          ) : (
+            <>
+              {outputPending && (
+                <div style={flowBusyBannerStyle}>{props.t('publishFlowOutputGenerating')}</div>
+              )}
+              {channel === 'wechat' ? (
           <div style={channelStackStyle}>
             <div style={wechatCardStyle}>
               <div style={wechatHeaderStyle}>
@@ -584,6 +1191,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
                   channel="wechat-cover"
                   deck={article.cards['wechat-cover']}
                   styles={props.styles}
+                  preferredStyleId={currentPlan?.styleId}
+                  preferredPaletteId={currentPlan?.paletteId}
+                  preferredPageCount={currentPlan?.blocks.length}
                   busyAction={props.busyAction}
                   onGenerateCards={props.onRequestCardsGenerate}
                   onRethemeCards={props.onRethemeCards}
@@ -603,6 +1213,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         ) : (
           renderTextChannel('wechat-tuwen', tuwenValue)
         )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -938,4 +1551,310 @@ const secondaryBtnStyle: CSSProperties = {
   fontWeight: 500,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
+}
+
+const flowWrapStyle: CSSProperties = {
+  maxWidth: 980,
+  width: '100%',
+  margin: '0 auto',
+}
+
+const flowStepperStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 10,
+  margin: '0 0 14px',
+}
+
+const flowStepStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  border: 'none',
+  background: 'transparent',
+  padding: 0,
+  color: 'var(--dsw-alias-label-tertiary)',
+  cursor: 'default',
+  textAlign: 'left',
+}
+
+const flowStepActiveStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-primary)',
+}
+
+const flowStepDoneStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-secondary)',
+  cursor: 'pointer',
+}
+
+const flowStepNumStyle: CSSProperties = {
+  width: 24,
+  height: 24,
+  borderRadius: '50%',
+  border: '1px solid var(--dsw-alias-border-l3)',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  fontSize: 11,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  flexShrink: 0,
+}
+
+const flowStepNumActiveStyle: CSSProperties = {
+  backgroundColor: 'var(--dsw-alias-brand-primary)',
+  borderColor: 'var(--dsw-alias-brand-primary)',
+  color: 'var(--dsw-alias-label-primary-foreground)',
+}
+
+const flowStepNumDoneStyle: CSSProperties = {
+  borderColor: 'var(--dsw-alias-state-success-primary)',
+  color: 'var(--dsw-alias-state-success-primary)',
+}
+
+const flowStepLineStyle: CSSProperties = {
+  flex: 1,
+  height: 1,
+  backgroundColor: 'var(--dsw-alias-border-l2)',
+}
+
+const flowCardStyle: CSSProperties = {
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  borderRadius: 'var(--dsw-radius-lg)',
+  boxShadow: 'var(--dsw-elevation-panel)',
+  padding: '18px 24px',
+}
+
+const flowEyebrowStyle: CSSProperties = {
+  fontSize: 10.5,
+  letterSpacing: '.1em',
+  color: 'var(--dsw-alias-label-tertiary)',
+  marginBottom: 4,
+}
+
+const flowTitleStyle: CSSProperties = {
+  margin: '0 0 4px',
+  fontSize: 21,
+  lineHeight: 1.3,
+  letterSpacing: '-.01em',
+}
+
+const flowLedeStyle: CSSProperties = {
+  margin: '0 0 12px',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12.5,
+}
+
+const flowFieldStyle: CSSProperties = {
+  marginBottom: 11,
+}
+
+const flowFieldLabelStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  fontSize: 12,
+  fontWeight: 600,
+  marginBottom: 4,
+}
+
+const flowOptionalStyle: CSSProperties = {
+  fontSize: 11,
+  fontWeight: 400,
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const flowRequiredStyle: CSSProperties = {
+  fontSize: 11,
+  fontWeight: 400,
+  color: 'var(--dsw-alias-state-error-primary)',
+}
+
+const flowChoiceRowStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 6,
+}
+
+const flowChoiceStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: 1,
+  border: '1px solid var(--dsw-alias-border-l2)',
+  borderRadius: 'var(--dsw-radius-md)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-secondary)',
+  padding: '6px 12px',
+  fontSize: 12,
+  cursor: 'pointer',
+}
+
+const flowChoiceActiveStyle: CSSProperties = {
+  borderColor: 'var(--dsw-alias-brand-primary)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, var(--dsw-alias-bg-layer-1))',
+  color: 'var(--dsw-alias-label-primary)',
+}
+
+const flowChoiceHintStyle: CSSProperties = {
+  fontSize: 10.5,
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const flowInputStyle: CSSProperties = {
+  width: '100%',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  padding: '6px 9px',
+  fontSize: 12.5,
+  outline: 'none',
+}
+
+const flowTextareaStyle: CSSProperties = {
+  width: '100%',
+  minHeight: 46,
+  border: '1px solid var(--dsw-alias-border-l2)',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+  padding: '6px 9px',
+  fontSize: 12.5,
+  fontFamily: 'inherit',
+  resize: 'vertical',
+  outline: 'none',
+}
+
+const flowChipRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 6,
+}
+
+const flowTagStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 7px',
+  borderRadius: 4,
+  backgroundColor: 'var(--dsw-alias-bg-layer-3)',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 10.5,
+}
+
+const flowInlineButtonStyle: CSSProperties = {
+  border: 'none',
+  background: 'transparent',
+  color: 'var(--dsw-alias-brand-primary)',
+  padding: '2px 4px',
+  fontSize: 12,
+  cursor: 'pointer',
+}
+
+const flowFootRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 10,
+  marginTop: 10,
+  paddingTop: 10,
+  borderTop: '1px solid var(--dsw-alias-border-l1)',
+}
+
+const flowNoteStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontSize: 11,
+}
+
+const flowBusyBannerStyle: CSSProperties = {
+  marginBottom: 10,
+  padding: '6px 10px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-3)',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 12,
+}
+
+const flowPlanBlockStyle: CSSProperties = {
+  borderTop: '1px solid var(--dsw-alias-border-l1)',
+  padding: '9px 0',
+}
+
+const flowMiniLabelStyle: CSSProperties = {
+  fontSize: 11,
+  fontWeight: 600,
+  letterSpacing: '.03em',
+  color: 'var(--dsw-alias-label-tertiary)',
+  marginBottom: 5,
+}
+
+const flowClaimStyle: CSSProperties = {
+  fontSize: 15,
+  lineHeight: 1.5,
+}
+
+const flowPlanTitleStyle: CSSProperties = {
+  fontSize: 13,
+}
+
+const flowOutlineStyle: CSSProperties = {
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+}
+
+const flowOutlineItemStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'baseline',
+  gap: 10,
+  padding: '4px 8px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+}
+
+const flowOutlineNoStyle: CSSProperties = {
+  flex: '0 0 20px',
+  fontSize: 10.5,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const flowBlockHeadingStyle: CSSProperties = {
+  flex: '0 0 150px',
+  fontSize: 12,
+}
+
+const flowBlockDetailStyle: CSSProperties = {
+  flex: 1,
+  fontSize: 12,
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
+const flowStyleCardStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  padding: '7px 11px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+}
+
+const flowStyleNameStyle: CSSProperties = {
+  fontSize: 13,
+}
+
+const flowStyleReasonStyle: CSSProperties = {
+  fontSize: 11,
+  color: 'var(--dsw-alias-label-tertiary)',
+}
+
+const flowRevisionRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 8,
 }

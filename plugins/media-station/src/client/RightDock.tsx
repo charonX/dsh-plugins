@@ -20,6 +20,8 @@ export interface RightDockProps {
   readonly onTabChange: (tab: DockTab) => void
   readonly width?: number
   readonly onWidthChange?: (nextWidth: number) => void
+  readonly hidden?: boolean
+  readonly onClose?: () => void
   readonly sessionPane: ReactNode
   readonly secondaryPane: ReactNode
   readonly secondaryTabId: Exclude<DockTab, 'session'>
@@ -34,7 +36,7 @@ export function RightDock(props: RightDockProps): ReactElement {
     : (props.tabs[0]?.id ?? 'session')
 
   return (
-    <aside style={{ ...dockStyle, width: dockWidth }}>
+    <aside style={{ ...dockStyle, width: dockWidth, ...(props.hidden === true ? { display: 'none' } : {}) }}>
       <div style={tabBarStyle} role="tablist" aria-label="Workspace dock">
         <div style={tabsGroupStyle}>
           {props.tabs.map((tab) => {
@@ -62,6 +64,11 @@ export function RightDock(props: RightDockProps): ReactElement {
           >
             <IconMaximize size={12} />
             <span>{expanded ? props.t('dockStandard') : props.t('dockExpand')}</span>
+          </button>
+        )}
+        {props.onClose && (
+          <button type="button" onClick={props.onClose} style={widthToggleBtnStyle}>
+            <span>{props.t('dockClose')}</span>
           </button>
         )}
       </div>
