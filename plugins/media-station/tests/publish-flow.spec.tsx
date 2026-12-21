@@ -253,18 +253,44 @@ describe('PublishWorkspace clarification flow', () => {
     expect(await screen.findByText('publishFlowPlanTitle')).toBeTruthy()
   })
 
-  it('keeps unsaved brief text per channel when switching channels', async () => {
+  it('carries the brief to a new channel while keeping later per-channel edits', async () => {
     render(<PublishWorkspace {...makeProps(makeArticle())} />)
     const input = document.getElementById('publish-flow-audience') as HTMLInputElement
     fireEvent.change(input, { target: { value: '我填的读者' } })
-    fireEvent.click(screen.getByRole('button', { name: /^小红书 3:4 套图/ }))
-    await waitFor(() => {
-      expect((document.getElementById('publish-flow-audience') as HTMLInputElement).value).toBe('')
-    })
-    fireEvent.click(screen.getByRole('button', { name: /^公众号精排/ }))
+    fireEvent.change(document.getElementById('publish-flow-goal')!, { target: { value: '我填的目标' } })
+    fireEvent.click(screen.getAllByRole('tab')[1]!)
     await waitFor(() => {
       expect((document.getElementById('publish-flow-audience') as HTMLInputElement).value).toBe('我填的读者')
     })
+    expect((document.getElementById('publish-flow-goal') as HTMLInputElement).value).toBe('我填的目标')
+    fireEvent.change(document.getElementById('publish-flow-audience')!, { target: { value: '小红书的读者' } })
+    fireEvent.click(screen.getAllByRole('tab')[0]!)
+    await waitFor(() => {
+      expect((document.getElementById('publish-flow-audience') as HTMLInputElement).value).toBe('我填的读者')
+    })
+    fireEvent.click(screen.getAllByRole('tab')[1]!)
+    await waitFor(() => {
+      expect((document.getElementById('publish-flow-audience') as HTMLInputElement).value).toBe('小红书的读者')
+    })
+  })
+
+  it('offers the other channels after a layout is done and carries the brief over', async () => {
+    const article = makeArticle({
+      brief: { audience: '公众号读者', goal: '先问再写', length: '1200 字', constraints: '保留出处' },
+      plan: { ...plan, confirmedAt: '2026-12-21T00:01:00.000Z' },
+    })
+    article.platforms.wechatHtml = '<section><p><span leaf="">旧排版。</span></p></section>'
+    render(<PublishWorkspace {...makeProps(article)} />)
+    expect(screen.getByText('publishWechatLayoutTitle')).toBeTruthy()
+    expect(screen.getByText('publishFlowMoreChannels')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /小红书 3:4 套图/ }))
+    await waitFor(() => {
+      expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
+    })
+    expect((document.getElementById('publish-flow-audience') as HTMLInputElement).value).toBe('公众号读者')
+    expect((document.getElementById('publish-flow-goal') as HTMLInputElement).value).toBe('先问再写')
+    expect((document.getElementById('publish-flow-constraints') as HTMLTextAreaElement).value).toBe('保留出处')
   })
 
   it('does not allow a second plan request while the first is still in flight', async () => {
