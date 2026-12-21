@@ -11,6 +11,9 @@ import type {
   AnalyticsRange,
   AnalyticsReviewInfo,
   AnalyticsSessionInfo,
+  AnalyticsSyncConfigPatch,
+  AnalyticsSyncRunResponse,
+  AnalyticsSyncStateView,
   ApiErrorBody,
   ArticleDetail,
   ArticleSessionInfo,
@@ -361,4 +364,19 @@ export const mediaApi = {
 
   unbindAnalyticsSession: (): Promise<{ ok: boolean }> =>
     requestJson('/api/analytics/session', { method: 'DELETE' }),
+
+  getAnalyticsSyncStatus: (): Promise<AnalyticsSyncStateView> =>
+    requestJson('/api/analytics/sync/status', { method: 'GET' }),
+
+  syncWechatAnalytics: (forceFull = false): Promise<AnalyticsSyncRunResponse> =>
+    requestJson('/api/analytics/sync/wechat', {
+      method: 'POST',
+      body: JSON.stringify({ forceFull }),
+    }),
+
+  updateAnalyticsSyncConfig: (patch: AnalyticsSyncConfigPatch): Promise<AnalyticsSyncStateView> =>
+    requestJson('/api/analytics/sync/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
 }
