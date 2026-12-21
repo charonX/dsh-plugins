@@ -23,6 +23,10 @@ import type {
   DraftSnapshot,
   PlatformId,
   PlatformOutputs,
+  PublishBrief,
+  PublishPlan,
+  PublishPrep,
+  PublishPrepState,
   SkillRunRecord,
   SnapshotSource,
   WechatPlatformMeta,
@@ -33,6 +37,7 @@ import { MediaStationError } from './errors.js'
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const VALID_CARD_CHANNELS = new Set<CardChannel>(['wechat-cover', 'xiaohongshu', 'wechat-tuwen'])
+const PUBLISH_CHANNELS: readonly PlatformId[] = ['wechat', 'xiaohongshu', 'wechat-tuwen']
 
 function assertSafeName(name: string, label: string): string {
   const trimmed = name.trim()
@@ -112,6 +117,68 @@ function countWords(content: string): number {
   const cjk = (stripped.match(/[\u4e00-\u9fff]/gu) ?? []).length
   const latin = (stripped.replace(/[\u4e00-\u9fff]/gu, ' ').match(/[A-Za-z0-9_]+/g) ?? []).length
   return cjk + latin
+}
+
+function strField(source: Record<string, unknown>, key: string): string {
+  const value = source[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function normalizePublishBrief(value: unknown): PublishBrief | null {
+  if (value === null || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const brief: PublishBrief = {
+    audience: strField(source, 'audience'),
+    goal: strField(source, 'goal'),
+    length: strField(source, 'length'),
+    constraints: strField(source, 'constraints'),
+  }
+  return brief.audience === '' && brief.goal === '' && brief.length === '' && brief.constraints === ''
+    ? null
+    : brief
+}
+
+function normalizePublishPlan(value: unknown): PublishPlan | null {
+  if (value === null || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const claim = strField(source, 'claim')
+  const title = strField(source, 'title')
+  const styleId = strField(source, 'styleId')
+  if (claim === '' || title === '' || styleId === '') return null
+  const blocks = Array.isArray(source.blocks)
+    ? source.blocks
+      .map((item) => {
+        if (item === null || typeof item !== 'object') return null
+        const block = item as Record<string, unknown>
+        const heading = strField(block, 'heading')
+        const detail = strField(block, 'detail')
+        return heading === '' ? null : { heading, detail }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    : []
+  if (blocks.length === 0) return null
+  return {
+    claim,
+    title,
+    blocks,
+    styleId,
+    paletteId: strField(source, 'paletteId'),
+    styleReason: strField(source, 'styleReason'),
+    generatedAt: strField(source, 'generatedAt'),
+    confirmedAt: strField(source, 'confirmedAt') || null,
+  }
+}
+
+function emptyPublishPrep(): PublishPrep {
+  return { brief: null, plan: null }
+}
+
+function emptyPublishPrepState(): PublishPrepState {
+  return {
+    wechat: emptyPublishPrep(),
+    xiaohongshu: emptyPublishPrep(),
+    'wechat-tuwen': emptyPublishPrep(),
+  }
 }
 
 function formatDatePrefix(now: Date = new Date()): string {
@@ -357,6 +424,7 @@ export class ArticleStore {
           wechatTuwen: '',
         },
         cards: this.emptyCardsState(),
+        publishPrep: emptyPublishPrepState(),
       }
     }
 
@@ -368,6 +436,7 @@ export class ArticleStore {
     const latestSkillRuns = this.readSkillRuns(entry.dirPath)
     const platforms = this.readPlatforms(entry.dirPath)
     const cards = this.readCards(entry.slug, entry.dirPath)
+    const publishPrep = this.readPublishPrep(entry.dirPath)
 
     return {
       summary,
@@ -379,6 +448,7 @@ export class ArticleStore {
       latestSkillRuns,
       platforms,
       cards,
+      publishPrep,
     }
   }
 
@@ -478,6 +548,82 @@ export class ArticleStore {
     } else {
       writeFileSync(join(platformsDir, 'wechat-tuwen.md'), content, 'utf8')
     }
+    return this.getArticle(bundle.slug)
+  }
+
+  savePublishBrief(slug: string, channel: PlatformId, brief: PublishBrief): ArticleDetail {
+    const bundle = this.ensureBundle(slug)
+    const state = this.readPublishPrep(bundle.dirPath)
+    const nextBrief: PublishBrief = {
+      audience: brief.audience.trim(),
+      goal: brief.goal.trim(),
+      length: brief.length.trim(),
+      constraints: brief.constraints.trim(),
+    }
+    const previous = state[channel].brief
+    const changed = previous === null
+      || previous.audience !== nextBrief.audience
+      || previous.goal !== nextBrief.goal
+      || previous.length !== nextBrief.length
+      || previous.constraints !== nextBrief.constraints
+    state[channel] = {
+      ...state[channel],
+      brief: nextBrief,
+      ...(changed && state[channel].plan !== null
+        ? { plan: { ...state[channel].plan, confirmedAt: null } }
+        : {}),
+    }
+    this.writePublishPrep(bundle.dirPath, state)
+    return this.getArticle(bundle.slug)
+  }
+
+  savePublishPlan(
+    slug: string,
+    channel: PlatformId,
+    plan: Omit<PublishPlan, 'generatedAt' | 'confirmedAt'>,
+  ): ArticleDetail {
+    const bundle = this.ensureBundle(slug)
+    const state = this.readPublishPrep(bundle.dirPath)
+    state[channel] = {
+      ...state[channel],
+      plan: {
+        claim: plan.claim.trim(),
+        title: plan.title.trim(),
+        blocks: plan.blocks.map((block) => ({ heading: block.heading.trim(), detail: block.detail.trim() })),
+        styleId: plan.styleId.trim(),
+        paletteId: plan.paletteId.trim(),
+        styleReason: plan.styleReason.trim(),
+        generatedAt: new Date().toISOString(),
+        confirmedAt: null,
+      },
+    }
+    this.writePublishPrep(bundle.dirPath, state)
+    return this.getArticle(bundle.slug)
+  }
+
+  confirmPublishPlan(
+    slug: string,
+    channel: PlatformId,
+    selection?: { styleId?: string; paletteId?: string },
+  ): ArticleDetail {
+    const bundle = this.ensureBundle(slug)
+    const state = this.readPublishPrep(bundle.dirPath)
+    const plan = state[channel].plan
+    if (plan === null) {
+      throw new MediaStationError(409, 'PUBLISH_PLAN_MISSING', '先生成发布方案，再确认')
+    }
+    const selectedStyleId = selection?.styleId?.trim() ?? ''
+    const selectedPaletteId = selection?.paletteId?.trim() ?? ''
+    state[channel] = {
+      ...state[channel],
+      plan: {
+        ...plan,
+        ...(selectedStyleId === '' ? {} : { styleId: selectedStyleId, styleReason: '用户手动选择的视觉方向' }),
+        ...(selectedPaletteId === '' ? {} : { paletteId: selectedPaletteId }),
+        confirmedAt: new Date().toISOString(),
+      },
+    }
+    this.writePublishPrep(bundle.dirPath, state)
     return this.getArticle(bundle.slug)
   }
 
@@ -939,6 +1085,33 @@ export class ArticleStore {
       console.warn(`[media-station] failed to read wechat meta "${metaPath}":`, err)
     }
     return null
+  }
+
+  private readPublishPrep(dirPath: string): PublishPrepState {
+    const state = emptyPublishPrepState()
+    const filePath = join(dirPath, 'publish-prep.json')
+    if (!existsSync(filePath)) return state
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+      if (parsed === null || typeof parsed !== 'object') return state
+      const source = parsed as Record<string, unknown>
+      for (const channel of PUBLISH_CHANNELS) {
+        const slot = source[channel]
+        if (slot === null || typeof slot !== 'object') continue
+        const record = slot as Record<string, unknown>
+        state[channel] = {
+          brief: normalizePublishBrief(record.brief),
+          plan: normalizePublishPlan(record.plan),
+        }
+      }
+    } catch (err) {
+      console.warn(`[media-station] failed to read publish prep "${filePath}":`, err)
+    }
+    return state
+  }
+
+  private writePublishPrep(dirPath: string, state: PublishPrepState): void {
+    writeFileSync(join(dirPath, 'publish-prep.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
   }
 
   private readPlatforms(dirPath: string): PlatformOutputs {

@@ -12,6 +12,9 @@ export interface CardDeckGalleryProps {
   readonly channel: CardChannel
   readonly deck: CardDeckState
   readonly styles: readonly StyleSummary[]
+  readonly preferredStyleId?: string
+  readonly preferredPaletteId?: string
+  readonly preferredPageCount?: number
   readonly busyAction: string | null
   readonly onGenerateCards: (options: {
     channel: CardChannel
@@ -32,13 +35,16 @@ export interface CardDeckGalleryProps {
 
 export function CardDeckGallery(props: CardDeckGalleryProps): ReactElement {
   const cardStyles = useMemo(() => props.styles.filter((s) => s.hasCards), [props.styles])
+  const preferredStyle = cardStyles.find((item) => item.id === props.preferredStyleId) ?? null
   const [selectedStyleId, setSelectedStyleId] = useState<string>(
-    props.deck.meta?.styleId || cardStyles[0]?.id || '',
+    props.deck.meta?.styleId || preferredStyle?.id || cardStyles[0]?.id || '',
   )
   const [selectedPaletteId, setSelectedPaletteId] = useState<string>(
-    props.deck.meta?.paletteId || cardStyles[0]?.defaultPalette || '',
+    props.deck.meta?.paletteId || props.preferredPaletteId || preferredStyle?.defaultPalette || cardStyles[0]?.defaultPalette || '',
   )
-  const [pageCount, setPageCount] = useState<number>(6)
+  const [pageCount, setPageCount] = useState<number>(
+    props.preferredPageCount !== undefined && props.preferredPageCount > 0 ? props.preferredPageCount : 6,
+  )
   const [imagePolicy, setImagePolicy] = useState<'assets-first' | 'search-fallback' | 'ai-gen'>('assets-first')
   const [validation, setValidation] = useState<CardValidationResponse | null>(null)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
@@ -80,6 +86,12 @@ export function CardDeckGallery(props: CardDeckGalleryProps): ReactElement {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [lightboxUrl])
 
+  useEffect(() => {
+    if (props.preferredPageCount !== undefined && props.preferredPageCount > 0) {
+      setPageCount(props.preferredPageCount)
+    }
+  }, [props.preferredPageCount])
+
   const effectiveStyle = cardStyles.find((s) => s.id === selectedStyleId) ?? cardStyles[0] ?? null
   const effectiveStyleId = effectiveStyle?.id ?? ''
   const effectivePaletteId = selectedPaletteId || effectiveStyle?.defaultPalette || ''
@@ -111,9 +123,9 @@ export function CardDeckGallery(props: CardDeckGalleryProps): ReactElement {
               onChange={(e) => setPageCount(Number(e.target.value))}
               style={smallSelectStyle}
             >
-              <option value={4}>{props.t('publishCardPageCountOption', { count: 4 })}</option>
-              <option value={6}>{props.t('publishCardPageCountOption', { count: 6 })}</option>
-              <option value={8}>{props.t('publishCardPageCountOption', { count: 8 })}</option>
+              {Array.from(new Set([4, 6, 8, pageCount])).sort((a, b) => a - b).map((count) => (
+                <option key={count} value={count}>{props.t('publishCardPageCountOption', { count })}</option>
+              ))}
             </select>
           )}
           <select

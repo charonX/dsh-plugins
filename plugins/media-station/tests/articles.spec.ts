@@ -127,4 +127,61 @@ describe('ArticleStore', () => {
     const emptyIdxId = Buffer.from(':escape.png', 'utf8').toString('base64url')
     expect(() => store.resolveExtraAssetPath(emptyIdxId)).toThrow('Invalid extra asset root index')
   })
+
+  it('stores the publish brief, plan and confirmation per channel', () => {
+    const root = makeTempDir()
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    })
+    const created = store.createArticle('先澄清再生成')
+    const slug = created.summary.slug
+    expect(created.publishPrep.wechat).toEqual({ brief: null, plan: null })
+
+    const withBrief = store.savePublishBrief(slug, 'wechat', {
+      audience: '被 AI 一键生成折磨过的创作者',
+      goal: '记住先问再写',
+      length: '约 1200 字',
+      constraints: '保留出处',
+    })
+    expect(withBrief.publishPrep.wechat.brief?.audience).toContain('创作者')
+    expect(withBrief.publishPrep.xiaohongshu.brief).toBeNull()
+
+    expect(() => store.confirmPublishPlan(slug, 'wechat')).toThrow()
+    const withPlan = store.savePublishPlan(slug, 'wechat', {
+      claim: '先问再写',
+      title: '让 AI 反过来问我',
+      blocks: [{ heading: '开场', detail: '一键生成像会议纪要' }],
+      styleId: 'editorial-ink',
+      paletteId: 'ink-classic',
+      styleReason: '深度随笔',
+    })
+    expect(withPlan.publishPrep.wechat.plan?.confirmedAt).toBeNull()
+
+    const confirmed = store.confirmPublishPlan(slug, 'wechat', {
+      styleId: 'swiss-grid',
+      paletteId: 'ikb',
+    })
+    expect(confirmed.publishPrep.wechat.plan?.styleId).toBe('swiss-grid')
+    expect(confirmed.publishPrep.wechat.plan?.paletteId).toBe('ikb')
+    expect(confirmed.publishPrep.wechat.plan?.confirmedAt).toEqual(expect.any(String))
+    expect(confirmed.publishPrep['wechat-tuwen']).toEqual({ brief: null, plan: null })
+
+    const invalidated = store.savePublishBrief(slug, 'wechat', {
+      audience: '换了一批读者',
+      goal: '记住先问再写',
+      length: '约 1200 字',
+      constraints: '保留出处',
+    })
+    expect(invalidated.publishPrep.wechat.plan?.confirmedAt).toBeNull()
+
+    const reread = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    }).getArticle(slug)
+    expect(reread.publishPrep.wechat.plan?.claim).toBe('先问再写')
+    expect(reread.publishPrep.wechat.plan?.confirmedAt).toBeNull()
+  })
 })

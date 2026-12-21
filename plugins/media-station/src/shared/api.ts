@@ -23,6 +23,8 @@ export type AiSeverity = 'high' | 'medium' | 'low'
 export type PlatformId = 'wechat' | 'xiaohongshu' | 'wechat-tuwen'
 export type ImageGenProvider = 'gemini' | 'openai-compatible'
 export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
+export type GeminiImageAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16'
+export type GeminiImageResolution = '1K' | '2K'
 
 export interface DiffLine {
   type: 'equal' | 'add' | 'remove'
@@ -129,6 +131,36 @@ export interface PlatformOutputs {
   wechatTuwen: string
 }
 
+export interface PublishBrief {
+  audience: string
+  goal: string
+  length: string
+  constraints: string
+}
+
+export interface PublishPlanBlock {
+  heading: string
+  detail: string
+}
+
+export interface PublishPlan {
+  claim: string
+  title: string
+  blocks: PublishPlanBlock[]
+  styleId: string
+  paletteId: string
+  styleReason: string
+  generatedAt: string
+  confirmedAt: string | null
+}
+
+export interface PublishPrep {
+  brief: PublishBrief | null
+  plan: PublishPlan | null
+}
+
+export type PublishPrepState = Record<PlatformId, PublishPrep>
+
 export interface ArticleSummary {
   slug: string
   title: string
@@ -154,6 +186,7 @@ export interface ArticleDetail {
   latestSkillRuns: SkillRunRecord[]
   platforms: PlatformOutputs
   cards: Record<CardChannel, CardDeckState>
+  publishPrep: PublishPrepState
 }
 
 export type TopicStatus = 'candidate' | 'planned' | 'drafted' | 'archived'
@@ -244,6 +277,7 @@ export interface ArticleSessionInfo {
   readonly cwd: string
   readonly draftPath: string
   readonly interviewPath: string | null
+  readonly assetsPath: string
   readonly cardsPath?: string
   readonly stylesPath?: string
 }

@@ -127,6 +127,92 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       },
     }),
     defineTool({
+      name: 'media_station_save_publish_plan',
+      host: 'independent',
+      description: 'Save the publish content plan for the article bound to this session: the one-sentence claim, title, outline or 3:4 page sequence, and recommended visual style. Used by the publish-plan skill before the user confirms generation.',
+      parameters: {
+        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
+        claim: { type: 'string', required: true, description: 'The one-sentence main point, using the draft author’s own words.' },
+        title: { type: 'string', required: true, description: 'Recommended title for this channel.' },
+        blocks: {
+          type: 'array',
+          required: true,
+          description: 'Outline blocks (3–6 for WeChat) or 3:4 page sequence (first page is the cover hook). Each block has a heading and one-line detail.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              heading: { type: 'string', required: true, description: 'Block heading or page role.' },
+              detail: { type: 'string', required: true, description: 'One-line description of what this block says.' },
+            },
+          },
+        },
+        styleId: { type: 'string', required: true, description: 'Recommended style id from media_station_list_styles.' },
+        paletteId: { type: 'string', description: 'Optional palette id from the chosen style.' },
+        styleReason: { type: 'string', required: true, description: 'One sentence on why this style suits the content.' },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      execute: (args, exec) => {
+        const slug = sessionSlug(exec, deps)
+        if (!PLATFORMS.includes(args.channel as PlatformId)) {
+          throw new Error('media-station: channel must be wechat, xiaohongshu or wechat-tuwen')
+        }
+        const blocks = args.blocks
+          .map((block) => ({ heading: block.heading.trim(), detail: block.detail.trim() }))
+          .filter((block) => block.heading !== '')
+        if (blocks.length === 0) throw new Error('media-station: blocks must have at least one heading')
+        if (args.claim.trim() === '' || args.title.trim() === '' || args.styleId.trim() === '') {
+          throw new Error('media-station: claim, title and styleId are required')
+        }
+        deps.articles.savePublishPlan(slug, args.channel as PlatformId, {
+          claim: args.claim,
+          title: args.title,
+          blocks,
+          styleId: args.styleId,
+          paletteId: args.paletteId ?? '',
+          styleReason: args.styleReason,
+        })
+        return Promise.resolve(
+          `saved publish plan for ${args.channel} (${blocks.length} blocks, style: ${args.styleId.trim()})`,
+        )
+      },
+    }),
+    defineTool({
+      name: 'media_station_save_publish_brief',
+      host: 'independent',
+      description: 'Save the suggested publish brief (audience, goal, length, constraints) for the article bound to this session. Used by the publish-brief skill before the user edits and confirms the brief.',
+      parameters: {
+        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
+        audience: { type: 'string', required: true, description: 'Who reads it and in what setting.' },
+        goal: { type: 'string', required: true, description: 'What the reader should remember after reading.' },
+        length: { type: 'string', description: 'Suggested length: words for WeChat, 3:4 page count for cards.' },
+        constraints: { type: 'string', description: 'Hard constraints the content must respect.' },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      execute: (args, exec) => {
+        const slug = sessionSlug(exec, deps)
+        if (!PLATFORMS.includes(args.channel as PlatformId)) {
+          throw new Error('media-station: channel must be wechat, xiaohongshu or wechat-tuwen')
+        }
+        if (args.audience.trim() === '' || args.goal.trim() === '') {
+          throw new Error('media-station: audience and goal are required')
+        }
+        deps.articles.savePublishBrief(slug, args.channel as PlatformId, {
+          audience: args.audience,
+          goal: args.goal,
+          length: args.length ?? '',
+          constraints: args.constraints ?? '',
+        })
+        return Promise.resolve(`saved publish brief for ${args.channel}`)
+      },
+    }),
+    defineTool({
       name: 'media_station_list_styles',
       host: 'independent',
       description: 'List available visual design style packs from 99_System/Styles/ with supported targets (wechat, cards), palettes, and directory paths.',

@@ -36,6 +36,7 @@ export function getArticleSessionInfo(deps: SessionInfoDeps, slug: string): Arti
     cwd: homeRoot,
     draftPath: displayPath(homeRoot, join(bundleDir, 'draft.md')),
     interviewPath: existsSync(interviewPath) ? displayPath(homeRoot, interviewPath) : null,
+    assetsPath: displayPath(homeRoot, join(bundleDir, 'assets')),
     cardsPath: displayPath(homeRoot, join(bundleDir, 'cards')),
     ...(deps.styles ? { stylesPath: displayPath(homeRoot, deps.styles.getStylesDir()) } : {}),
   }

@@ -328,6 +328,7 @@ describe('AnalyticsWorkspace + SessionPane UI behavior', () => {
       retainSession: vi.fn(() => mockRef as never),
       createSession: vi.fn(async () => 'sess-new'),
       fillDraft: vi.fn(async () => {}),
+      fillAndSubmitDraft: vi.fn(async () => 'submitted' as const),
       openInMain: vi.fn(),
     }
 

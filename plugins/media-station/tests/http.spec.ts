@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -129,6 +129,7 @@ describe('media-station HTTP API', () => {
     expect(before.body.sessionId).toBeNull()
     expect(before.body.cwd).toBe(rootDir)
     expect(before.body.draftPath).toBe(join('drafts', first.summary.slug, 'draft.md'))
+    expect(before.body.assetsPath).toBe(join('drafts', first.summary.slug, 'assets'))
 
     const unknown = await requestJson<{ code: string }>(baseUrl, sessionPath, {
       method: 'PUT',
@@ -467,5 +468,52 @@ describe('media-station HTTP API', () => {
     expect(promoted.status).toBe(201)
     expect(promoted.body.article.summary.title).toBe(title)
     expect(promoted.body.article.content).toContain(`# ${title}`)
+  })
+
+  it('saves a publish brief and confirms a saved plan through publish-prep', async () => {
+    const { baseUrl, draftsDir } = await startFixture()
+    const created = await createArticle(baseUrl, '先澄清再生成')
+    const slug = created.summary.slug
+    const path = `/dsh-media-station/api/articles/${encodeURIComponent(slug)}/publish-prep`
+
+    const saved = await requestJson<ArticleDetail>(baseUrl, path, {
+      method: 'PUT',
+      body: JSON.stringify({
+        channel: 'xiaohongshu',
+        brief: { audience: '被 AI 一键生成折磨过的创作者', goal: '记住先问再写', length: '6 张', constraints: '' },
+      }),
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.body.publishPrep.xiaohongshu.brief?.goal).toBe('记住先问再写')
+
+    const noPlan = await requestJson<{ code: string }>(baseUrl, path, {
+      method: 'PUT',
+      body: JSON.stringify({ channel: 'xiaohongshu', confirm: true }),
+    })
+    expect(noPlan.status).toBe(409)
+
+    const prepPath = join(draftsDir, slug, 'publish-prep.json')
+    const state = JSON.parse(readFileSync(prepPath, 'utf8')) as {
+      xiaohongshu: { plan: unknown }
+    }
+    state.xiaohongshu.plan = {
+      claim: '先问再写',
+      title: '写出来像会议纪要',
+      blocks: [{ heading: '封面', detail: '反过来问我' }],
+      styleId: 'swiss-grid',
+      paletteId: 'ikb',
+      styleReason: '步骤清楚',
+      generatedAt: '2026-12-21T00:00:00.000Z',
+      confirmedAt: null,
+    }
+    writeFileSync(prepPath, JSON.stringify(state), 'utf8')
+
+    const confirmed = await requestJson<ArticleDetail>(baseUrl, path, {
+      method: 'PUT',
+      body: JSON.stringify({ channel: 'xiaohongshu', confirm: true, styleId: 'swiss-grid', paletteId: 'ikb' }),
+    })
+    expect(confirmed.status).toBe(200)
+    expect(confirmed.body.publishPrep.xiaohongshu.plan?.confirmedAt).toEqual(expect.any(String))
+    expect(confirmed.body.publishPrep.xiaohongshu.plan?.title).toBe('写出来像会议纪要')
   })
 })

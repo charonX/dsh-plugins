@@ -209,4 +209,64 @@ describe('media-station agent tools', () => {
       analytics.close()
     }
   })
+
+  it('saves a publish plan for the bound article', async () => {
+    const { articles, created, tools } = setup()
+    const saved = await tool(tools, 'media_station_save_publish_plan').execute(
+      {
+        channel: 'wechat',
+        claim: '先问再写',
+        title: '让 AI 反过来问我',
+        blocks: [
+          { heading: '开场', detail: '一键生成像会议纪要' },
+          { heading: '三步分工', detail: '自己写、AI 追问、润色排版' },
+        ],
+        styleId: 'editorial-ink',
+        paletteId: 'ink-classic',
+        styleReason: '深度随笔适合个人观察',
+      },
+      { agent: { id: 'sess-1' } } as never,
+    )
+    expect(String(saved)).toContain('saved publish plan for wechat')
+    const article = articles.getArticle(created.summary.slug)
+    expect(article.publishPrep.wechat.plan?.claim).toBe('先问再写')
+    expect(article.publishPrep.wechat.plan?.blocks).toHaveLength(2)
+    expect(article.publishPrep.wechat.plan?.styleId).toBe('editorial-ink')
+    expect(article.publishPrep.wechat.plan?.confirmedAt).toBeNull()
+
+    await expect(tool(tools, 'media_station_save_publish_plan').execute(
+      {
+        channel: 'nope',
+        claim: 'x',
+        title: 'x',
+        blocks: [{ heading: 'x', detail: 'x' }],
+        styleId: 'editorial-ink',
+        styleReason: 'x',
+      },
+      { agent: { id: 'sess-1' } } as never,
+    )).rejects.toThrow(/channel/)
+  })
+
+  it('saves a publish brief for the bound article', async () => {
+    const { articles, created, tools } = setup()
+    const saved = await tool(tools, 'media_station_save_publish_brief').execute(
+      {
+        channel: 'xiaohongshu',
+        audience: '被 AI 一键生成折磨过的创作者',
+        goal: '记住先问再写',
+        length: '6 张 3:4',
+        constraints: '保留出处',
+      },
+      { agent: { id: 'sess-1' } } as never,
+    )
+    expect(String(saved)).toContain('saved publish brief for xiaohongshu')
+    const brief = articles.getArticle(created.summary.slug).publishPrep.xiaohongshu.brief
+    expect(brief?.goal).toBe('记住先问再写')
+    expect(brief?.length).toBe('6 张 3:4')
+
+    await expect(tool(tools, 'media_station_save_publish_brief').execute(
+      { channel: 'xiaohongshu', audience: '', goal: '' },
+      { agent: { id: 'sess-1' } } as never,
+    )).rejects.toThrow(/audience and goal/)
+  })
 })

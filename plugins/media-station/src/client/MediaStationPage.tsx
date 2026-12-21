@@ -18,9 +18,13 @@ import type {
   CardValidationResponse,
   DbsSkillInfo,
   DraftSnapshot,
+  GeminiImageAspectRatio,
+  GeminiImageResolution,
   MediaStationSettingsPatch,
   MediaStationSettingsView,
   PlatformId,
+  PublishBrief,
+  PublishPlan,
   StyleSummary,
   WechatValidationResponse,
 } from '../shared/api.ts'
@@ -29,6 +33,11 @@ import {
   buildCardRevisePrompt,
   buildCardsFixPrompt,
   buildCardsGeneratePrompt,
+  buildGeminiImagePrompt,
+  buildPlatformPrompt,
+  buildPublishBriefPrompt,
+  buildPublishCardsAddendum,
+  buildPublishPlanPrompt,
   buildStyleExtractPrompt,
   buildWechatFixPrompt,
   buildWechatLayoutPrompt,
@@ -155,6 +164,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null)
   const [editorDockTab, setEditorDockTab] = useState<'session' | 'snapshots'>('session')
   const [publishDockTab, setPublishDockTab] = useState<'assets' | 'session'>('assets')
+  const [publishDockOpen, setPublishDockOpen] = useState(false)
   const [selection, setSelection] = useState<SelectionRange | null>(null)
   const [pendingRequest, setPendingRequest] = useState<SessionQuickRequest | null>(null)
   const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
@@ -692,14 +702,23 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setDiffMode(true)
   }
 
-  const sendSessionCustomPrompt = useCallback(async (builder: (info: import('../shared/api.ts').ArticleSessionInfo) => string): Promise<void> => {
-    if (!article) return
+  const sendSessionCustomPrompt = useCallback(async (
+    builder: (info: import('../shared/api.ts').ArticleSessionInfo) => string,
+    options?: { autoSubmit?: boolean },
+  ): Promise<boolean> => {
+    if (!article) return false
     setPublishDockTab('session')
     try {
       const info = await mediaApi.getArticleSession(article.summary.slug)
-      setPendingRequest({ id: Date.now(), customPrompt: builder(info) })
+      setPendingRequest({
+        id: Date.now(),
+        customPrompt: builder(info),
+        ...(options?.autoSubmit === true ? { autoSubmit: true } : {}),
+      })
+      return true
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
+      return false
     }
   }, [article, notify])
 
@@ -815,6 +834,78 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     setPublishDockTab('session')
     setPendingRequest({ id: Date.now(), platform })
   }, [])
+
+  const handleRequestPublishPlan = useCallback(async (
+    channel: PlatformId,
+    brief: PublishBrief,
+    options?: { revision?: string; previous?: PublishPlan | null },
+  ): Promise<boolean> => {
+    const current = articleRef.current
+    if (current === null) return false
+    try {
+      const updated = await mediaApi.savePublishBrief(current.summary.slug, channel, brief)
+      if (articleRef.current?.summary.slug === updated.summary.slug) {
+        const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+        articleRef.current = normalized
+        setArticle(normalized)
+      }
+      return await sendSessionCustomPrompt(
+        (info) => buildPublishPlanPrompt(info, channel, brief, options),
+        { autoSubmit: true },
+      )
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+      return false
+    }
+  }, [sendSessionCustomPrompt, notify])
+
+  const handleRequestPublishBrief = useCallback(async (channel: PlatformId): Promise<boolean> => {
+    return await sendSessionCustomPrompt(
+      (info) => buildPublishBriefPrompt(info, channel),
+      { autoSubmit: true },
+    )
+  }, [sendSessionCustomPrompt])
+
+  const handleConfirmPublishPlan = useCallback(async (
+    channel: PlatformId,
+    selection?: { styleId?: string; paletteId?: string },
+  ): Promise<boolean> => {
+    const current = articleRef.current
+    if (current === null) return false
+    try {
+      const updated = await mediaApi.confirmPublishPlan(current.summary.slug, channel, selection)
+      const plan = updated.publishPrep[channel].plan
+      if (plan === null) throw new Error('发布方案还没准备好，请先生成方案')
+      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      return await sendSessionCustomPrompt((info) => {
+        if (channel === 'wechat') {
+          return buildWechatLayoutPrompt(info, {
+            styleId: plan.styleId,
+            ...(plan.paletteId === '' ? {} : { paletteId: plan.paletteId }),
+            plan,
+          })
+        }
+        return [
+          buildPlatformPrompt(info, channel, plan),
+          buildPublishCardsAddendum(info, channel, plan),
+        ].join('\n')
+      }, { autoSubmit: true })
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+      return false
+    }
+  }, [sendSessionCustomPrompt, notify])
+
+  const handleRequestGeminiImage = useCallback((
+    prompt: string,
+    aspectRatio: GeminiImageAspectRatio,
+    resolution: GeminiImageResolution,
+  ): void => {
+    if (!article) return
+    void sendSessionCustomPrompt((info) => buildGeminiImagePrompt(info, { prompt, aspectRatio, resolution }))
+  }, [article, sendSessionCustomPrompt])
 
   const handleUploadAsset = async (filename: string, dataBase64: string): Promise<void> => {
     if (!article) return
@@ -1015,6 +1106,11 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const inAnalyticsStage = domain === 'create' && createStage === 'analytics'
   const showWorkspaceSplit = inWritingStage || inPublishStage || inAnalyticsStage
   const showCreateSubnav = domain === 'create' && !inWritingStage
+  const publishDockVisible = !inPublishStage || publishDockOpen
+
+  useEffect(() => {
+    if (!inPublishStage) setPublishDockOpen(false)
+  }, [inPublishStage])
 
   const dockTabs: readonly DockTabDescriptor[] = inPublishStage
     ? [
@@ -1265,7 +1361,11 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               onSavePlatform={handleSavePlatform}
               onRequestAiPlatform={handleRequestAiPlatform}
               onRequestWechatLayout={(styleId, paletteId) => {
-                void sendSessionCustomPrompt((info) => buildWechatLayoutPrompt(info, { styleId, paletteId }))
+                void sendSessionCustomPrompt((info) => buildWechatLayoutPrompt(info, {
+                  styleId,
+                  paletteId,
+                  plan: article?.publishPrep.wechat.plan ?? null,
+                }))
               }}
               onRequestWechatFix={(validation) => {
                 void sendSessionCustomPrompt((info) => buildWechatFixPrompt(info, {
@@ -1276,7 +1376,10 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               }}
               onValidateWechat={handleValidateWechat}
               onRequestCardsGenerate={(options) => {
-                void sendSessionCustomPrompt((info) => buildCardsGeneratePrompt(info, options))
+                const plan = options.channel === 'wechat-cover'
+                  ? article?.publishPrep.wechat.plan ?? null
+                  : article?.publishPrep[options.channel].plan ?? null
+                void sendSessionCustomPrompt((info) => buildCardsGeneratePrompt(info, { ...options, plan }))
               }}
               onRethemeCards={handleRethemeCards}
               onValidateCards={handleValidateCards}
@@ -1291,7 +1394,18 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                 void sendSessionCustomPrompt((info) => buildStyleExtractPrompt(info.stylesPath))
               }}
               onRefreshStyles={() => void refreshStyles()}
-              onFocusAssets={() => setPublishDockTab('assets')}
+              onRequestPublishPlan={handleRequestPublishPlan}
+              onRequestPublishBrief={handleRequestPublishBrief}
+              onConfirmPublishPlan={handleConfirmPublishPlan}
+              onOpenDock={(tab) => {
+                setPublishDockTab(tab)
+                setPublishDockOpen(true)
+              }}
+              onCloseDock={() => setPublishDockOpen(false)}
+              onFocusAssets={() => {
+                setPublishDockTab('assets')
+                setPublishDockOpen(true)
+              }}
               onNotify={notify}
             />
           ) : article && settings ? (
@@ -1412,7 +1526,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           onDoubleClick={() => updateDockWidth(DOCK_DEFAULT_WIDTH)}
           onMouseEnter={() => setSplitterHovered(true)}
           onMouseLeave={() => setSplitterHovered(false)}
-          style={splitterStyle}
+          style={publishDockVisible ? splitterStyle : { ...splitterStyle, display: 'none' }}
         >
           <span
             style={{
@@ -1431,6 +1545,8 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           onTabChange={handleDockTabChange}
           width={dockWidth}
           onWidthChange={updateDockWidth}
+          hidden={!publishDockVisible}
+          onClose={inPublishStage ? () => setPublishDockOpen(false) : undefined}
           secondaryTabId={inPublishStage ? 'assets' : 'snapshots'}
           sessionPane={(
             <SessionPane
@@ -1462,6 +1578,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               onImportExtraAsset={handleImportExtraAsset}
               onDeleteAsset={handleDeleteAsset}
               onGenerateImage={handleGenerateImage}
+              onRequestGeminiImage={handleRequestGeminiImage}
               onOpenSettings={() => setShowSettings(true)}
               onNotify={notify}
             />

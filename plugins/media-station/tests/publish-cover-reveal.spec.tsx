@@ -63,6 +63,23 @@ const article: ArticleDetail = {
     xiaohongshu: { channel: 'xiaohongshu', hasHtml: false, meta: null, images: [], pairPreviewUrl: null },
     'wechat-tuwen': { channel: 'wechat-tuwen', hasHtml: false, meta: null, images: [], pairPreviewUrl: null },
   },
+  publishPrep: {
+    wechat: {
+      brief: { audience: '读者', goal: '记住', length: '1200 字', constraints: '' },
+      plan: {
+        claim: '先问再写',
+        title: '先确认方案',
+        blocks: [{ heading: '开场', detail: '一个具体场景' }],
+        styleId: 'editorial-ink',
+        paletteId: 'ink-classic',
+        styleReason: '深度随笔',
+        generatedAt: '2026-12-18T00:00:00.000Z',
+        confirmedAt: '2026-12-18T00:01:00.000Z',
+      },
+    },
+    xiaohongshu: { brief: null, plan: null },
+    'wechat-tuwen': { brief: null, plan: null },
+  },
 }
 
 const noop = (): void => {}
@@ -89,6 +106,11 @@ const props: PublishWorkspaceProps = {
   onApplyCardAsCover: async () => {},
   onRequestExtractStyle: noop,
   onRefreshStyles: noop,
+  onRequestPublishPlan: async () => true,
+  onRequestPublishBrief: async () => true,
+  onConfirmPublishPlan: async () => true,
+  onOpenDock: noop,
+  onCloseDock: noop,
   onFocusAssets: noop,
   onNotify: noop,
   t,

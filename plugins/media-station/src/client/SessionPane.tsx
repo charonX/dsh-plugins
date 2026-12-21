@@ -33,6 +33,7 @@ export interface SessionQuickRequest {
   readonly topic?: string
   readonly platform?: Exclude<PlatformId, 'wechat'>
   readonly customPrompt?: string
+  readonly autoSubmit?: boolean
 }
 
 export interface SessionPaneProps {
@@ -380,7 +381,12 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
           : req.platform !== undefined
             ? buildPlatformPrompt(ensured.info as ArticleSessionInfo, req.platform)
             : buildPrompt(ensured.info as ArticleSessionInfo, req.skillId ?? 'draft-writing', null, req.topic)
-        await props.sessionClient.fillDraft(ensured.reference, draftPrompt)
+        if (req.autoSubmit === true) {
+          const outcome = await props.sessionClient.fillAndSubmitDraft(ensured.reference, draftPrompt)
+          if (outcome === 'held') props.onNotify(props.t('sessionDraftHeldNotice'), 'info')
+        } else {
+          await props.sessionClient.fillDraft(ensured.reference, draftPrompt)
+        }
       } catch (caught) {
         props.onNotify(errorText(caught), 'error')
       } finally {
