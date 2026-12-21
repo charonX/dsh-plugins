@@ -76,10 +76,23 @@ function briefOf(article: ArticleDetail | null, channel: PlatformId): PublishBri
   return brief === null || brief === undefined ? { ...EMPTY_BRIEF } : { ...brief }
 }
 
+function hasExistingOutput(article: ArticleDetail, channel: PlatformId): boolean {
+  if (channel === 'wechat') {
+    const deck = article.cards['wechat-cover']
+    return article.platforms.wechatHtml.trim() !== ''
+      || deck.hasHtml
+      || deck.images.length > 0
+  }
+  const deck = article.cards[channel]
+  const text = channel === 'xiaohongshu' ? article.platforms.xiaohongshu : article.platforms.wechatTuwen
+  return text.trim() !== '' || deck.hasHtml || deck.images.length > 0
+}
+
 function stepOf(article: ArticleDetail | null, channel: PlatformId): 1 | 2 | 3 {
   const plan = article?.publishPrep?.[channel]?.plan
   if (plan?.confirmedAt) return 3
   if (plan) return 2
+  if (article !== null && hasExistingOutput(article, channel)) return 3
   return 1
 }
 
@@ -658,8 +671,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         {steps.map(([num, label, hint], index) => {
           const active = step === num
           const done = step > num
-          const canVisit = num === 1
-            || (num === 2 ? currentPlan !== null : currentPlan?.confirmedAt != null)
+          const canVisit = num === 1 || (num === 2
+            ? currentPlan !== null
+            : currentPlan?.confirmedAt != null || hasExistingOutput(article, channel))
           return (
             <Fragment key={num}>
               <button
