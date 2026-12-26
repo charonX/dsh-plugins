@@ -7,6 +7,8 @@ export type AnalyticsCommentCluster = 'question' | 'challenge' | 'resonance' | '
 export type AnalyticsCommentFilter = 'all' | AnalyticsCommentCluster
 
 export interface PlatformCapabilities {
+  readonly supportsImpressions?: boolean
+  readonly supportsCoverClickRate?: boolean
   readonly supportsCompletionRate: boolean
   readonly supportsAvgReadSeconds: boolean
   readonly supportsReadSources: boolean
@@ -34,6 +36,8 @@ export interface AnalyticsArticleRecord {
   readonly wordCount: number | null
   readonly styleId: string | null
   readonly reads: number
+  readonly impressions?: number | null
+  readonly coverClickRate?: number | null
   readonly readUsers: number | null
   readonly deliveries: number | null
   readonly completionRate: number | null
@@ -53,6 +57,8 @@ export interface AnalyticsDailyMetric {
   readonly date: string
   readonly articleId: string
   readonly reads: number
+  readonly impressions?: number | null
+  readonly coverClickRate?: number | null
   readonly readUsers: number | null
   readonly shares: number
   readonly netFollows: number
@@ -95,6 +101,8 @@ export interface AnalyticsCommentClusterSummary {
 export interface AnalyticsKpiSummary {
   readonly totalArticles: number
   readonly totalReads: number
+  readonly totalImpressions?: number | null
+  readonly avgCoverClickRate?: number | null
   readonly avgCompletionRate: number | null
   readonly totalShares: number
   readonly totalLikes: number
@@ -138,6 +146,8 @@ export interface AnalyticsArticleImportInput {
   readonly url?: string
   readonly publishedAt: string
   readonly reads: number
+  readonly impressions?: number | null
+  readonly coverClickRate?: number | null
   readonly readUsers?: number | null
   readonly deliveries?: number | null
   readonly completionRate?: number | null
@@ -228,16 +238,23 @@ export interface AnalyticsSyncSummary {
   readonly durationMs: number
 }
 
-export interface AnalyticsSyncStateView {
+export interface AnalyticsSyncPlatformStateView {
   readonly status: AnalyticsSyncStatus
   readonly lastSyncedAt: string | null
   readonly lastErrorCode: string | null
   readonly lastErrorMessage: string | null
   readonly lastSummary: AnalyticsSyncSummary | null
+}
+
+export interface AnalyticsSyncStateView extends AnalyticsSyncPlatformStateView {
   readonly autoSyncEnabled: boolean
   readonly autoSyncHour: number
   readonly autoSyncMinute: number
   readonly lastAutoSyncDate: string | null
+  readonly platforms?: {
+    readonly wechat: AnalyticsSyncPlatformStateView
+    readonly xiaohongshu: AnalyticsSyncPlatformStateView
+  }
 }
 
 export interface AnalyticsSyncConfigPatch {

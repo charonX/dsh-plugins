@@ -18,6 +18,8 @@ export interface NormalizedArticleImport {
   readonly url: string
   readonly publishedAt: string
   readonly reads: number
+  readonly impressions: number | null
+  readonly coverClickRate: number | null
   readonly readUsers: number | null
   readonly deliveries: number | null
   readonly completionRate: number | null
@@ -94,9 +96,26 @@ export function classifyCommentCluster(content: string): AnalyticsCommentCluster
 function parseOptionalFloat(raw: unknown): number | null {
   if (raw === undefined || raw === null) return null
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
-  const text = String(raw).trim().replace(/%$/, '')
+  const text = String(raw).trim().replace(/,/g, '').replace(/%$/, '')
   if (text === '' || text === '-' || text === '—') return null
   const num = Number(text)
+  return Number.isFinite(num) ? num : null
+}
+
+function parseOptionalSeconds(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+  const text = String(raw).trim()
+  if (text === '' || text === '-' || text === '—') return null
+  const minSecMatch = text.match(/^(\d+(?:\.\d+)?)\s*(?:分|m|min)\s*(\d+(?:\.\d+)?)?\s*(?:秒|s|sec)?$/i)
+  if (minSecMatch) {
+    const mins = Number(minSecMatch[1])
+    const secs = minSecMatch[2] ? Number(minSecMatch[2]) : 0
+    return Number.isFinite(mins) && Number.isFinite(secs) ? mins * 60 + secs : null
+  }
+  const stripped = text.replace(/,/g, '').replace(/(?:s|sec|秒)$/i, '').trim()
+  if (stripped === '') return null
+  const num = Number(stripped)
   return Number.isFinite(num) ? num : null
 }
 
@@ -208,7 +227,9 @@ function normalizeArticle(
   }
   const externalId = (item.externalId?.trim() || `${platform}:${publishedAt.slice(0, 10)}:${title}`).slice(0, 160)
   const completionRate = parseOptionalFloat(item.completionRate)
-  const avgReadSeconds = parseOptionalFloat(item.avgReadSeconds)
+  const impressions = parseOptionalFloat(item.impressions)
+  const coverClickRate = parseOptionalFloat(item.coverClickRate)
+  const avgReadSeconds = parseOptionalSeconds(item.avgReadSeconds)
   const deliveries = parseOptionalFloat(item.deliveries)
   const readUsers = parseOptionalFloat(item.readUsers)
   const readSources = Array.isArray(item.readSources) && item.readSources.length > 0
@@ -222,6 +243,8 @@ function normalizeArticle(
     : null
 
   const capabilities: PlatformCapabilities = {
+    supportsImpressions: impressions !== null,
+    supportsCoverClickRate: coverClickRate !== null,
     supportsCompletionRate: completionRate !== null,
     supportsAvgReadSeconds: avgReadSeconds !== null,
     supportsReadSources: readSources !== null && readSources.length > 0,
@@ -238,6 +261,8 @@ function normalizeArticle(
     url: (item.url ?? '').trim(),
     publishedAt,
     reads: parseIntOrZero(item.reads),
+    impressions: impressions === null ? null : Math.max(0, Math.round(impressions)),
+    coverClickRate: coverClickRate === null ? null : Number(coverClickRate.toFixed(1)),
     readUsers: readUsers === null ? null : Math.max(0, Math.round(readUsers)),
     deliveries: deliveries === null ? null : Math.max(0, Math.round(deliveries)),
     completionRate,
@@ -343,24 +368,26 @@ export function parseAnalyticsImport(request: AnalyticsImportRequest): Normalize
     const headers = buildHeaderIndex(rows[0]!)
     const articles: NormalizedArticleImport[] = []
     for (const row of rows.slice(1)) {
-      const title = pickField(row, headers, ['标题', '文章标题', 'title']) ?? ''
+      const title = pickField(row, headers, ['标题', '文章标题', '笔记标题', 'title']) ?? ''
       if (title.trim() === '') continue
       const input: AnalyticsArticleImportInput = {
-        externalId: pickField(row, headers, ['externalId', 'msgid', '文章id']),
+        externalId: pickField(row, headers, ['externalId', 'msgid', '文章id', '笔记id', 'noteId']),
         platform: defaultPlatform,
         title,
-        url: pickField(row, headers, ['url', '链接', '文章链接']),
-        publishedAt: normalizeDateText(pickField(row, headers, ['发布时间', '发表时间', '日期', 'publishedAt', 'date'])) || '',
-        reads: parseIntOrZero(pickField(row, headers, ['阅读次数', '阅读量', '图文页阅读次数', 'reads'])),
+        url: pickField(row, headers, ['url', '链接', '文章链接', '笔记链接']),
+        publishedAt: normalizeDateText(pickField(row, headers, ['发布时间', '发表时间', '笔记首发时间', '首发时间', '日期', 'publishedAt', 'date'])) || '',
+        reads: parseIntOrZero(pickField(row, headers, ['阅读次数', '阅读量', '图文页阅读次数', '观看', '观看数', '观看量', 'reads'])),
+        impressions: parseOptionalFloat(pickField(row, headers, ['曝光', '曝光数', '曝光量', 'impressions'])),
+        coverClickRate: parseOptionalFloat(pickField(row, headers, ['封面点击率', '点击率', 'coverClickRate'])),
         readUsers: parseOptionalFloat(pickField(row, headers, ['阅读人数', '图文页阅读人数', 'readUsers'])),
         deliveries: parseOptionalFloat(pickField(row, headers, ['送达人数', 'deliveries'])),
         completionRate: parseOptionalFloat(pickField(row, headers, ['读完率', '阅读完成率', 'completionRate'])),
-        avgReadSeconds: parseOptionalFloat(pickField(row, headers, ['平均阅读时长', 'avgReadSeconds'])),
-        shares: parseIntOrZero(pickField(row, headers, ['转发次数', '分享次数', '分享人数', 'shares'])),
-        likes: parseIntOrZero(pickField(row, headers, ['点赞数', '赞', 'likes'])),
-        favorites: parseIntOrZero(pickField(row, headers, ['收藏数', '在看数', '在看', 'favorites'])),
-        commentsCount: parseIntOrZero(pickField(row, headers, ['留言数', '评论数', 'commentsCount'])),
-        netFollows: parseIntOrZero(pickField(row, headers, ['净增关注', '阅读后关注', '新增关注', 'netFollows'])),
+        avgReadSeconds: parseOptionalSeconds(pickField(row, headers, ['平均阅读时长', '人均观看时长', '平均观看时长', 'avgReadSeconds'])),
+        shares: parseIntOrZero(pickField(row, headers, ['转发次数', '分享次数', '分享人数', '分享', 'shares'])),
+        likes: parseIntOrZero(pickField(row, headers, ['点赞数', '赞', '点赞', 'likes'])),
+        favorites: parseIntOrZero(pickField(row, headers, ['收藏数', '在看数', '在看', '收藏', 'favorites'])),
+        commentsCount: parseIntOrZero(pickField(row, headers, ['留言数', '评论数', '评论', 'commentsCount'])),
+        netFollows: parseIntOrZero(pickField(row, headers, ['净增关注', '阅读后关注', '新增关注', '涨粉', '笔记涨粉', 'netFollows'])),
       }
       articles.push(normalizeArticle(input, defaultPlatform, syncSource))
     }

@@ -395,6 +395,12 @@ export const mediaApi = {
       body: JSON.stringify({ forceFull }),
     }),
 
+  syncXiaohongshuAnalytics: (forceFull = false): Promise<AnalyticsSyncRunResponse> =>
+    requestJson('/api/analytics/sync/xiaohongshu', {
+      method: 'POST',
+      body: JSON.stringify({ forceFull }),
+    }),
+
   updateAnalyticsSyncConfig: (patch: AnalyticsSyncConfigPatch): Promise<AnalyticsSyncStateView> =>
     requestJson('/api/analytics/sync/config', {
       method: 'PUT',

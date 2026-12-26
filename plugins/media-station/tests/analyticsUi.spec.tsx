@@ -357,4 +357,201 @@ describe('AnalyticsWorkspace + SessionPane UI behavior', () => {
     })
     expect(sessionClient.retainSession).toHaveBeenCalledWith('sess-analytics-live')
   })
+
+  it('AC-5 (XHS): switches to Xiaohongshu tab without planned badge, syncs, renders XHS KPIs/drawer, and isolates auth_expired', async () => {
+    let xhsSynced = false
+    let xhsExpired = false
+    const xhsNote: AnalyticsDashboardSnapshot['articles'][number] = {
+      id: 'aa-xhs-1',
+      platform: 'xiaohongshu',
+      externalId: '6b28ea120000000029012b4e',
+      title: '试过让 AI 写文章，总感觉差点意思',
+      url: 'https://www.xiaohongshu.com/explore/6b28ea120000000029012b4e',
+      publishedAt: '2026-12-21 16:57',
+      articleSlug: null,
+      suggestedSlug: null,
+      wordCount: null,
+      styleId: null,
+      impressions: 1758,
+      reads: 256,
+      coverClickRate: 14.6,
+      readUsers: null,
+      deliveries: null,
+      completionRate: null,
+      avgReadSeconds: 29,
+      shares: 3,
+      likes: 12,
+      favorites: 24,
+      commentsCount: 6,
+      netFollows: 1,
+      readSources: [
+        { label: '首页推荐', reads: 218, percentage: 85.8 },
+        { label: '搜索', reads: 11, percentage: 4.3 },
+      ],
+      capabilities: {
+        supportsImpressions: true,
+        supportsCoverClickRate: true,
+        supportsCompletionRate: false,
+        supportsAvgReadSeconds: true,
+        supportsReadSources: true,
+        supportsDeliveries: false,
+        supportsFollows: true,
+        supportsComments: true,
+        supportsCommentWrite: false,
+      },
+      syncSource: 'ego-browser',
+      updatedAt: '2026-12-26T05:00:00.000Z',
+    }
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/analytics/sync/xiaohongshu') && init?.method === 'POST') {
+        if (xhsExpired) {
+          return jsonResponse({
+            syncState: {
+              status: 'auth_expired',
+              lastSyncedAt: '2026-12-26T05:00:00.000Z',
+              lastErrorCode: 'XHS_AUTH_EXPIRED',
+              lastErrorMessage: 'creator.xiaohongshu.com 登录态已过期',
+              lastSummary: null,
+              autoSyncEnabled: false,
+              autoSyncHour: 8,
+              autoSyncMinute: 30,
+              lastAutoSyncDate: null,
+            },
+            summary: null,
+          })
+        }
+        xhsSynced = true
+        return jsonResponse({
+          syncState: {
+            status: 'idle',
+            lastSyncedAt: '2026-12-26T05:00:00.000Z',
+            lastErrorCode: '',
+            lastErrorMessage: '',
+            lastSummary: {
+              fetchedArticles: 1,
+              importedArticles: 1,
+              importedComments: 0,
+              skippedFrozen: 0,
+              skippedUnchangedComments: 0,
+              skippedCursorStop: false,
+              durationMs: 1200,
+            },
+            autoSyncEnabled: false,
+            autoSyncHour: 8,
+            autoSyncMinute: 30,
+            lastAutoSyncDate: null,
+          },
+          summary: {
+            fetchedArticles: 1,
+            importedArticles: 1,
+            importedComments: 0,
+            skippedFrozen: 0,
+            skippedUnchangedComments: 0,
+            skippedCursorStop: false,
+            durationMs: 1200,
+          },
+        })
+      }
+      if (url.includes('/api/analytics/sync/status')) {
+        return jsonResponse({
+          status: 'idle',
+          lastSyncedAt: null,
+          lastErrorCode: '',
+          lastErrorMessage: '',
+          lastSummary: null,
+          autoSyncEnabled: false,
+          autoSyncHour: 8,
+          autoSyncMinute: 30,
+          lastAutoSyncDate: null,
+          platforms: {
+            wechat: { status: 'idle', lastSyncedAt: null, lastErrorCode: null, lastErrorMessage: null, lastSummary: null },
+            xiaohongshu: { status: xhsExpired ? 'auth_expired' : 'idle', lastSyncedAt: null, lastErrorCode: xhsExpired ? 'XHS_AUTH_EXPIRED' : null, lastErrorMessage: null, lastSummary: null },
+          },
+        })
+      }
+      if (url.includes('/api/analytics/dashboard')) {
+        const isXhs = url.includes('platform=xiaohongshu')
+        const list = isXhs && xhsSynced ? [xhsNote] : []
+        const snap: AnalyticsDashboardSnapshot = {
+          platform: isXhs ? 'xiaohongshu' : 'all',
+          range: '7d',
+          lastSyncedAt: xhsSynced ? '2026-12-26T05:00:00.000Z' : null,
+          syncSource: xhsSynced ? 'ego-browser' : null,
+          platformCapabilities: { wechat: null, xiaohongshu: xhsSynced ? xhsNote.capabilities : null, 'wechat-tuwen': null },
+          kpis: {
+            totalArticles: list.length,
+            totalReads: list.reduce((s, a) => s + a.reads, 0),
+            totalImpressions: list.length > 0 ? 1758 : null,
+            avgCoverClickRate: list.length > 0 ? 14.6 : null,
+            avgCompletionRate: null,
+            totalShares: list.reduce((s, a) => s + a.shares, 0),
+            totalLikes: list.reduce((s, a) => s + a.likes, 0),
+            totalFavorites: list.reduce((s, a) => s + a.favorites, 0),
+            totalNetFollows: list.reduce((s, a) => s + a.netFollows, 0),
+            totalComments: list.reduce((s, a) => s + a.commentsCount, 0),
+            unlinkedArticles: list.length,
+          },
+          trend: list.length > 0 ? [{ date: '2026-12-21', reads: 127, shares: 0, netFollows: 0 }] : [],
+          articles: list,
+          clusterSummaries: [],
+        }
+        return jsonResponse(snap)
+      }
+      if (url.includes('/api/analytics/articles/aa-xhs-1')) {
+        const detail: AnalyticsArticleDetailResponse = {
+          article: xhsNote,
+          daily: [{ date: '2026-12-21', articleId: 'aa-xhs-1', reads: 127, readUsers: null, shares: 0, netFollows: 0 }],
+          comments: [],
+        }
+        return jsonResponse(detail)
+      }
+      if (url.includes('/api/analytics/comments')) return jsonResponse({ comments: [] })
+      if (url.includes('/api/analytics/reviews')) return jsonResponse({ reviews: [] })
+      return jsonResponse({}, 404)
+    }) as typeof fetch
+
+    render(
+      <AnalyticsWorkspace
+        active={true}
+        articles={[]}
+        onOpenArticle={vi.fn()}
+        onRefreshArticles={vi.fn()}
+        onTopicsChanged={vi.fn()}
+        onRequestAiPrompt={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    )
+
+    const xhsTab = await screen.findByRole('button', { name: zh.platformXiaohongshu })
+    expect(xhsTab.textContent).toBe(zh.platformXiaohongshu)
+    fireEvent.click(xhsTab)
+
+    await waitFor(() => {
+      expect(screen.getByText(zh.analyticsXhsEmptyTitle)).toBeTruthy()
+    })
+
+    const syncButtons = screen.getAllByRole('button', { name: zh.analyticsSyncXhsBtn })
+    fireEvent.click(syncButtons[0]!)
+
+    await waitFor(() => {
+      expect(screen.getByText('1,758')).toBeTruthy()
+      expect(screen.getAllByText('14.6%').length).toBeGreaterThanOrEqual(2)
+      expect(screen.getByText('29s')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByText('试过让 AI 写文章，总感觉差点意思'))
+    await waitFor(() => {
+      expect(screen.getByText('首页推荐')).toBeTruthy()
+      expect(screen.getByText('85.8%')).toBeTruthy()
+    })
+
+    xhsExpired = true
+    fireEvent.click(screen.getByRole('button', { name: zh.analyticsSyncXhsBtn }))
+    await waitFor(() => {
+      expect(screen.getByText(zh.analyticsXhsAuthExpiredTitle)).toBeTruthy()
+    })
+  })
 })

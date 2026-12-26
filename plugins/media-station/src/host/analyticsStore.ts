@@ -70,6 +70,8 @@ interface ArticleRow {
   published_at: string
   article_slug: string | null
   reads: number
+  impressions: number | null
+  cover_click_rate: number | null
   read_users: number | null
   deliveries: number | null
   completion_rate: number | null
@@ -186,6 +188,8 @@ export class AnalyticsStore {
         published_at TEXT NOT NULL,
         article_slug TEXT,
         reads INTEGER NOT NULL DEFAULT 0,
+        impressions INTEGER,
+        cover_click_rate REAL,
         read_users INTEGER,
         deliveries INTEGER,
         completion_rate REAL,
@@ -256,6 +260,12 @@ export class AnalyticsStore {
     }
     if (!existingCols.has('frozen')) {
       this.db.exec('ALTER TABLE analytics_articles ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!existingCols.has('impressions')) {
+      this.db.exec('ALTER TABLE analytics_articles ADD COLUMN impressions INTEGER')
+    }
+    if (!existingCols.has('cover_click_rate')) {
+      this.db.exec('ALTER TABLE analytics_articles ADD COLUMN cover_click_rate REAL')
     }
   }
 
@@ -374,15 +384,17 @@ export class AnalyticsStore {
       const upsertArticle = this.db.prepare(`
         INSERT INTO analytics_articles (
           id, platform, external_id, title, url, published_at, article_slug,
-          reads, read_users, deliveries, completion_rate, avg_read_seconds,
+          reads, impressions, cover_click_rate, read_users, deliveries, completion_rate, avg_read_seconds,
           shares, likes, favorites, comments_count, net_follows,
           read_sources_json, capabilities_json, sync_source, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(platform, external_id) DO UPDATE SET
           title = excluded.title,
           url = CASE WHEN excluded.url != '' THEN excluded.url ELSE analytics_articles.url END,
           published_at = excluded.published_at,
           reads = excluded.reads,
+          impressions = COALESCE(excluded.impressions, analytics_articles.impressions),
+          cover_click_rate = COALESCE(excluded.cover_click_rate, analytics_articles.cover_click_rate),
           read_users = excluded.read_users,
           deliveries = excluded.deliveries,
           completion_rate = excluded.completion_rate,
@@ -392,7 +404,7 @@ export class AnalyticsStore {
           favorites = excluded.favorites,
           comments_count = excluded.comments_count,
           net_follows = excluded.net_follows,
-          read_sources_json = excluded.read_sources_json,
+          read_sources_json = COALESCE(excluded.read_sources_json, analytics_articles.read_sources_json),
           capabilities_json = excluded.capabilities_json,
           sync_source = excluded.sync_source,
           updated_at = excluded.updated_at
@@ -419,6 +431,8 @@ export class AnalyticsStore {
           art.url,
           art.publishedAt,
           art.reads,
+          art.impressions,
+          art.coverClickRate,
           art.readUsers,
           art.deliveries,
           art.completionRate,
@@ -487,6 +501,8 @@ export class AnalyticsStore {
             null,
             null,
             null,
+            null,
+            null,
             0,
             0,
             0,
@@ -532,8 +548,21 @@ export class AnalyticsStore {
         importedDaily += 1
       }
 
-      this.setMeta('lastSyncedAt', timestamp)
-      this.setMeta('syncSource', syncSource)
+      const touchedPlatforms = new Set<PlatformId>()
+      for (const art of bundle.articles) touchedPlatforms.add(art.platform)
+      for (const cmt of bundle.comments) touchedPlatforms.add(cmt.platform)
+      for (const acc of bundle.accountDaily) touchedPlatforms.add(acc.platform)
+      if (touchedPlatforms.size === 0 && request.platform) {
+        touchedPlatforms.add(request.platform)
+      }
+      if (touchedPlatforms.has('xiaohongshu')) {
+        this.setMeta('xhs:lastSyncedAt', timestamp)
+        this.setMeta('xhs:syncSource', syncSource)
+      }
+      if (touchedPlatforms.has('wechat') || touchedPlatforms.has('wechat-tuwen') || touchedPlatforms.size === 0) {
+        this.setMeta('lastSyncedAt', timestamp)
+        this.setMeta('syncSource', syncSource)
+      }
       this.db.exec('COMMIT')
 
       return {
@@ -562,14 +591,23 @@ export class AnalyticsStore {
       } catch {
       }
     }
-    const capabilities = parseJsonOrNull<PlatformCapabilities>(row.capabilities_json) ?? {
+    const readSources = parseJsonOrNull<ReadSourceMetric[]>(row.read_sources_json)
+    const rawCapabilities = parseJsonOrNull<PlatformCapabilities>(row.capabilities_json) ?? {
+      supportsImpressions: row.impressions !== null,
+      supportsCoverClickRate: row.cover_click_rate !== null,
       supportsCompletionRate: row.completion_rate !== null,
       supportsAvgReadSeconds: row.avg_read_seconds !== null,
-      supportsReadSources: row.read_sources_json !== null,
+      supportsReadSources: readSources !== null && readSources.length > 0,
       supportsDeliveries: row.deliveries !== null,
       supportsFollows: true,
       supportsComments: true,
       supportsCommentWrite: false,
+    }
+    const capabilities: PlatformCapabilities = {
+      ...rawCapabilities,
+      supportsImpressions: row.impressions !== null,
+      supportsCoverClickRate: row.cover_click_rate !== null,
+      supportsReadSources: readSources !== null && readSources.length > 0,
     }
     return {
       id: row.id,
@@ -583,6 +621,8 @@ export class AnalyticsStore {
       wordCount: local?.wordCount ?? null,
       styleId,
       reads: row.reads,
+      impressions: row.impressions ?? null,
+      coverClickRate: row.cover_click_rate ?? null,
       readUsers: row.read_users,
       deliveries: row.deliveries,
       completionRate: row.completion_rate,
@@ -592,7 +632,7 @@ export class AnalyticsStore {
       favorites: row.favorites,
       commentsCount: row.comments_count,
       netFollows: row.net_follows,
-      readSources: parseJsonOrNull<ReadSourceMetric[]>(row.read_sources_json),
+      readSources,
       capabilities,
       syncSource: row.sync_source as AnalyticsSyncSource,
       updatedAt: row.updated_at,
@@ -648,9 +688,21 @@ export class AnalyticsStore {
       ? Number((completionSample.reduce((sum, a) => sum + (a.completionRate ?? 0), 0) / completionSample.length).toFixed(1))
       : null
 
+    const impressionsSample = articles.filter((a) => a.impressions !== null && a.impressions !== undefined)
+    const totalImpressions = impressionsSample.length > 0
+      ? impressionsSample.reduce((sum, a) => sum + (a.impressions ?? 0), 0)
+      : null
+
+    const coverClickSample = articles.filter((a) => a.coverClickRate !== null && a.coverClickRate !== undefined)
+    const avgCoverClickRate = coverClickSample.length > 0
+      ? Number((coverClickSample.reduce((sum, a) => sum + (a.coverClickRate ?? 0), 0) / coverClickSample.length).toFixed(1))
+      : null
+
     const kpis = {
       totalArticles: articles.length,
       totalReads: articles.reduce((sum, a) => sum + a.reads, 0),
+      totalImpressions,
+      avgCoverClickRate,
       avgCompletionRate,
       totalShares: articles.reduce((sum, a) => sum + a.shares, 0),
       totalLikes: articles.reduce((sum, a) => sum + a.likes, 0),
@@ -758,11 +810,28 @@ export class AnalyticsStore {
       'wechat-tuwen': articles.find((a) => a.platform === 'wechat-tuwen')?.capabilities ?? null,
     }
 
+    const wxLastSyncedAt = this.getMeta('lastSyncedAt')
+    const wxSyncSource = this.getMeta('syncSource')
+    const xhsLastSyncedAt = this.getMeta('xhs:lastSyncedAt')
+    const xhsSyncSource = this.getMeta('xhs:syncSource')
+
+    let platformLastSyncedAt = wxLastSyncedAt
+    let platformSyncSource = wxSyncSource
+    if (platform === 'xiaohongshu') {
+      platformLastSyncedAt = xhsLastSyncedAt
+      platformSyncSource = xhsSyncSource
+    } else if (platform === 'all') {
+      if (xhsLastSyncedAt && (!wxLastSyncedAt || xhsLastSyncedAt.localeCompare(wxLastSyncedAt) > 0)) {
+        platformLastSyncedAt = xhsLastSyncedAt
+        platformSyncSource = xhsSyncSource
+      }
+    }
+
     return {
       platform,
       range,
-      lastSyncedAt: this.getMeta('lastSyncedAt'),
-      syncSource: this.getMeta('syncSource') as AnalyticsSyncSource | null,
+      lastSyncedAt: platformLastSyncedAt,
+      syncSource: platformSyncSource as AnalyticsSyncSource | null,
       platformCapabilities,
       kpis,
       trend,
@@ -895,7 +964,8 @@ export class AnalyticsStore {
 
     const title = overrides?.title?.trim()
       || row.content.replace(/\s+/g, ' ').slice(0, 40)
-    const source = artRow?.article_slug || artRow?.url || row.article_title || '公众号读者留言'
+    const fallbackSource = row.platform === 'xiaohongshu' ? '小红书读者评论' : '公众号读者留言'
+    const source = artRow?.article_slug || artRow?.url || row.article_title || fallbackSource
     const topic = this.topics.createTopic({
       title,
       status: 'candidate',

@@ -12,6 +12,7 @@ import { Config, type Config as ConfigShape } from './config.js'
 import { createMediaStationTools } from './host/agentTools.js'
 import { AnalyticsStore } from './host/analyticsStore.js'
 import { ArticleStore } from './host/articles.js'
+import { runSequentialAutoSyncTicks } from './host/egoBrowserSync.js'
 import { createRequestHandler } from './host/http.js'
 import { ImageGenService } from './host/images.js'
 import { SessionBindingStore } from './host/sessionBinding.js'
@@ -21,6 +22,7 @@ import { DbsSkillLoader } from './host/skills.js'
 import { TopicStore } from './host/topics.js'
 import { VaultService } from './host/vaultService.js'
 import { WechatSyncService } from './host/wechatMpSync.js'
+import { XiaohongshuSyncService } from './host/xiaohongshuSync.js'
 import { DEFAULT_ROUTE_PREFIX, LOCALE_NAMESPACE } from './shared/api.js'
 import { StyleStore } from './styles/styleStore.js'
 
@@ -135,16 +137,39 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     topics,
     getVaultDir: () => settings.getRaw().vaultDir,
   })
-  const wechatSync = new WechatSyncService({
+  const xiaohongshuSync = new XiaohongshuSyncService({
     analytics,
-    autoStartTimer: true,
     logger: {
       warn: (msg) => ctx.logger.warn(msg),
       info: (msg) => ctx.logger.info(msg),
     },
   })
+  const wechatSync = new WechatSyncService({
+    analytics,
+    autoStartTimer: false,
+    logger: {
+      warn: (msg) => ctx.logger.warn(msg),
+      info: (msg) => ctx.logger.info(msg),
+    },
+  })
+  const autoSyncTimer = setInterval(() => {
+    void runSequentialAutoSyncTicks(
+      [
+        { name: 'wechat', runAutoSyncTickIfDue: (today) => wechatSync.runAutoSyncTickIfDue(today) },
+        { name: 'xiaohongshu', runAutoSyncTickIfDue: (today) => xiaohongshuSync.runAutoSyncTickIfDue(today) },
+      ],
+      {
+        onError: (platform, err) => {
+          ctx.logger.warn(`media-station: ${platform} auto-sync tick failed: ${err instanceof Error ? err.message : String(err)}`)
+        },
+      },
+    )
+  }, 15 * 60 * 1000)
+  autoSyncTimer.unref?.()
   ctx.effect(() => () => {
+    clearInterval(autoSyncTimer)
     wechatSync.dispose()
+    xiaohongshuSync.dispose()
     analytics.close()
   }, 'media-station: analytics db & sync')
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
@@ -167,6 +192,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     topics,
     analytics,
     wechatSync,
+    xiaohongshuSync,
     vault,
     styles,
     settings,
