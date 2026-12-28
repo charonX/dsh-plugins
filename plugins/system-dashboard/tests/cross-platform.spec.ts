@@ -21,6 +21,8 @@ import {
   parseWindowsPingLatency,
   parseWindowsWifiAdaptersList,
   decodeConsoleOutput,
+  decodePowerShellErrorText,
+  formatWindowsCommandError,
   selectBestNetshInterface,
 } from '../src/wifi/windows.ts'
 
@@ -263,8 +265,31 @@ There is 1 interface on the system:
     const offScript = buildWinRtWifiRadioScript(false, "O'Reilly WLAN")
     expect(offScript).toContain("Windows.Devices.Radios.RadioState]::Off")
     expect(offScript).toContain("$targetIface = 'O''Reilly WLAN'")
+    expect(offScript).toContain('} catch {')
+    expect(offScript).toContain('[Console]::Error.WriteLine($_.Exception.Message)')
     const encoded = encodePowerShellCommand(offScript)
     expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(offScript)
+  })
+
+  it('decodes PowerShell CLIXML stderr into the readable exception message', () => {
+    const clixml = [
+      '#< CLIXML',
+      '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">',
+      '<S S="Error">WinRT Radio access denied: DeniedBySystem_x000D__x000A_At line:1 char:1_x000D__x000A_</S>',
+      '</Objs>',
+    ].join('\r\n')
+
+    const decoded = decodePowerShellErrorText(clixml)
+    expect(decoded).toContain('WinRT Radio access denied: DeniedBySystem')
+    expect(decoded).not.toContain('CLIXML')
+    expect(decodePowerShellErrorText('netsh: Access is denied.')).toBe('netsh: Access is denied.')
+  })
+
+  it('decodes GBK Buffer stderr from the netsh fallback', () => {
+    const gbkStderr = Uint8Array.from([0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, 0xa1, 0xa3, 0x0a])
+    const err = Object.assign(new Error('Command failed: netsh interface set interface'), { stderr: gbkStderr })
+
+    expect(formatWindowsCommandError(err)).toBe('拒绝访问。')
   })
 })
 

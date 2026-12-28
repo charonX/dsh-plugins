@@ -338,6 +338,7 @@ export function buildWinRtWifiRadioScript(on: boolean, ifaceName?: string): stri
   return [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'try {',
     'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
     "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]",
     'function Await($WinRtTask, $ResultType) {',
@@ -361,6 +362,10 @@ export function buildWinRtWifiRadioScript(on: boolean, ifaceName?: string): stri
     'foreach ($r in $selected) {',
     `  $res = Await ($r.SetStateAsync([Windows.Devices.Radios.RadioState]::${targetState})) ([Windows.Devices.Radios.RadioAccessStatus])`,
     "  if ($res -ne 'Allowed') { throw \"SetStateAsync failed for $($r.Name): $res\" }",
+    '}',
+    '} catch {',
+    '  [Console]::Error.WriteLine($_.Exception.Message)',
+    '  exit 1',
     '}',
   ].join('\n')
 }
@@ -407,6 +412,42 @@ export function decodeConsoleOutput(bytes: Uint8Array): string {
     }
   }
   return new TextDecoder('latin1').decode(bytes)
+}
+
+export function decodePowerShellErrorText(stderr: string): string {
+  const text = stderr.trim()
+  if (!text) return ''
+  if (!text.includes('#< CLIXML')) return text
+  const messages: string[] = []
+  for (const match of text.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g)) {
+    const decoded = (match[1] ?? '')
+      .replace(/_x([0-9A-Fa-f]{4})_/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (decoded) messages.push(decoded)
+  }
+  if (messages.length > 0) return messages.join(' ')
+  return text.replace(/#<\s*CLIXML/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+export function formatWindowsCommandError(err: unknown): string {
+  if (err && typeof err === 'object' && 'stderr' in err) {
+    const stderr = (err as { stderr?: unknown }).stderr
+    if (typeof stderr === 'string') {
+      const detail = decodePowerShellErrorText(stderr)
+      if (detail) return detail
+    } else if (stderr instanceof Uint8Array) {
+      const detail = decodePowerShellErrorText(decodeConsoleOutput(stderr))
+      if (detail) return detail
+    }
+  }
+  if (err instanceof Error) return err.message
+  return String(err)
 }
 
 async function runNetsh(args: readonly string[], timeout = 5000): Promise<string> {
@@ -492,29 +533,32 @@ export class WindowsWifiDriver implements WifiDriver {
   async setPower(iface: string, on: boolean): Promise<void> {
     if (!this.isSupported) throw new Error('Windows Wi-Fi control requires Windows')
 
-    let winRtError: unknown
+    const failures: string[] = []
+
     try {
       await runWinPowerShellEncoded(buildWinRtWifiRadioScript(on, iface), 10000)
       return
     } catch (err) {
-      winRtError = err
+      failures.push(`WinRT radio: ${formatWindowsCommandError(err)}`)
     }
 
     const state = on ? 'enabled' : 'disabled'
     try {
       await runNetsh(['interface', 'set', 'interface', `name=${iface}`, `admin=${state}`], 8000)
       return
-    } catch {
+    } catch (err) {
+      failures.push(`netsh interface: ${formatWindowsCommandError(err)}`)
     }
 
     const cmdlet = on ? 'Enable-NetAdapter' : 'Disable-NetAdapter'
     try {
       await runWinPowerShell(`${cmdlet} -Name '${escapePowerShellSingleQuote(iface)}' -Confirm:$false`, 8000)
-    } catch (adminErr) {
-      const winRtMsg = winRtError instanceof Error ? winRtError.message : String(winRtError)
-      const adminMsg = adminErr instanceof Error ? adminErr.message : String(adminErr)
-      throw new Error(`Unable to toggle Wi-Fi power (${winRtMsg}; admin fallback failed: ${adminMsg})`)
+      return
+    } catch (err) {
+      failures.push(`${cmdlet}: ${formatWindowsCommandError(err)}`)
     }
+
+    throw new Error(`Unable to toggle Wi-Fi power on ${iface}: ${failures.join('; ')}`)
   }
 
   async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
