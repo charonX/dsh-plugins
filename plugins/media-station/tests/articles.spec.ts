@@ -203,6 +203,62 @@ describe('ArticleStore', () => {
     expect(withPlan.publishPrep.xiaohongshu.plan?.claim).toBe('新的统一方案')
   })
 
+  it('does not revive legacy content after the unified channel is explicitly cleared', () => {
+    const root = makeTempDir()
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    })
+    const created = store.createArticle('清空统一渠道')
+    const slug = created.summary.slug
+    const dir = store.getBundleDirectory(slug)!
+    writeFileSync(join(dir, 'platforms', 'wechat-tuwen.md'), '旧小绿书正文', 'utf8')
+    writeFileSync(join(dir, 'publish-prep.json'), JSON.stringify({
+      wechat: { brief: null, plan: null },
+      xiaohongshu: { brief: null, plan: null },
+      'wechat-tuwen': {
+        brief: { audience: '旧读者', goal: '旧目标', length: '', constraints: '' },
+        plan: {
+          claim: '旧方案',
+          title: '旧标题',
+          blocks: [{ heading: '封面', detail: '旧封面' }],
+          styleId: 'editorial-ink',
+          paletteId: 'ink-classic',
+          styleReason: '旧理由',
+          generatedAt: '2026-12-28T09:00:00.000Z',
+          confirmedAt: null,
+        },
+      },
+    }), 'utf8')
+
+    expect(store.getArticle(slug).platforms.xiaohongshu).toBe('旧小绿书正文')
+    expect(store.getArticle(slug).publishPrep.xiaohongshu.brief?.audience).toBe('旧读者')
+
+    const clearedText = store.savePlatformOutput(slug, 'xiaohongshu', '')
+    expect(clearedText.platforms.xiaohongshu).toBe('')
+    expect(clearedText.platforms.wechatTuwen).toBe('旧小绿书正文')
+
+    const clearedBrief = store.savePublishBrief(slug, 'xiaohongshu', {
+      audience: '',
+      goal: '',
+      length: '',
+      constraints: '',
+    })
+    expect(clearedBrief.publishPrep.xiaohongshu.brief).toBeNull()
+    expect(clearedBrief.publishPrep.xiaohongshu.plan?.claim).toBe('旧方案')
+
+    const reread = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    }).getArticle(slug)
+    expect(reread.platforms.xiaohongshu).toBe('')
+    expect(reread.publishPrep.xiaohongshu.brief).toBeNull()
+    expect(reread.publishPrep.xiaohongshu.plan?.claim).toBe('旧方案')
+    expect(reread.platforms.wechatTuwen).toBe('旧小绿书正文')
+  })
+
   it('stores the publish brief, plan and confirmation per channel', () => {
     const root = makeTempDir()
     const store = new ArticleStore({

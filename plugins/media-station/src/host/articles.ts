@@ -1165,6 +1165,9 @@ export class ArticleStore {
       const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
       if (parsed === null || typeof parsed !== 'object') return state
       const source = parsed as Record<string, unknown>
+      const aliasVersion = typeof source.channelAliasVersion === 'number'
+        ? source.channelAliasVersion
+        : 0
       for (const channel of PUBLISH_CHANNELS) {
         const slot = source[channel]
         if (slot === null || typeof slot !== 'object') continue
@@ -1174,11 +1177,13 @@ export class ArticleStore {
           plan: normalizePublishPlan(record.plan),
         }
       }
-      const canonical = state.xiaohongshu
-      const legacy = state['wechat-tuwen']
-      state.xiaohongshu = {
-        brief: canonical.brief ?? legacy.brief,
-        plan: canonical.plan ?? legacy.plan,
+      if (aliasVersion < 1) {
+        const canonical = state.xiaohongshu
+        const legacy = state['wechat-tuwen']
+        state.xiaohongshu = {
+          brief: canonical.brief ?? legacy.brief,
+          plan: canonical.plan ?? legacy.plan,
+        }
       }
     } catch (err) {
       console.warn(`[media-station] failed to read publish prep "${filePath}":`, err)
@@ -1187,7 +1192,10 @@ export class ArticleStore {
   }
 
   private writePublishPrep(dirPath: string, state: PublishPrepState): void {
-    writeFileSync(join(dirPath, 'publish-prep.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+    writeFileSync(join(dirPath, 'publish-prep.json'), `${JSON.stringify({
+      ...state,
+      channelAliasVersion: 1,
+    }, null, 2)}\n`, 'utf8')
   }
 
   private readPlatforms(dirPath: string): PlatformOutputs {
@@ -1201,7 +1209,7 @@ export class ArticleStore {
     return {
       wechatHtml: existsSync(wechatPath) ? readFileSync(wechatPath, 'utf8') : '',
       wechatMeta: this.readWechatMeta(dirPath),
-      xiaohongshu: xiaohongshu.trim() !== '' ? xiaohongshu : wechatTuwen,
+      xiaohongshu: existsSync(xhsPath) ? xiaohongshu : wechatTuwen,
       wechatTuwen,
     }
   }
