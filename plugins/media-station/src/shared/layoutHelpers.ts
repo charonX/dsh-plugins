@@ -61,8 +61,7 @@ export function getArticlePlatformBadges(
 ): PlatformId[] {
   const badges: PlatformId[] = []
   if (article.hasWechatHtml) badges.push('wechat')
-  if (article.hasXiaohongshu) badges.push('xiaohongshu')
-  if (article.hasWechatTuwen) badges.push('wechat-tuwen')
+  if (article.hasXiaohongshu || article.hasWechatTuwen) badges.push('xiaohongshu')
   return badges
 }
 

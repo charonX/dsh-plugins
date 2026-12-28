@@ -129,12 +129,12 @@ describe('catalog helpers', () => {
       getArticlePlatformBadges(
         makeArticle({ hasWechatHtml: true, hasXiaohongshu: false, hasWechatTuwen: true }),
       ),
-    ).toEqual(['wechat', 'wechat-tuwen'])
+    ).toEqual(['wechat', 'xiaohongshu'])
     expect(
       getArticlePlatformBadges(
         makeArticle({ hasWechatHtml: true, hasXiaohongshu: true, hasWechatTuwen: true }),
       ),
-    ).toEqual(['wechat', 'xiaohongshu', 'wechat-tuwen'])
+    ).toEqual(['wechat', 'xiaohongshu'])
   })
 
   it('resolves status kind for bundle and legacy articles', () => {

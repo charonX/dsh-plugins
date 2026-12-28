@@ -584,15 +584,7 @@ export function SessionPane(props: SessionPaneProps): ReactElement {
                     onClick={() => void fillPlatformPrompt('xiaohongshu')}
                     style={chipStyle}
                   >
-                    {props.t('publishGenerateWithAi', { platform: props.t('platformXiaohongshu') })}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => void fillPlatformPrompt('wechat-tuwen')}
-                    style={chipStyle}
-                  >
-                    {props.t('publishGenerateWithAi', { platform: props.t('platformWechatTuwen') })}
+                    {props.t('publishGenerateWithAi', { platform: props.t('platformXiaohongshuTuwen') })}
                   </button>
                 </div>
               </div>

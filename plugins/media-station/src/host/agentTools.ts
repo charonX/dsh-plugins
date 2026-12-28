@@ -100,9 +100,9 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
     defineTool({
       name: 'media_station_save_platform_copy',
       host: 'independent',
-      description: 'Save generated platform copy for the article bound to this session into platforms/: wechat (HTML), xiaohongshu (Markdown), or wechat-tuwen (Markdown).',
+      description: 'Save generated platform copy for the article bound to this session into platforms/: wechat (HTML) or xiaohongshu (Markdown, shared by 小红书 / 小绿书). wechat-tuwen is accepted as a legacy alias of xiaohongshu.',
       parameters: {
-        platform: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
+        platform: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu (shared 小红书 / 小绿书); wechat-tuwen is a legacy alias of xiaohongshu' },
         content: { type: 'string', required: true, description: 'The complete platform output content.' },
         styleId: { type: 'string', description: 'Optional style id used for wechat HTML formatting.' },
         paletteId: { type: 'string', description: 'Optional palette id used for wechat HTML formatting.' },
@@ -114,7 +114,7 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       execute: (args, exec) => {
         const slug = sessionSlug(exec, deps)
         if (!PLATFORMS.includes(args.platform as PlatformId)) {
-          throw new Error('media-station: platform must be wechat, xiaohongshu or wechat-tuwen')
+          throw new Error('media-station: platform must be wechat or xiaohongshu (wechat-tuwen is a legacy alias)')
         }
         const platform = args.platform as PlatformId
         deps.articles.savePlatformOutput(
@@ -131,7 +131,7 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       host: 'independent',
       description: 'Save the publish content plan for the article bound to this session: the one-sentence claim, title, outline or 3:4 page sequence, and recommended visual style. Used by the publish-plan skill before the user confirms generation.',
       parameters: {
-        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
+        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu (shared 小红书 / 小绿书); wechat-tuwen is a legacy alias of xiaohongshu' },
         claim: { type: 'string', required: true, description: 'The one-sentence main point, using the draft author’s own words.' },
         title: { type: 'string', required: true, description: 'Recommended title for this channel.' },
         blocks: {
@@ -158,7 +158,7 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       execute: (args, exec) => {
         const slug = sessionSlug(exec, deps)
         if (!PLATFORMS.includes(args.channel as PlatformId)) {
-          throw new Error('media-station: channel must be wechat, xiaohongshu or wechat-tuwen')
+          throw new Error('media-station: channel must be wechat or xiaohongshu (wechat-tuwen is a legacy alias)')
         }
         const blocks = args.blocks
           .map((block) => ({ heading: block.heading.trim(), detail: block.detail.trim() }))
@@ -185,7 +185,7 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       host: 'independent',
       description: 'Save the suggested publish brief (audience, goal, length, constraints) for the article bound to this session. Used by the publish-brief skill before the user edits and confirms the brief.',
       parameters: {
-        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu, wechat-tuwen' },
+        channel: { type: 'string', required: true, description: 'one of: wechat, xiaohongshu (shared 小红书 / 小绿书); wechat-tuwen is a legacy alias of xiaohongshu' },
         audience: { type: 'string', required: true, description: 'Who reads it and in what setting.' },
         goal: { type: 'string', required: true, description: 'What the reader should remember after reading.' },
         length: { type: 'string', description: 'Suggested length: words for WeChat, 3:4 page count for cards.' },
@@ -198,7 +198,7 @@ export function createMediaStationTools(deps: MediaStationToolDeps): ToolDefinit
       execute: (args, exec) => {
         const slug = sessionSlug(exec, deps)
         if (!PLATFORMS.includes(args.channel as PlatformId)) {
-          throw new Error('media-station: channel must be wechat, xiaohongshu or wechat-tuwen')
+          throw new Error('media-station: channel must be wechat or xiaohongshu (wechat-tuwen is a legacy alias)')
         }
         if (args.audience.trim() === '' || args.goal.trim() === '') {
           throw new Error('media-station: audience and goal are required')

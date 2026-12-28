@@ -148,6 +148,8 @@ describe('PublishWorkspace clarification flow', () => {
     render(<PublishWorkspace {...makeProps(makeArticle(), { onRequestPublishPlan, onOpenDock })} />)
 
     expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    expect(screen.queryByText('platformWechatTuwen')).toBeNull()
     expect(screen.queryByRole('radiogroup', { name: 'Style packs' })).toBeNull()
 
     const generate = screen.getByRole('button', { name: 'publishFlowGeneratePlan' })
@@ -335,7 +337,7 @@ describe('PublishWorkspace clarification flow', () => {
     expect(screen.getByText('publishWechatLayoutTitle')).toBeTruthy()
     expect(screen.getByText('publishFlowMoreChannels')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /小红书 3:4 套图/ }))
+    fireEvent.click(screen.getByRole('button', { name: /platformXiaohongshuTuwen/ }))
     await waitFor(() => {
       expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
     })
@@ -374,7 +376,7 @@ describe('PublishWorkspace clarification flow', () => {
       },
     }
     render(<PublishWorkspace {...makeProps(article)} />)
-    fireEvent.click(screen.getByRole('button', { name: /^小红书 3:4 套图/ }))
+    fireEvent.click(screen.getByRole('button', { name: /platformXiaohongshuTuwen/ }))
     await waitFor(() => {
       expect(document.querySelector('select[aria-label="Card page count"]')).not.toBeNull()
     })

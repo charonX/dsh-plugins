@@ -24,8 +24,8 @@ export interface DraftCatalogProps {
 
 const PLATFORM_LABEL_KEY: Record<PlatformId, string> = {
   wechat: 'platformWechat',
-  xiaohongshu: 'platformXiaohongshu',
-  'wechat-tuwen': 'platformWechatTuwen',
+  xiaohongshu: 'platformXiaohongshuTuwen',
+  'wechat-tuwen': 'platformXiaohongshuTuwen',
 }
 
 function statusMeta(kind: ArticleStatusKind, t: Translate): { label: string; style: CSSProperties } {

@@ -51,7 +51,7 @@ describe('session quick prompt', () => {
     const withCards = { ...info, cardsPath: 'repos/knowledge/30_Outputs/drafts/2026-12-16-测试/cards' }
     const xhs = buildPlatformPrompt(withCards, 'xiaohongshu')
     expect(xhs.split('\n')[0]).toBe('/xiaohongshu-note')
-    expect(xhs).toContain('渠道：xiaohongshu（小红书）')
+    expect(xhs).toContain('渠道：xiaohongshu（小红书 / 小绿书）')
     expect(xhs).toContain(info.draftPath)
     expect(xhs).toContain(`${withCards.cardsPath}/xiaohongshu`)
     expect(xhs).toContain('media_station_save_platform_copy')

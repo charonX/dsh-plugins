@@ -70,25 +70,26 @@ export interface PublishWorkspaceProps {
 }
 
 const EMPTY_BRIEF: PublishBrief = { audience: '', goal: '', length: '', constraints: '' }
+const PUBLISH_CHANNELS = ['wechat', 'xiaohongshu'] as const
+type PublishChannel = typeof PUBLISH_CHANNELS[number]
 
-function briefOf(article: ArticleDetail | null, channel: PlatformId): PublishBrief {
+function briefOf(article: ArticleDetail | null, channel: PublishChannel): PublishBrief {
   const brief = article?.publishPrep?.[channel]?.brief
   return brief === null || brief === undefined ? { ...EMPTY_BRIEF } : { ...brief }
 }
 
-function hasExistingOutput(article: ArticleDetail, channel: PlatformId): boolean {
+function hasExistingOutput(article: ArticleDetail, channel: PublishChannel): boolean {
   if (channel === 'wechat') {
     const deck = article.cards['wechat-cover']
     return article.platforms.wechatHtml.trim() !== ''
       || deck.hasHtml
       || deck.images.length > 0
   }
-  const deck = article.cards[channel]
-  const text = channel === 'xiaohongshu' ? article.platforms.xiaohongshu : article.platforms.wechatTuwen
-  return text.trim() !== '' || deck.hasHtml || deck.images.length > 0
+  const deck = article.cards.xiaohongshu
+  return article.platforms.xiaohongshu.trim() !== '' || deck.hasHtml || deck.images.length > 0
 }
 
-function stepOf(article: ArticleDetail | null, channel: PlatformId): 1 | 2 | 3 {
+function stepOf(article: ArticleDetail | null, channel: PublishChannel): 1 | 2 | 3 {
   const plan = article?.publishPrep?.[channel]?.plan
   if (plan?.confirmedAt) return 3
   if (plan) return 2
@@ -96,12 +97,12 @@ function stepOf(article: ArticleDetail | null, channel: PlatformId): 1 | 2 | 3 {
   return 1
 }
 
-function platformName(platform: PlatformId): string {
-  if (platform === 'wechat') return '公众号精排'
-  return platform === 'xiaohongshu' ? '小红书 3:4 套图' : '小绿书 3:4 套图'
+function platformName(platform: PublishChannel, t: Translate): string {
+  if (platform === 'wechat') return t('publishWechatLayoutTitle')
+  return t('platformXiaohongshuTuwen')
 }
 
-function outputSignature(article: ArticleDetail, channel: PlatformId): string {
+function outputSignature(article: ArticleDetail, channel: PublishChannel): string {
   if (channel === 'wechat') {
     return [
       article.platforms.wechatHtml.length,
@@ -110,9 +111,8 @@ function outputSignature(article: ArticleDetail, channel: PlatformId): string {
       article.cards['wechat-cover'].meta?.updatedAt ?? '',
     ].join(':')
   }
-  const text = channel === 'xiaohongshu' ? article.platforms.xiaohongshu : article.platforms.wechatTuwen
-  const deck = article.cards[channel]
-  return [text.length, deck.images.length, deck.meta?.updatedAt ?? ''].join(':')
+  const deck = article.cards.xiaohongshu
+  return [article.platforms.xiaohongshu.length, deck.images.length, deck.meta?.updatedAt ?? ''].join(':')
 }
 
 function briefValueKey(brief: PublishBrief | null): string {
@@ -137,21 +137,16 @@ async function copyRichHtml(html: string): Promise<void> {
 }
 
 export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
-  const [channel, setChannel] = useState<PlatformId>('wechat')
+  const [channel, setChannel] = useState<PublishChannel>('wechat')
   const [xhsDraft, setXhsDraft] = useState<string | null>(null)
-  const [tuwenDraft, setTuwenDraft] = useState<string | null>(null)
-  const [manualActive, setManualActive] = useState<{ xiaohongshu: boolean; 'wechat-tuwen': boolean }>({
-    xiaohongshu: false,
-    'wechat-tuwen': false,
-  })
+  const [manualActive, setManualActive] = useState(false)
   const [copiedChannel, setCopiedChannel] = useState<PlatformId | null>(null)
-  const [savingChannel, setSavingChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
-  const [failedChannel, setFailedChannel] = useState<Exclude<PlatformId, 'wechat'> | null>(null)
+  const [savingChannel, setSavingChannel] = useState<'xiaohongshu' | null>(null)
+  const [failedChannel, setFailedChannel] = useState<'xiaohongshu' | null>(null)
   const [step, setStep] = useState<1 | 2 | 3>(() => stepOf(props.article, 'wechat'))
-  const [briefDrafts, setBriefDrafts] = useState<Record<PlatformId, PublishBrief>>(() => ({
+  const [briefDrafts, setBriefDrafts] = useState<Record<PublishChannel, PublishBrief>>(() => ({
     wechat: briefOf(props.article, 'wechat'),
     xiaohongshu: briefOf(props.article, 'xiaohongshu'),
-    'wechat-tuwen': briefOf(props.article, 'wechat-tuwen'),
   }))
   const [planBusy, setPlanBusy] = useState(false)
   const [planFailed, setPlanFailed] = useState(false)
@@ -182,11 +177,10 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const briefTimeoutRef = useRef<number | null>(null)
   const briefRef = useRef<string>('null')
   const outputStampRef = useRef<string>('')
-  const channelRef = useRef<PlatformId>(channel)
+  const channelRef = useRef<PublishChannel>(channel)
   channelRef.current = channel
-  const draftValuesRef = useRef<{ xiaohongshu: string | null; 'wechat-tuwen': string | null }>({
+  const draftValuesRef = useRef<{ xiaohongshu: string | null }>({
     xiaohongshu: null,
-    'wechat-tuwen': null,
   })
   const activeSlugRef = useRef<string | null>(props.article?.summary.slug ?? null)
   const onSavePlatformRef = useRef(props.onSavePlatform)
@@ -243,7 +237,6 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     setBriefDrafts({
       wechat: briefOf(props.article, 'wechat'),
       xiaohongshu: briefOf(props.article, 'xiaohongshu'),
-      'wechat-tuwen': briefOf(props.article, 'wechat-tuwen'),
     })
   }, [props.articleKey])
 
@@ -328,12 +321,8 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     }
     const runLoop = async (): Promise<void> => {
       for (;;) {
-        const nextPlatform: Exclude<PlatformId, 'wechat'> | null =
-          draftValuesRef.current.xiaohongshu !== null
-            ? 'xiaohongshu'
-            : draftValuesRef.current['wechat-tuwen'] !== null
-              ? 'wechat-tuwen'
-              : null
+        const nextPlatform: 'xiaohongshu' | null =
+          draftValuesRef.current.xiaohongshu !== null ? 'xiaohongshu' : null
         if (nextPlatform === null) break
         const valueToSave = draftValuesRef.current[nextPlatform]!
         setSavingChannel(nextPlatform)
@@ -347,8 +336,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         if (draftValuesRef.current[nextPlatform] === valueToSave) {
           draftValuesRef.current[nextPlatform] = null
           if (activeSlugRef.current === slug) {
-            if (nextPlatform === 'xiaohongshu') setXhsDraft(null)
-            else setTuwenDraft(null)
+            setXhsDraft(null)
           }
         }
       }
@@ -367,20 +355,17 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     const nextSlug = props.article?.summary.slug ?? null
     if (prevSlug !== null && prevSlug !== nextSlug) {
       const pendingXhs = draftValuesRef.current.xiaohongshu
-      const pendingTuwen = draftValuesRef.current['wechat-tuwen']
-      draftValuesRef.current = { xiaohongshu: null, 'wechat-tuwen': null }
+      draftValuesRef.current = { xiaohongshu: null }
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
       }
       if (pendingXhs !== null) void onSavePlatformRef.current(prevSlug, 'xiaohongshu', pendingXhs)
-      if (pendingTuwen !== null) void onSavePlatformRef.current(prevSlug, 'wechat-tuwen', pendingTuwen)
     }
     activeSlugRef.current = nextSlug
     setXhsDraft(null)
-    setTuwenDraft(null)
     setFailedChannel(null)
-    setManualActive({ xiaohongshu: false, 'wechat-tuwen': false })
+    setManualActive(false)
   }, [props.articleKey, props.article?.summary.slug])
 
   useEffect(() => {
@@ -394,18 +379,15 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
       const slug = activeSlugRef.current
       if (slug) {
         const pendingXhs = draftValuesRef.current.xiaohongshu
-        const pendingTuwen = draftValuesRef.current['wechat-tuwen']
-        draftValuesRef.current = { xiaohongshu: null, 'wechat-tuwen': null }
+        draftValuesRef.current = { xiaohongshu: null }
         if (pendingXhs !== null) void onSavePlatformRef.current(slug, 'xiaohongshu', pendingXhs)
-        if (pendingTuwen !== null) void onSavePlatformRef.current(slug, 'wechat-tuwen', pendingTuwen)
       }
     }
   }, [])
 
-  const schedulePlatformSave = useCallback((platform: Exclude<PlatformId, 'wechat'>, value: string): void => {
+  const schedulePlatformSave = useCallback((platform: 'xiaohongshu', value: string): void => {
     draftValuesRef.current[platform] = value
-    if (platform === 'xiaohongshu') setXhsDraft(value)
-    else setTuwenDraft(value)
+    setXhsDraft(value)
     setFailedChannel((prev) => (prev === platform ? null : prev))
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
@@ -437,7 +419,6 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const { article } = props
   const coverAsset = article.assets[0] ?? article.extraAssets[0] ?? null
   const xhsValue = xhsDraft ?? article.platforms.xiaohongshu
-  const tuwenValue = tuwenDraft ?? article.platforms.wechatTuwen
   const wechatHtml = article.platforms.wechatHtml
   const hasWechatHtml = wechatHtml.trim().length > 0
   const flowLocked = planBusy || outputPending
@@ -455,7 +436,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const effectiveWechatStyleId = effectiveWechatStyle?.id ?? ''
   const effectiveWechatPaletteId = selectedWechatPaletteId || effectiveWechatStyle?.defaultPalette || ''
 
-  const handleSelectChannel = async (next: PlatformId): Promise<void> => {
+  const handleSelectChannel = async (next: PublishChannel): Promise<void> => {
     if (next === channel) return
     await flushPlatformSave()
     const targetPrep = article.publishPrep?.[next]
@@ -492,9 +473,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
     if (res) setWechatValidation(res)
   }
 
-  const renderTextChannel = (platform: Exclude<PlatformId, 'wechat'>, value: string): ReactElement => {
-    const platformName = props.t(platform === 'xiaohongshu' ? 'platformXiaohongshu' : 'platformWechatTuwen')
-    const showEditor = value.trim().length > 0 || manualActive[platform]
+  const renderTextChannel = (platform: 'xiaohongshu', value: string): ReactElement => {
+    const platformName = props.t('platformXiaohongshuTuwen')
+    const showEditor = value.trim().length > 0 || manualActive
     const isSaving = savingChannel === platform
     const isFailed = failedChannel === platform
     const isPending = draftValuesRef.current[platform] !== null
@@ -518,7 +499,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
               </button>
               <button
                 type="button"
-                onClick={() => setManualActive((prev) => ({ ...prev, [platform]: true }))}
+                onClick={() => setManualActive(true)}
                 style={secondaryBtnStyle}
               >
                 {props.t('publishWriteManually')}
@@ -609,7 +590,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const eligibleStyles = props.styles.filter((item) => (channel === 'wechat' ? item.hasWechat : item.hasCards))
   const chosenStyle = eligibleStyles.find((item) => item.id === chosenStyleId) ?? null
   const chosenPalette = chosenStyle?.palettes.find((item) => item.id === chosenPaletteId) ?? null
-  const channelStatusLabel = (pid: PlatformId): string => {
+  const channelStatusLabel = (pid: PublishChannel): string => {
     if (hasExistingOutput(article, pid)) return props.t('publishFlowChannelDone')
     const state = stepOf(article, pid)
     if (state === 2) return props.t('publishFlowChannelPlan')
@@ -701,7 +682,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   }
 
   const renderOtherChannels = (): ReactElement => {
-    const others = (['wechat', 'xiaohongshu', 'wechat-tuwen'] as const).filter((id) => id !== channel)
+    const others = PUBLISH_CHANNELS.filter((id) => id !== channel)
     return (
       <div style={flowReuseBarStyle}>
         <span style={flowNoteStyle}>{props.t('publishFlowMoreChannels')}</span>
@@ -713,7 +694,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
               onClick={() => void handleSelectChannel(pid)}
               style={secondaryBtnStyle}
             >
-              {platformName(pid)} · {channelStatusLabel(pid)} →
+              {platformName(pid, props.t)} · {channelStatusLabel(pid)} →
             </button>
           )
         })}
@@ -776,10 +757,10 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   }
 
   const renderBriefStep = (): ReactElement => {
-    const channels: readonly PlatformId[] = ['wechat', 'xiaohongshu', 'wechat-tuwen']
-    const channelHint = (pid: PlatformId): string => {
+    const channels = PUBLISH_CHANNELS
+    const channelHint = (pid: PublishChannel): string => {
       if (pid === 'wechat') return props.t('platformWechat')
-      return pid === 'xiaohongshu' ? props.t('platformXiaohongshu') : props.t('platformWechatTuwen')
+      return props.t('publishFlowChannelHintThreeFour')
     }
     return (
       <section style={flowCardStyle}>
@@ -814,7 +795,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
                   onClick={() => void handleSelectChannel(pid)}
                   style={{ ...flowChoiceStyle, ...(active ? flowChoiceActiveStyle : {}) }}
                 >
-                  <strong>{platformName(pid)}</strong>
+                  <strong>{platformName(pid, props.t)}</strong>
                   <span style={flowChoiceHintStyle}>{channelHint(pid)}</span>
                 </button>
               )
@@ -948,7 +929,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         <div style={flowEyebrowStyle}>{props.t('publishFlowEyebrow2')}</div>
         <h1 style={flowTitleStyle}>{props.t('publishFlowPlanTitle')}</h1>
         <p style={flowLedeStyle}>
-          {platformName(channel)} · {briefDraft.audience}
+          {platformName(channel, props.t)} · {briefDraft.audience}
           {briefDraft.goal === '' ? '' : ` · ${briefDraft.goal}`}
         </p>
         {!planBusy && planFailed && (
@@ -1101,7 +1082,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         </div>
 
         <div style={channelSegStyle} role="tablist" aria-label="Publish channel">
-          {(['wechat', 'xiaohongshu', 'wechat-tuwen'] as const).map((pid) => {
+          {PUBLISH_CHANNELS.map((pid) => {
             const active = channel === pid
             const status = channelStatusLabel(pid)
             return (
@@ -1113,11 +1094,7 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
                 onClick={() => void handleSelectChannel(pid)}
                 style={{ ...channelBtnStyle, ...(active ? channelBtnActiveStyle : {}) }}
               >
-                {props.t(pid === 'wechat'
-                  ? 'platformWechat'
-                  : pid === 'xiaohongshu'
-                    ? 'platformXiaohongshu'
-                    : 'platformWechatTuwen')}
+                {props.t(pid === 'wechat' ? 'platformWechat' : 'platformXiaohongshuTuwen')}
                 <span style={{ marginLeft: 4, fontSize: 10.5, color: 'var(--dsw-alias-label-tertiary)' }}>{status}</span>
               </button>
             )
@@ -1319,10 +1296,8 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
               </div>
             )}
           </div>
-        ) : channel === 'xiaohongshu' ? (
-          renderTextChannel('xiaohongshu', xhsValue)
         ) : (
-          renderTextChannel('wechat-tuwen', tuwenValue)
+          renderTextChannel('xiaohongshu', xhsValue)
         )}
               </>
             )}

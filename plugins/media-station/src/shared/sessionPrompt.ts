@@ -16,7 +16,7 @@ export interface PromptSelection {
 
 function platformLabel(platform: PlatformId): string {
   if (platform === 'wechat') return '公众号精排'
-  return platform === 'xiaohongshu' ? '小红书 3:4 套图' : '小绿书 3:4 套图'
+  return platform === 'xiaohongshu' ? '小红书 / 小绿书 3:4 套图' : '小绿书 3:4 套图'
 }
 
 function buildPlanSummaryLines(plan: PublishPlan, includeStyle = true): string[] {
@@ -53,7 +53,7 @@ export function buildPlatformPrompt(
   platform: Exclude<PlatformId, 'wechat'>,
   plan?: PublishPlan | null,
 ): string {
-  const platformName = platform === 'xiaohongshu' ? '小红书' : '小绿书'
+  const platformName = platform === 'xiaohongshu' ? '小红书 / 小绿书' : '小绿书'
   return [
     '/xiaohongshu-note',
     `渠道：${platform}（${platformName}）`,
@@ -156,7 +156,7 @@ export function buildCardsGeneratePrompt(
     options.channel === 'wechat-cover'
       ? '公众号封面对（21:9 主封面 + 1:1 方形封面）'
       : options.channel === 'xiaohongshu'
-        ? '小红书 3:4 图文套图'
+        ? '小红书 / 小绿书 3:4 图文套图'
         : '小绿书 3:4 图文套图'
   const policyLabel =
     options.imagePolicy === 'search-fallback'

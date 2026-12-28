@@ -128,6 +128,81 @@ describe('ArticleStore', () => {
     expect(() => store.resolveExtraAssetPath(emptyIdxId)).toThrow('Invalid extra asset root index')
   })
 
+  it('keeps legacy wechat-tuwen content, plan, brief and cards visible through the unified xiaohongshu channel', () => {
+    const root = makeTempDir()
+    const store = new ArticleStore({
+      getDraftsDir: () => root,
+      getExtraAssetDirs: () => [],
+      routePrefix: '/dsh-media-station',
+    })
+    const created = store.createArticle('合并小红书与小绿书')
+    const slug = created.summary.slug
+    const dir = store.getBundleDirectory(slug)!
+    writeFileSync(join(dir, 'platforms', 'wechat-tuwen.md'), '旧小绿书正文', 'utf8')
+    writeFileSync(join(dir, 'publish-prep.json'), JSON.stringify({
+      wechat: { brief: null, plan: null },
+      xiaohongshu: { brief: null, plan: null },
+      'wechat-tuwen': {
+        brief: { audience: '小绿书读者', goal: '记住旧方案', length: '6 张', constraints: '' },
+        plan: {
+          claim: '旧小绿书方案',
+          title: '旧小绿书标题',
+          blocks: [{ heading: '封面', detail: '封面内容' }],
+          styleId: 'editorial-ink',
+          paletteId: 'ink-classic',
+          styleReason: '旧方案',
+          generatedAt: '2026-12-28T09:00:00.000Z',
+          confirmedAt: null,
+        },
+      },
+    }), 'utf8')
+    mkdirSync(join(dir, 'cards', 'wechat-tuwen', 'output'), { recursive: true })
+    writeFileSync(join(dir, 'cards', 'wechat-tuwen', 'index.html'), '<html></html>', 'utf8')
+    writeFileSync(join(dir, 'cards', 'wechat-tuwen', 'meta.json'), JSON.stringify({
+      styleId: 'editorial-ink',
+      paletteId: 'ink-classic',
+      updatedAt: '2026-12-28T09:00:00.000Z',
+    }), 'utf8')
+    writeFileSync(join(dir, 'cards', 'wechat-tuwen', 'output', '01.png'), Buffer.from([137, 80, 78, 71]))
+
+    const article = store.getArticle(slug)
+    expect(article.platforms.xiaohongshu).toBe('旧小绿书正文')
+    expect(article.publishPrep.xiaohongshu.brief?.audience).toBe('小绿书读者')
+    expect(article.publishPrep.xiaohongshu.plan?.title).toBe('旧小绿书标题')
+    expect(article.cards.xiaohongshu.channel).toBe('xiaohongshu')
+    expect(article.cards.xiaohongshu.images).toHaveLength(1)
+    expect(article.cards.xiaohongshu.images[0]?.url).toContain('/cards/wechat-tuwen/output/01.png')
+    expect(article.summary.hasXiaohongshu).toBe(true)
+    expect(store.getCardDeckDirectory(slug, 'xiaohongshu')).toContain('/cards/wechat-tuwen')
+    expect(store.resolveCardOutputImagePath(slug, 'xiaohongshu', '01.png')).toContain('/cards/wechat-tuwen/output/01.png')
+
+    const confirmed = store.confirmPublishPlan(slug, 'xiaohongshu', {
+      styleId: 'swiss-grid',
+      paletteId: 'ikb',
+    })
+    expect(confirmed.publishPrep.xiaohongshu.plan?.confirmedAt).toEqual(expect.any(String))
+    expect(confirmed.publishPrep.xiaohongshu.plan?.styleId).toBe('swiss-grid')
+
+    const saved = store.savePlatformOutput(slug, 'wechat-tuwen', '新的统一正文')
+    expect(saved.platforms.xiaohongshu).toBe('新的统一正文')
+    const withBrief = store.savePublishBrief(slug, 'wechat-tuwen', {
+      audience: '新读者',
+      goal: '新目标',
+      length: '',
+      constraints: '',
+    })
+    expect(withBrief.publishPrep.xiaohongshu.brief?.audience).toBe('新读者')
+    const withPlan = store.savePublishPlan(slug, 'wechat-tuwen', {
+      claim: '新的统一方案',
+      title: '新标题',
+      blocks: [{ heading: '封面', detail: '新封面' }],
+      styleId: 'swiss-grid',
+      paletteId: 'ikb',
+      styleReason: '新方案',
+    })
+    expect(withPlan.publishPrep.xiaohongshu.plan?.claim).toBe('新的统一方案')
+  })
+
   it('stores the publish brief, plan and confirmation per channel', () => {
     const root = makeTempDir()
     const store = new ArticleStore({
