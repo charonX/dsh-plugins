@@ -51,6 +51,7 @@ const article: ArticleDetail = {
   assets: [],
   extraAssets: [],
   latestAiCheck: null,
+  latestAigcCheck: null,
   latestSkillRuns: [],
   platforms: {
     wechatHtml: `<section>${'<p>Warm paper layout paragraph.</p>'.repeat(80)}</section>`,

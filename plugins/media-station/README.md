@@ -17,9 +17,10 @@
 ### 底稿（Drafts）与纯净写作态
 
 - 底稿列表保留单一「新建底稿」入口，卡片展示状态、更新时间、标题、字数、已适配平台与「去排版」快捷入口。
-- 点进文章进入沉浸式写作态（横向二级栏让位给单行文档栏），右侧协作区精简为 **「AI 助手 | 历史版本」** 两个同级 Tab；一篇 bundle 底稿对应一个 DSH session，映射保存在 `~/.dsh/media-station/ai-sessions.json`。若当前绑定会话被用于其他任务，可在面板头部直接点击「新建会话」解绑并开启全新会话（原会话仍保留在 DSH 左侧列表，且浮层支持「撤销」），或在 `···` 菜单中「解绑当前会话」。
+- 点进文章进入沉浸式写作态（横向二级栏让位给单行文档栏），右侧协作区为 **「AI 助手 | AIGC 检测 | 历史版本」** 三个同级 Tab；一篇 bundle 底稿对应一个 DSH session，映射保存在 `~/.dsh/media-station/ai-sessions.json`。若当前绑定会话被用于其他任务，可在面板头部直接点击「新建会话」解绑并开启全新会话（原会话仍保留在 DSH 左侧列表，且浮层支持「撤销」），或在 `···` 菜单中「解绑当前会话」。
 - 底稿编辑防抖自动保存，切换文章或跳转排版前自动刷盘；空稿时右侧「AI 助手」提供「基于知识库素材起草初稿」一键启动，选区同步到会话快捷操作，顶部支持「源码」切换、「存一版」与「去排版分发 →」。
 - 会话 turn 结束后插件 reconcile 外部 `draft.md` 修改并补快照；编辑器有未同步冲突时由用户选择采用 AI 版本或保留当前修改（备份 AI 版本）。
+- **AIGC 检测**：在「设置 → AIGC 检测」填入腾讯云 EdgeOne Makers 的网关 Base URL 与 API Key（默认 `https://ai-gateway.edgeone.link`，优先读取环境变量 `MAKERS_MODELS_KEY`，密钥仅存本机且不回传页面），在编辑页右侧点击「开始检测」。插件先刷盘当前底稿，再以 `is_merge: false` 调用朱雀文本检测 `zhuque-text`，把逐段 `label`（`0` 人工 / `1` AI / `2` 疑似 AI）、置信度与位置写入 `checks/aigc-check.json`；右侧列出整体 AI 置信度、三类占比和按风险排序的段落，点击「定位」跳回原文，阅读排版里用错误色 / 警告色标出 AI / 疑似 AI 段落。底稿修改后旧报告会显示已过期并不再高亮。结果仅供辅助判断；同步调用 45 秒超时、不自动重试，也不包含图片检测。
 
 ### 排版分发（Publish）与配图
 
@@ -91,7 +92,9 @@ node repos/dsh/plugins/media-station/lib/cli.js raw-ledger --root repos/knowledg
 │   ├── xiaohongshu.md  # 小红书版本
 │   └── wechat-tuwen.md # 公众号图文（小绿书）版本
 ├── interview.json      # 旧版采访面板结构化状态；保留在磁盘，不再写入或读取
-└── checks/             # 旧版 AI 味检测与 Skill 运行记录；仅兼容读取，不再写入
+└── checks/
+    ├── aigc-check.json # 最近一次朱雀 AIGC 文本检测报告（按段落保存）
+    └── ai-check.json   # 旧版 AI 味检测与 Skill 运行记录；仅兼容读取，不再写入
 ```
 
 旧数据不会被删除或迁移；新会话的对话记录保存在 DSH session 中。

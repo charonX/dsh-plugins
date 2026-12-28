@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type {
+  AigcSettingsView,
   AspectRatio,
   ImageGenProvider,
   MediaStationSettingsPatch,
@@ -18,11 +19,18 @@ export interface StoredImageGenSettings {
   defaultAspectRatio: AspectRatio
 }
 
+export interface StoredAigcSettings {
+  baseUrl: string
+  apiKeyEnv: string
+  apiKey?: string
+}
+
 export interface StoredSettings {
   vaultDir: string
   draftsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
+  aigc: StoredAigcSettings
   imageGen: StoredImageGenSettings
 }
 
@@ -35,6 +43,8 @@ export interface SettingsDefaults {
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-image'
 const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com'
+const DEFAULT_AIGC_BASE_URL = 'https://ai-gateway.edgeone.link'
+const DEFAULT_AIGC_API_KEY_ENV = 'MAKERS_MODELS_KEY'
 const VALID_RATIOS = new Set<AspectRatio>(['21:9', '1:1', '3:4', '16:9'])
 
 export class SettingsStore {
@@ -52,6 +62,7 @@ export class SettingsStore {
     return {
       ...this.current,
       extraAssetDirs: [...this.current.extraAssetDirs],
+      aigc: { ...this.current.aigc },
       imageGen: { ...this.current.imageGen },
     }
   }
@@ -60,12 +71,14 @@ export class SettingsStore {
     const { imageGen } = this.current
     const envName = imageGen.apiKeyEnv.trim()
     const hasEnvKey = envName !== '' && typeof env[envName] === 'string' && env[envName]!.trim() !== ''
+    const aigc = this.toAigcView(env)
     return {
       vaultDir: this.current.vaultDir,
       draftsDir: this.current.draftsDir,
       topicsDir: join(this.current.vaultDir, '30_Outputs', 'topics'),
       dbsSkillsDir: this.current.dbsSkillsDir,
       extraAssetDirs: [...this.current.extraAssetDirs],
+      aigc,
       imageGen: {
         enabled: imageGen.enabled,
         provider: imageGen.provider,
@@ -79,10 +92,33 @@ export class SettingsStore {
     }
   }
 
+  private toAigcView(env: NodeJS.ProcessEnv): AigcSettingsView {
+    const { aigc } = this.current
+    const envName = aigc.apiKeyEnv.trim()
+    const hasEnvKey = envName !== '' && typeof env[envName] === 'string' && env[envName]!.trim() !== ''
+    return {
+      baseUrl: aigc.baseUrl,
+      apiKeyEnv: aigc.apiKeyEnv,
+      hasApiKey: Boolean(aigc.apiKey && aigc.apiKey.trim() !== ''),
+      hasEnvKey,
+    }
+  }
+
   resolveImageApiKey(env: NodeJS.ProcessEnv = process.env): string | null {
     const stored = this.current.imageGen.apiKey?.trim()
     if (stored) return stored
     const envName = this.current.imageGen.apiKeyEnv.trim()
+    if (envName !== '') {
+      const fromEnv = env[envName]?.trim()
+      if (fromEnv) return fromEnv
+    }
+    return null
+  }
+
+  resolveAigcApiKey(env: NodeJS.ProcessEnv = process.env): string | null {
+    const stored = this.current.aigc.apiKey?.trim()
+    if (stored) return stored
+    const envName = this.current.aigc.apiKeyEnv.trim()
     if (envName !== '') {
       const fromEnv = env[envName]?.trim()
       if (fromEnv) return fromEnv
@@ -117,6 +153,50 @@ export class SettingsStore {
       next.extraAssetDirs = patch.extraAssetDirs
         .map((item) => item.trim())
         .filter((item) => item !== '')
+    }
+    if (patch.aigc !== undefined) {
+      if (typeof patch.aigc !== 'object' || patch.aigc === null || Array.isArray(patch.aigc)) {
+        throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc must be an object')
+      }
+      const aigc = patch.aigc
+      if (aigc.baseUrl !== undefined) {
+        if (typeof aigc.baseUrl !== 'string') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.baseUrl must be a string')
+        }
+        const baseUrl = aigc.baseUrl.trim()
+        if (baseUrl === '') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.baseUrl must be a non-empty string')
+        }
+        let parsed: URL
+        try {
+          parsed = new URL(baseUrl)
+        } catch {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.baseUrl must be a valid URL')
+        }
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.baseUrl must use http or https')
+        }
+        if (parsed.search !== '' || parsed.hash !== '') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.baseUrl must not include query or hash')
+        }
+        next.aigc.baseUrl = baseUrl
+      }
+      if (aigc.apiKeyEnv !== undefined) {
+        if (typeof aigc.apiKeyEnv !== 'string') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.apiKeyEnv must be a string')
+        }
+        next.aigc.apiKeyEnv = aigc.apiKeyEnv.trim()
+      }
+      if (aigc.apiKey === null) {
+        delete next.aigc.apiKey
+      } else if (aigc.apiKey !== undefined) {
+        if (typeof aigc.apiKey !== 'string') {
+          throw new MediaStationError(400, 'INVALID_SETTINGS', 'aigc.apiKey must be a string or null')
+        }
+        if (aigc.apiKey.trim() !== '') {
+          next.aigc.apiKey = aigc.apiKey.trim()
+        }
+      }
     }
     if (patch.imageGen !== undefined) {
       if (typeof patch.imageGen !== 'object' || patch.imageGen === null || Array.isArray(patch.imageGen)) {
@@ -181,6 +261,10 @@ export class SettingsStore {
       draftsDir: this.defaults.draftsDir,
       dbsSkillsDir: this.defaults.dbsSkillsDir,
       extraAssetDirs: [...this.defaults.extraAssetDirs],
+      aigc: {
+        baseUrl: DEFAULT_AIGC_BASE_URL,
+        apiKeyEnv: DEFAULT_AIGC_API_KEY_ENV,
+      },
       imageGen: {
         enabled: false,
         provider: 'gemini',
@@ -204,6 +288,10 @@ export class SettingsStore {
         extraAssetDirs: Array.isArray(parsed.extraAssetDirs)
           ? parsed.extraAssetDirs.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
           : base.extraAssetDirs,
+        aigc: {
+          ...base.aigc,
+          ...(parsed.aigc ?? {}),
+        },
         imageGen: {
           ...base.imageGen,
           ...(parsed.imageGen ?? {}),

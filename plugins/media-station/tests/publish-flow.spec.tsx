@@ -90,6 +90,7 @@ function makeArticle(overrides: Partial<PublishPrep> = {}): ArticleDetail {
     assets: [],
     extraAssets: [],
     latestAiCheck: null,
+    latestAigcCheck: null,
     latestSkillRuns: [],
     platforms: { wechatHtml: '', wechatMeta: null, xiaohongshu: '', wechatTuwen: '' },
     cards: {

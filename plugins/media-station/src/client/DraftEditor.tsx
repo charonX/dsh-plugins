@@ -13,6 +13,7 @@ import {
   tokenizeDisplayInline,
   type DraftBlock,
 } from '../shared/draftBlocks.ts'
+import type { AigcBlockMark } from '../shared/aigc.ts'
 import { mediaApi } from './api.ts'
 import { IconChevron } from './Icons.tsx'
 
@@ -54,6 +55,7 @@ export interface DraftEditorProps {
   readonly linkResolution?: Record<string, string | null>
   readonly onOpenWikilink?: (targetPath: string, rawTarget: string) => void
   readonly assetBaseDir?: string
+  readonly aigcMarks?: readonly AigcBlockMark[]
 }
 
 interface InlineRenderOptions {
@@ -214,6 +216,11 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
 
   const normalizedContent = useMemo(() => normalizeLineEndings(props.content), [props.content])
   const parsed = useMemo(() => parseDraftDocument(normalizedContent), [normalizedContent])
+  const aigcMarkByBlock = useMemo(() => {
+    const marks = new Map<number, AigcBlockMark>()
+    for (const mark of props.aigcMarks ?? []) marks.set(mark.blockIndex, mark)
+    return marks
+  }, [props.aigcMarks])
   const frontmatterPills = useMemo(
     () => extractFrontmatterDisplayPills(props.frontmatter),
     [props.frontmatter],
@@ -572,6 +579,7 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
               {parsed.blocks.map((block) => {
                 const isEditing = editingBlock?.index === block.index
                 const isHovered = hoveredBlockIndex === block.index
+                const aigcMark = aigcMarkByBlock.get(block.index)
 
                 if (isEditing && editingBlock) {
                   return (
@@ -628,9 +636,14 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                     onDoubleClick={() => startEditingBlock(block)}
                     style={{
                       ...blockContainerStyle,
-                      backgroundColor: isHovered
-                        ? 'color-mix(in srgb, var(--dsw-alias-bg-layer-3) 55%, transparent)'
-                        : 'transparent',
+                      backgroundColor: aigcMark
+                        ? aigcMarkBackground(aigcMark.label)
+                        : isHovered
+                          ? 'color-mix(in srgb, var(--dsw-alias-bg-layer-3) 55%, transparent)'
+                          : 'transparent',
+                      ...(aigcMark
+                        ? { boxShadow: `inset 3px 0 0 ${aigcMarkColor(aigcMark.label)}` }
+                        : {}),
                     }}
                   >
                     {isHovered && block.kind !== 'hr' && (
@@ -649,6 +662,21 @@ export function DraftEditor(props: DraftEditorProps): ReactElement {
                         >
                           编辑
                         </button>
+                      </div>
+                    )}
+
+                    {aigcMark && (
+                      <div style={aigcBadgeRowStyle}>
+                        <span
+                          style={{
+                            ...aigcBadgeStyle,
+                            color: aigcMarkColor(aigcMark.label),
+                            backgroundColor: aigcMarkBackground(aigcMark.label),
+                            border: `1px solid ${aigcMarkBorder(aigcMark.label)}`,
+                          }}
+                        >
+                          {aigcMark.label === 1 ? 'AI' : '疑似 AI'} {Math.round(aigcMark.confidence * 100)}%
+                        </span>
                       </div>
                     )}
 
@@ -877,6 +905,35 @@ const frontmatterPreStyle: CSSProperties = {
   lineHeight: 1.65,
   color: 'var(--dsw-alias-label-secondary)',
   whiteSpace: 'pre-wrap',
+}
+
+function aigcMarkColor(label: AigcBlockMark['label']): string {
+  return label === 1
+    ? 'var(--dsw-alias-state-error-primary)'
+    : 'var(--dsw-alias-state-warn-primary)'
+}
+
+function aigcMarkBackground(label: AigcBlockMark['label']): string {
+  return `color-mix(in srgb, ${aigcMarkColor(label)} 9%, transparent)`
+}
+
+function aigcMarkBorder(label: AigcBlockMark['label']): string {
+  return `color-mix(in srgb, ${aigcMarkColor(label)} 35%, transparent)`
+}
+
+const aigcBadgeRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  marginBottom: 4,
+}
+
+const aigcBadgeStyle: CSSProperties = {
+  padding: '1px 6px',
+  borderRadius: 'var(--dsw-radius-sm)',
+  fontSize: 10.5,
+  lineHeight: 1.4,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
 }
 
 const blockContainerStyle: CSSProperties = {

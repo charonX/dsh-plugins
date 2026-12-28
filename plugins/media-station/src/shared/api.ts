@@ -25,6 +25,7 @@ export type ImageGenProvider = 'gemini' | 'openai-compatible'
 export type AspectRatio = '21:9' | '1:1' | '3:4' | '16:9'
 export type GeminiImageAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16'
 export type GeminiImageResolution = '1K' | '2K'
+export type AigcLabel = 0 | 1 | 2
 
 export interface DiffLine {
   type: 'equal' | 'add' | 'remove'
@@ -67,6 +68,32 @@ export interface AiCheckReport {
   findings: AiCheckFinding[]
   rawMarkdown: string
   model: string
+}
+
+export interface AigcSegment {
+  text: string
+  label: AigcLabel
+  confidence: number
+  order: number
+  start: number | null
+  end: number | null
+}
+
+export interface AigcLabelsRatio {
+  human: number
+  ai: number
+  suspectedAi: number
+}
+
+export interface AigcDetectionReport {
+  id: string
+  createdAt: string
+  provider: 'zhuque-text'
+  contentFingerprint: string
+  softmaxConfidence: number
+  ratioConfidence: number
+  labelsRatio: AigcLabelsRatio
+  segments: AigcSegment[]
 }
 
 export interface SkillRunRecord {
@@ -183,6 +210,7 @@ export interface ArticleDetail {
   assets: AssetInfo[]
   extraAssets: AssetInfo[]
   latestAiCheck: AiCheckReport | null
+  latestAigcCheck: AigcDetectionReport | null
   latestSkillRuns: SkillRunRecord[]
   platforms: PlatformOutputs
   cards: Record<CardChannel, CardDeckState>
@@ -245,12 +273,20 @@ export interface ImageGenSettingsView {
   defaultAspectRatio: AspectRatio
 }
 
+export interface AigcSettingsView {
+  baseUrl: string
+  apiKeyEnv: string
+  hasApiKey: boolean
+  hasEnvKey: boolean
+}
+
 export interface MediaStationSettingsView {
   vaultDir: string
   draftsDir: string
   topicsDir: string
   dbsSkillsDir: string
   extraAssetDirs: string[]
+  aigc: AigcSettingsView
   imageGen: ImageGenSettingsView
 }
 
@@ -259,6 +295,11 @@ export interface MediaStationSettingsPatch {
   draftsDir?: string
   dbsSkillsDir?: string
   extraAssetDirs?: string[]
+  aigc?: {
+    baseUrl?: string
+    apiKeyEnv?: string
+    apiKey?: string | null
+  }
   imageGen?: {
     enabled?: boolean
     provider?: ImageGenProvider

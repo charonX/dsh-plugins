@@ -11,6 +11,7 @@ import {
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  AigcSegment,
   ArticleDetail,
   ArticleSummary,
   AspectRatio,
@@ -28,6 +29,7 @@ import type {
   StyleSummary,
   WechatValidationResponse,
 } from '../shared/api.ts'
+import { buildAigcBlockMarks, getAigcLabelCounts } from '../shared/aigc.ts'
 import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
 import {
   buildCardRevisePrompt,
@@ -63,10 +65,11 @@ import {
   type WorkspaceRoute,
 } from '../shared/navigation.ts'
 import { mediaApi } from './api.ts'
+import { AigcCheckPane } from './AigcCheckPane.tsx'
 import { AnalyticsWorkspace } from './AnalyticsWorkspace.tsx'
 import { AssetManagerPane } from './AssetManagerPane.tsx'
 import { DraftCatalog } from './DraftCatalog.tsx'
-import { DraftEditor, type SelectionRange } from './DraftEditor.tsx'
+import { DraftEditor, type FocusTarget, type SelectionRange } from './DraftEditor.tsx'
 import { FloatingToast, type ToastState } from './FloatingToast.tsx'
 import {
   IconArchive,
@@ -162,10 +165,11 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const [diffMode, setDiffMode] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null)
-  const [editorDockTab, setEditorDockTab] = useState<'session' | 'snapshots'>('session')
+  const [editorDockTab, setEditorDockTab] = useState<'session' | 'aigc' | 'snapshots'>('session')
   const [publishDockTab, setPublishDockTab] = useState<'assets' | 'session'>('assets')
   const [publishDockOpen, setPublishDockOpen] = useState(false)
   const [selection, setSelection] = useState<SelectionRange | null>(null)
+  const [focusRange, setFocusRange] = useState<FocusTarget | null>(null)
   const [pendingRequest, setPendingRequest] = useState<SessionQuickRequest | null>(null)
   const [syncConflict, setSyncConflict] = useState<ArticleDetail | null>(null)
   const [sessionReloadKey, setSessionReloadKey] = useState(0)
@@ -303,6 +307,10 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
   const liveWordCount = useMemo(() => countDraftWords(draftText), [draftText])
   const emptyDraft = useMemo(() => isEmptyDraftContent(draftText), [draftText])
+  const aigcMarks = useMemo(
+    () => buildAigcBlockMarks(draftText, article?.latestAigcCheck ?? null),
+    [draftText, article?.latestAigcCheck],
+  )
 
   const refreshArticleList = useCallback(async () => {
     const res = await mediaApi.listArticles()
@@ -691,6 +699,45 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
     } finally {
       if (reqSeq === openSeqRef.current) setBusyAction(null)
     }
+  }
+
+  const handleRunAigcCheck = async (): Promise<void> => {
+    if (!article || busyAction !== null) return
+    const reqSeq = openSeqRef.current
+    setBusyAction('aigc-check')
+    try {
+      const saved = await flushDraftSave()
+      if (!saved || reqSeq !== openSeqRef.current) return
+      const updated = await mediaApi.detectAigc(saved.summary.slug)
+      if (reqSeq !== openSeqRef.current) return
+      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
+      articleRef.current = normalized
+      setArticle(normalized)
+      setActiveSlug(normalized.summary.slug)
+      const report = normalized.latestAigcCheck
+      if (report) {
+        const counts = getAigcLabelCounts(report.segments)
+        notify(`检测完成：AI ${counts.ai} 段，疑似 AI ${counts.suspectedAi} 段，人工 ${counts.human} 段`)
+      } else {
+        notify('检测完成')
+      }
+    } catch (error) {
+      if (reqSeq === openSeqRef.current) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
+    } finally {
+      if (reqSeq === openSeqRef.current) setBusyAction(null)
+    }
+  }
+
+  const handleLocateAigcSegment = (segment: AigcSegment): void => {
+    if (segment.start === null || segment.end === null || segment.end <= segment.start) return
+    setDiffMode(false)
+    setFocusRange({
+      start: segment.start,
+      end: segment.end,
+      nonce: Date.now(),
+    })
   }
 
   const handleToggleSnapshotDiff = (snapshot: DraftSnapshot): void => {
@@ -1123,6 +1170,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
         ]
       : [
           { id: 'session', label: t('dockAssistant') },
+          { id: 'aigc', label: t('dockAigc') },
           { id: 'snapshots', label: `${t('dockSnapshots')}${article ? ` (${article.snapshots.length})` : ''}` },
         ]
 
@@ -1134,7 +1182,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
   const handleDockTabChange = (tab: DockTab): void => {
     if (inPublishStage) {
       if (tab === 'assets' || tab === 'session') setPublishDockTab(tab)
-    } else if (!inAnalyticsStage && (tab === 'session' || tab === 'snapshots')) {
+    } else if (!inAnalyticsStage && (tab === 'session' || tab === 'aigc' || tab === 'snapshots')) {
       setEditorDockTab(tab)
     }
   }
@@ -1485,8 +1533,9 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                 diffMode={diffMode}
                 sourceMode={sourceMode}
                 activeSnapshotId={activeSnapshotId}
-                focusRange={null}
+                focusRange={focusRange}
                 busy={busyAction !== null}
+                aigcMarks={aigcMarks}
                 onChange={(next) => {
                   setDraftText(next)
                   draftTextRef.current = next
@@ -1498,7 +1547,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
                 onBlur={() => {
                   if (dirtyRef.current) void flushDraftSave()
                 }}
-                onConsumeFocusRange={() => {}}
+                onConsumeFocusRange={() => setFocusRange(null)}
                 onRequestSourceMode={() => setSourceMode(true)}
                 onSelectSnapshotId={setActiveSnapshotId}
                 onSelectionChange={setSelection}
@@ -1547,7 +1596,6 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           onWidthChange={updateDockWidth}
           hidden={!publishDockVisible}
           onClose={inPublishStage ? () => setPublishDockOpen(false) : undefined}
-          secondaryTabId={inPublishStage ? 'assets' : 'snapshots'}
           sessionPane={(
             <SessionPane
               t={tr}
@@ -1568,31 +1616,58 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
               renderSlot={renderSlot}
             />
           )}
-          secondaryPane={inPublishStage ? (
-            <AssetManagerPane
-              t={tr}
-              article={article}
-              settings={settings}
-              busyAction={busyAction}
-              onUploadAsset={handleUploadAsset}
-              onImportExtraAsset={handleImportExtraAsset}
-              onDeleteAsset={handleDeleteAsset}
-              onGenerateImage={handleGenerateImage}
-              onRequestGeminiImage={handleRequestGeminiImage}
-              onOpenSettings={() => setShowSettings(true)}
-              onNotify={notify}
-            />
-          ) : (
-            <SnapshotHistory
-              t={tr}
-              article={article}
-              activeSnapshotId={activeSnapshotId}
-              diffMode={diffMode}
-              busyAction={busyAction}
-              onToggleSnapshotDiff={handleToggleSnapshotDiff}
-              onRollbackSnapshot={handleRollback}
-            />
-          )}
+          secondaryPanes={inPublishStage
+            ? [{
+                tabId: 'assets',
+                content: (
+                  <AssetManagerPane
+                    t={tr}
+                    article={article}
+                    settings={settings}
+                    busyAction={busyAction}
+                    onUploadAsset={handleUploadAsset}
+                    onImportExtraAsset={handleImportExtraAsset}
+                    onDeleteAsset={handleDeleteAsset}
+                    onGenerateImage={handleGenerateImage}
+                    onRequestGeminiImage={handleRequestGeminiImage}
+                    onOpenSettings={() => setShowSettings(true)}
+                    onNotify={notify}
+                  />
+                ),
+              }]
+            : inAnalyticsStage
+              ? []
+              : [
+                  {
+                    tabId: 'aigc',
+                    content: (
+                      <AigcCheckPane
+                        t={tr}
+                        article={article}
+                        draftText={draftText}
+                        settings={settings}
+                        busyAction={busyAction}
+                        onRun={handleRunAigcCheck}
+                        onOpenSettings={() => setShowSettings(true)}
+                        onLocate={handleLocateAigcSegment}
+                      />
+                    ),
+                  },
+                  {
+                    tabId: 'snapshots',
+                    content: (
+                      <SnapshotHistory
+                        t={tr}
+                        article={article}
+                        activeSnapshotId={activeSnapshotId}
+                        diffMode={diffMode}
+                        busyAction={busyAction}
+                        onToggleSnapshotDiff={handleToggleSnapshotDiff}
+                        onRollbackSnapshot={handleRollback}
+                      />
+                    ),
+                  },
+                ]}
         />
       </div>
 

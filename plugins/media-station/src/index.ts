@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { Config, type Config as ConfigShape } from './config.js'
 import { createMediaStationTools } from './host/agentTools.js'
+import { AigcDetectionService } from './host/aigc.js'
 import { AnalyticsStore } from './host/analyticsStore.js'
 import { ArticleStore } from './host/articles.js'
 import { createRequestHandler } from './host/http.js'
@@ -149,6 +150,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
   }, 'media-station: analytics db & sync')
   const skills = new DbsSkillLoader(() => settings.getRaw().dbsSkillsDir)
   const imageGen = new ImageGenService(settings)
+  const aigc = new AigcDetectionService(settings)
   const bindings = new SessionBindingStore(join(dirname(statePath), 'ai-sessions.json'))
 
   const resolveSessionCwd = (sessionId: string): string | null => resolveAgentSessionCwd(ctx, sessionId)
@@ -166,6 +168,7 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     articles,
     topics,
     analytics,
+    aigc,
     wechatSync,
     vault,
     styles,

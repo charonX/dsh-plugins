@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import type {
+  AigcDetectionReport,
   AiCheckReport,
   ArticleDetail,
   ArticleSummary,
@@ -416,6 +417,7 @@ export class ArticleStore {
         assets: [],
         extraAssets: this.scanExtraAssets(),
         latestAiCheck: null,
+        latestAigcCheck: null,
         latestSkillRuns: [],
         platforms: {
           wechatHtml: '',
@@ -433,6 +435,7 @@ export class ArticleStore {
     const assets = this.listBundleAssets(entry.slug, entry.dirPath)
     const extraAssets = this.scanExtraAssets()
     const latestAiCheck = this.readLatestAiCheck(entry.dirPath)
+    const latestAigcCheck = this.readLatestAigcCheck(entry.dirPath)
     const latestSkillRuns = this.readSkillRuns(entry.dirPath)
     const platforms = this.readPlatforms(entry.dirPath)
     const cards = this.readCards(entry.slug, entry.dirPath)
@@ -445,6 +448,7 @@ export class ArticleStore {
       assets,
       extraAssets,
       latestAiCheck,
+      latestAigcCheck,
       latestSkillRuns,
       platforms,
       cards,
@@ -916,6 +920,34 @@ export class ArticleStore {
     } catch {
       return null
     }
+  }
+
+  private readLatestAigcCheck(dirPath: string): AigcDetectionReport | null {
+    const path = join(dirPath, 'checks', 'aigc-check.json')
+    if (!existsSync(path)) return null
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as AigcDetectionReport
+      if (
+        parsed === null
+        || typeof parsed !== 'object'
+        || typeof parsed.contentFingerprint !== 'string'
+        || !Array.isArray(parsed.segments)
+      ) {
+        return null
+      }
+      return parsed
+    } catch {
+      return null
+    }
+  }
+
+  saveAigcCheck(slug: string, report: AigcDetectionReport): ArticleDetail {
+    const bundle = this.ensureBundle(slug)
+    const checksDir = assertInside(bundle.dirPath, join(bundle.dirPath, 'checks'))
+    mkdirSync(checksDir, { recursive: true })
+    const target = assertInside(bundle.dirPath, join(checksDir, 'aigc-check.json'))
+    writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+    return this.getArticle(bundle.slug)
   }
 
   private readSkillRuns(dirPath: string): SkillRunRecord[] {

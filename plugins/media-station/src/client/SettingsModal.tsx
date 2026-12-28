@@ -18,6 +18,11 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
   const [dbsSkillsDir, setDbsSkillsDir] = useState(props.settings.dbsSkillsDir)
   const [extraDirsText, setExtraDirsText] = useState(props.settings.extraAssetDirs.join('\n'))
 
+  const [aigcBaseUrl, setAigcBaseUrl] = useState(props.settings.aigc.baseUrl)
+  const [aigcApiKeyEnv, setAigcApiKeyEnv] = useState(props.settings.aigc.apiKeyEnv)
+  const [aigcApiKeyInput, setAigcApiKeyInput] = useState('')
+  const [clearAigcStoredKey, setClearAigcStoredKey] = useState(false)
+
   const [imgEnabled, setImgEnabled] = useState(props.settings.imageGen.enabled)
   const [imgProvider, setImgProvider] = useState<ImageGenProvider>(props.settings.imageGen.provider)
   const [imgBaseUrl, setImgBaseUrl] = useState(props.settings.imageGen.baseUrl)
@@ -41,6 +46,15 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean),
+        aigc: {
+          baseUrl: aigcBaseUrl.trim(),
+          apiKeyEnv: aigcApiKeyEnv.trim(),
+          ...(clearAigcStoredKey
+            ? { apiKey: null }
+            : aigcApiKeyInput.trim() !== ''
+              ? { apiKey: aigcApiKeyInput.trim() }
+              : {}),
+        },
         imageGen: {
           enabled: imgEnabled,
           provider: imgProvider,
@@ -69,7 +83,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
       <div style={modalStyle}>
         <div style={headerStyle}>
           <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-            工作台与生图配置
+            工作台配置
           </span>
           <button type="button" onClick={props.onClose} style={ghostBtnStyle}>
             关闭
@@ -100,6 +114,61 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                 style={{ ...inputStyle, resize: 'vertical' }}
               />
             </label>
+          </div>
+
+          <div style={groupStyle}>
+            <div style={groupTitleStyle}>AIGC 检测（腾讯云 EdgeOne Makers · 朱雀文本）</div>
+            <div style={{ fontSize: 11.5, lineHeight: 1.6, color: 'var(--dsw-alias-label-tertiary)' }}>
+              使用 Makers API Key 调用 zhuque-text 文本检测。检测为手动触发，按当前底稿发送；结果仅供辅助判断。
+            </div>
+            <label style={labelStyle}>
+              <span>网关 Base URL</span>
+              <input
+                value={aigcBaseUrl}
+                onChange={(e) => setAigcBaseUrl(e.target.value)}
+                placeholder="https://ai-gateway.edgeone.link"
+                style={inputStyle}
+              />
+            </label>
+            <div style={twoColStyle}>
+              <label style={labelStyle}>
+                <span>优先读取的环境变量名</span>
+                <input
+                  value={aigcApiKeyEnv}
+                  onChange={(e) => setAigcApiKeyEnv(e.target.value)}
+                  placeholder="MAKERS_MODELS_KEY"
+                  style={inputStyle}
+                />
+                <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' }}>
+                  环境变量状态：{props.settings.aigc.hasEnvKey ? '已检测到' : '未设置'}
+                </span>
+              </label>
+              <label style={labelStyle}>
+                <span>本机私有 API Key（可选，留空不改动）</span>
+                <input
+                  type="password"
+                  value={aigcApiKeyInput}
+                  onChange={(e) => {
+                    setAigcApiKeyInput(e.target.value)
+                    setClearAigcStoredKey(false)
+                  }}
+                  placeholder={props.settings.aigc.hasApiKey ? '已配置本机密钥（留空保持不变）' : '输入 Makers API Key'}
+                  style={inputStyle}
+                />
+                {props.settings.aigc.hasApiKey && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearAigcStoredKey(true)
+                      setAigcApiKeyInput('')
+                    }}
+                    style={{ ...ghostBtnStyle, alignSelf: 'flex-start', padding: 0, color: 'var(--dsw-alias-state-error-primary)' }}
+                  >
+                    {clearAigcStoredKey ? '保存时将清除已存密钥' : '清除本机已存密钥'}
+                  </button>
+                )}
+              </label>
+            </div>
           </div>
 
           <div style={groupStyle}>

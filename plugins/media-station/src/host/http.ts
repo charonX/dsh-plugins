@@ -20,6 +20,7 @@ import { validateCards } from '../styles/cardsValidate.js'
 import type { StyleStore } from '../styles/styleStore.js'
 import { validateWechatHtml } from '../styles/wechatValidate.js'
 import type { AnalyticsStore } from './analyticsStore.js'
+import type { AigcDetectionService } from './aigc.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
@@ -36,6 +37,7 @@ export interface HttpDeps {
   readonly articles: ArticleStore
   readonly topics: TopicStore
   readonly analytics?: AnalyticsStore
+  readonly aigc?: AigcDetectionService
   readonly wechatSync?: WechatSyncService
   readonly vault?: VaultService
   readonly styles?: StyleStore
@@ -616,6 +618,18 @@ async function dispatch(
         throw new MediaStationError(409, 'ARTICLE_NOT_BUNDLE', '先把单文件底稿转为文章目录')
       }
       sendJson(response, 200, deps.articles.reconcileDraft(id))
+      return
+    }
+
+    if (sub === 'aigc' && item === 'detect' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      if (!deps.aigc) {
+        throw new MediaStationError(503, 'AIGC_NOT_CONFIGURED', 'AIGC detection service is not configured')
+      }
+      const bundle = deps.articles.ensureBundleDirectory(id)
+      const article = deps.articles.getArticle(bundle.slug)
+      const report = await deps.aigc.detect(article.content)
+      sendJson(response, 200, deps.articles.saveAigcCheck(bundle.slug, report))
       return
     }
 
