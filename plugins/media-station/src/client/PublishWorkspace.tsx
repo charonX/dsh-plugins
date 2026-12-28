@@ -440,6 +440,17 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   const tuwenValue = tuwenDraft ?? article.platforms.wechatTuwen
   const wechatHtml = article.platforms.wechatHtml
   const hasWechatHtml = wechatHtml.trim().length > 0
+  const flowLocked = planBusy || outputPending
+  const busyTitle = outputPending
+    ? props.t('publishFlowOutputBusyTitle')
+    : planBusy
+      ? props.t('publishFlowPlanBusyTitle')
+      : ''
+  const busyDetail = outputPending
+    ? props.t('publishFlowOutputGenerating')
+    : planBusy
+      ? props.t('publishFlowPlanBusyDetail')
+      : ''
   const effectiveWechatStyle = wechatStyles.find((s) => s.id === selectedWechatStyleId) ?? wechatStyles[0] ?? null
   const effectiveWechatStyleId = effectiveWechatStyle?.id ?? ''
   const effectiveWechatPaletteId = selectedWechatPaletteId || effectiveWechatStyle?.defaultPalette || ''
@@ -940,9 +951,8 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
           {platformName(channel)} · {briefDraft.audience}
           {briefDraft.goal === '' ? '' : ` · ${briefDraft.goal}`}
         </p>
-        {planBusy && <div style={flowBusyBannerStyle}>{props.t('publishFlowPlanBusyEdit')}</div>}
         {!planBusy && planFailed && (
-          <div style={flowBusyBannerStyle}>{props.t('publishFlowPlanFailedBody')}</div>
+          <div style={flowFailureBannerStyle}>{props.t('publishFlowPlanFailedBody')}</div>
         )}
 
         <div style={flowPlanBlockStyle}>
@@ -1060,8 +1070,11 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
   }
 
   return (
-    <div style={rootStyle}>
-      <div style={topBarStyle}>
+    <div style={rootStyle} aria-busy={flowLocked}>
+      <div
+        style={{ ...topBarStyle, ...(flowLocked ? flowLockedContentStyle : {}) }}
+        inert={flowLocked ? true : undefined}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <select
             aria-label="Select draft for publish"
@@ -1123,17 +1136,25 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
 
       <div style={stageScrollStyle}>
         <div style={flowWrapStyle}>
-          {renderStepper()}
-          {step === 1 ? (
-            renderBriefStep()
-          ) : step === 2 ? (
-            renderPlanStep()
-          ) : (
-            <>
-              {renderOtherChannels()}
-              {outputPending && (
-                <div style={flowBusyBannerStyle}>{props.t('publishFlowOutputGenerating')}</div>
-              )}
+          {flowLocked && (
+            <div role="status" aria-live="polite" style={flowBusyBannerStyle}>
+              <span style={flowBusyTitleStyle}>{busyTitle}</span>
+              <span style={flowBusyDetailStyle}>{busyDetail}</span>
+            </div>
+          )}
+          <div
+            inert={flowLocked ? true : undefined}
+            aria-disabled={flowLocked ? true : undefined}
+            style={flowLocked ? flowLockedContentStyle : undefined}
+          >
+            {renderStepper()}
+            {step === 1 ? (
+              renderBriefStep()
+            ) : step === 2 ? (
+              renderPlanStep()
+            ) : (
+              <>
+                {renderOtherChannels()}
               {channel === 'wechat' ? (
           <div style={channelStackStyle}>
             <div style={wechatCardStyle}>
@@ -1303,8 +1324,9 @@ export function PublishWorkspace(props: PublishWorkspaceProps): ReactElement {
         ) : (
           renderTextChannel('wechat-tuwen', tuwenValue)
         )}
-            </>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -1870,12 +1892,42 @@ const flowNoteStyle: CSSProperties = {
 }
 
 const flowBusyBannerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  marginBottom: 16,
+  padding: '14px 16px',
+  borderRadius: 'var(--dsw-radius-md)',
+  border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent)',
+  backgroundColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-layer-2))',
+  color: 'var(--dsw-alias-label-primary)',
+}
+
+const flowBusyTitleStyle: CSSProperties = {
+  fontSize: 15,
+  fontWeight: 700,
+  lineHeight: 1.4,
+}
+
+const flowBusyDetailStyle: CSSProperties = {
+  fontSize: 13.5,
+  lineHeight: 1.6,
+  color: 'var(--dsw-alias-label-secondary)',
+}
+
+const flowFailureBannerStyle: CSSProperties = {
   marginBottom: 10,
   padding: '6px 10px',
   borderRadius: 'var(--dsw-radius-sm)',
   backgroundColor: 'var(--dsw-alias-bg-layer-3)',
   color: 'var(--dsw-alias-label-secondary)',
   fontSize: 12,
+}
+
+const flowLockedContentStyle: CSSProperties = {
+  opacity: 0.55,
+  pointerEvents: 'none',
+  transition: 'opacity 120ms ease',
 }
 
 const flowPlanBlockStyle: CSSProperties = {
