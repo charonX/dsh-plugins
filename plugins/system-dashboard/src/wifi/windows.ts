@@ -435,11 +435,14 @@ export function decodePowerShellErrorText(stderr: string): string {
   return text.replace(/#<\s*CLIXML/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
-function summarizeCommandError(err: unknown): string {
+export function formatWindowsCommandError(err: unknown): string {
   if (err && typeof err === 'object' && 'stderr' in err) {
     const stderr = (err as { stderr?: unknown }).stderr
     if (typeof stderr === 'string') {
       const detail = decodePowerShellErrorText(stderr)
+      if (detail) return detail
+    } else if (stderr instanceof Uint8Array) {
+      const detail = decodePowerShellErrorText(decodeConsoleOutput(stderr))
       if (detail) return detail
     }
   }
@@ -536,7 +539,7 @@ export class WindowsWifiDriver implements WifiDriver {
       await runWinPowerShellEncoded(buildWinRtWifiRadioScript(on, iface), 10000)
       return
     } catch (err) {
-      failures.push(`WinRT radio: ${summarizeCommandError(err)}`)
+      failures.push(`WinRT radio: ${formatWindowsCommandError(err)}`)
     }
 
     const state = on ? 'enabled' : 'disabled'
@@ -544,7 +547,7 @@ export class WindowsWifiDriver implements WifiDriver {
       await runNetsh(['interface', 'set', 'interface', `name=${iface}`, `admin=${state}`], 8000)
       return
     } catch (err) {
-      failures.push(`netsh interface: ${summarizeCommandError(err)}`)
+      failures.push(`netsh interface: ${formatWindowsCommandError(err)}`)
     }
 
     const cmdlet = on ? 'Enable-NetAdapter' : 'Disable-NetAdapter'
@@ -552,7 +555,7 @@ export class WindowsWifiDriver implements WifiDriver {
       await runWinPowerShell(`${cmdlet} -Name '${escapePowerShellSingleQuote(iface)}' -Confirm:$false`, 8000)
       return
     } catch (err) {
-      failures.push(`${cmdlet}: ${summarizeCommandError(err)}`)
+      failures.push(`${cmdlet}: ${formatWindowsCommandError(err)}`)
     }
 
     throw new Error(`Unable to toggle Wi-Fi power on ${iface}: ${failures.join('; ')}`)

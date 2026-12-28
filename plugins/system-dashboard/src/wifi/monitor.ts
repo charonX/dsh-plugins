@@ -313,12 +313,12 @@ export class WifiMonitor {
         pingHost: this.settings.pingHost,
       })
       this.latestProbe = current
-      const primarySsid = explicitSsid ?? current.ssid ?? this.settings.targetSsid
+      const targetSsid = explicitSsid ?? this.settings.targetSsid
       let connectedProbe: WifiProbeResult | undefined
       const triedReconnectFirst = trigger === 'auto' && current.connected
 
       if (triedReconnectFirst) {
-        connectedProbe = await this.reconnectSavedNetworks(iface, primarySsid, signal)
+        connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid || current.ssid || '', signal)
       }
 
       if (!connectedProbe) {
@@ -344,11 +344,11 @@ export class WifiMonitor {
             connectedProbe = await this.waitForHealthy(iface, this.settings.reconnectWaitMs, signal)
           }
           if (!connectedProbe) {
-            connectedProbe = await this.reconnectSavedNetworks(iface, primarySsid, signal)
+            connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid, signal)
           }
         } else {
           if (!triedReconnectFirst) {
-            connectedProbe = await this.reconnectSavedNetworks(iface, primarySsid, signal)
+            connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid, signal)
           }
           if (!connectedProbe) {
             throw powerCycleError

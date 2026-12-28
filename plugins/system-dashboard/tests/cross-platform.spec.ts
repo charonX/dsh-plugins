@@ -22,6 +22,7 @@ import {
   parseWindowsWifiAdaptersList,
   decodeConsoleOutput,
   decodePowerShellErrorText,
+  formatWindowsCommandError,
   selectBestNetshInterface,
 } from '../src/wifi/windows.ts'
 
@@ -282,6 +283,13 @@ There is 1 interface on the system:
     expect(decoded).toContain('WinRT Radio access denied: DeniedBySystem')
     expect(decoded).not.toContain('CLIXML')
     expect(decodePowerShellErrorText('netsh: Access is denied.')).toBe('netsh: Access is denied.')
+  })
+
+  it('decodes GBK Buffer stderr from the netsh fallback', () => {
+    const gbkStderr = Uint8Array.from([0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, 0xa1, 0xa3, 0x0a])
+    const err = Object.assign(new Error('Command failed: netsh interface set interface'), { stderr: gbkStderr })
+
+    expect(formatWindowsCommandError(err)).toBe('拒绝访问。')
   })
 })
 
