@@ -279,6 +279,7 @@ describe('SettingsModal AIGC configuration', () => {
     const onClose = vi.fn()
     render(
       <SettingsModal
+        t={t}
         settings={{
           ...settings,
           aigc: { ...settings.aigc, hasApiKey: false, hasEnvKey: false },

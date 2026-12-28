@@ -29,7 +29,12 @@ import type {
   StyleSummary,
   WechatValidationResponse,
 } from '../shared/api.ts'
-import { buildAigcBlockMarks, getAigcLabelCounts } from '../shared/aigc.ts'
+import {
+  buildAigcBlockMarks,
+  getAigcLabelCounts,
+  mergeAigcReportIntoArticle,
+  mergeIncomingArticleAigc,
+} from '../shared/aigc.ts'
 import { countDraftWords, normalizeLineEndings } from '../shared/draftBlocks.ts'
 import {
   buildCardRevisePrompt,
@@ -343,7 +348,10 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
           const updated = await mediaApi.saveDraft(currentArticle.summary.slug, textToSave)
           if (startSeq !== openSeqRef.current) return null
           const normalized = normalizeLineEndings(updated.content)
-          const nextArticle = { ...updated, content: normalized }
+          const nextArticle = mergeIncomingArticleAigc(
+            articleRef.current,
+            { ...updated, content: normalized },
+          )
           latestArticle = nextArticle
           articleRef.current = nextArticle
           setArticle(nextArticle)
@@ -710,16 +718,24 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
       if (!saved || reqSeq !== openSeqRef.current) return
       const updated = await mediaApi.detectAigc(saved.summary.slug)
       if (reqSeq !== openSeqRef.current) return
-      const normalized = { ...updated, content: normalizeLineEndings(updated.content) }
-      articleRef.current = normalized
-      setArticle(normalized)
-      setActiveSlug(normalized.summary.slug)
-      const report = normalized.latestAigcCheck
+      const current = articleRef.current
+      const report = updated.latestAigcCheck
+      if (current && current.summary.slug === saved.summary.slug) {
+        const merged = mergeAigcReportIntoArticle(current, saved.summary.slug, report)
+        if (merged !== current) {
+          articleRef.current = merged
+          setArticle(merged)
+        }
+      }
       if (report) {
         const counts = getAigcLabelCounts(report.segments)
-        notify(`检测完成：AI ${counts.ai} 段，疑似 AI ${counts.suspectedAi} 段，人工 ${counts.human} 段`)
+        notify(tr('aigcCompletedNotice', {
+          ai: counts.ai,
+          suspected: counts.suspectedAi,
+          human: counts.human,
+        }))
       } else {
-        notify('检测完成')
+        notify(tr('aigcCompletedSimple'))
       }
     } catch (error) {
       if (reqSeq === openSeqRef.current) {
@@ -1737,6 +1753,7 @@ export function MediaStationPage({ t, sessionClient, renderSlot, SessionProvider
 
       {showSettings && settings && (
         <SettingsModal
+          t={tr}
           settings={settings}
           onSave={handleSaveSettings}
           onClose={() => setShowSettings(false)}

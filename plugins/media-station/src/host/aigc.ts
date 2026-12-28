@@ -85,11 +85,6 @@ function locateSegment(
       return { start: found, end, cursor: Math.max(cursor, end) }
     }
   }
-  if (rawStart !== null && rawEnd !== null) {
-    const start = Math.min(text.length, rawStart)
-    const end = Math.min(text.length, rawEnd)
-    return { start, end, cursor: Math.max(cursor, end) }
-  }
   return { start: null, end: null, cursor }
 }
 

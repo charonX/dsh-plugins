@@ -12,11 +12,13 @@ import { SettingsStore } from '../src/host/settings.js'
 import { DbsSkillLoader } from '../src/host/skills.js'
 import { TopicStore } from '../src/host/topics.js'
 import { StyleStore } from '../src/styles/styleStore.js'
-import type { ArticleDetail } from '../src/shared/api.js'
+import type { AigcDetectionReport, ArticleDetail } from '../src/shared/api.js'
 import {
   aigcContentFingerprint,
   buildAigcBlockMarks,
   isAigcReportCurrent,
+  mergeAigcReportIntoArticle,
+  mergeIncomingArticleAigc,
 } from '../src/shared/aigc.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -194,6 +196,7 @@ describe('AigcDetectionService', () => {
 
   it('explains missing credentials and timeout failures', async () => {
     const { settings } = createSettings()
+    settings.update({ aigc: { apiKeyEnv: 'MEDIA_STATION_AIGC_TEST_UNSET_KEY' } })
     const noKey = new AigcDetectionService(settings)
     await expect(noKey.detect('正文')).rejects.toMatchObject({ code: 'AIGC_NOT_CONFIGURED' })
 
@@ -208,9 +211,107 @@ describe('AigcDetectionService', () => {
     const timeout = new AigcDetectionService(settings, timeoutFetch as unknown as typeof fetch)
     await expect(timeout.detect('正文')).rejects.toMatchObject({ code: 'AIGC_TIMEOUT' })
   })
+
+  it('does not mark or locate a segment whose returned text is absent from the draft', async () => {
+    const { settings } = createSettings()
+    settings.update({ aigc: { baseUrl: 'https://gateway.example', apiKey: 'test-key' } })
+    const normal = '第二段是正常内容。'
+    const text = `第一段是人工写的。\n\n${normal}\n\n第三段也是人工写的。`
+    const position = text.indexOf(normal)
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      status: 'success',
+      softmax_confidence: 0.9,
+      ratio_confidence: 0.5,
+      labels_ratio: { '0': 0.5, '1': 0.5 },
+      segment_labels: [
+        {
+          text: '第二段是 AI 改写后的内容。',
+          label: 1,
+          conf: 0.95,
+          order: 1,
+          position: [position, position + 10],
+        },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+
+    const report = await new AigcDetectionService(
+      settings,
+      mockFetch as unknown as typeof fetch,
+    ).detect(text)
+
+    expect(report.segments[0]).toMatchObject({ label: 1, confidence: 0.95, start: null, end: null })
+    expect(buildAigcBlockMarks(text, report)).toEqual([])
+  })
+
+  it.each([
+    { status: 401, body: '{"msg":"invalid api key"}', code: 'AIGC_AUTH_FAILED', expectedStatus: 502 },
+    { status: 403, body: '{"msg":"provider_not_allowed"}', code: 'AIGC_AUTH_FAILED', expectedStatus: 502 },
+    { status: 429, body: '{"msg":"rate limited"}', code: 'AIGC_RATE_LIMITED', expectedStatus: 429 },
+    { status: 500, body: 'upstream error', code: 'AIGC_UPSTREAM_ERROR', expectedStatus: 502 },
+    { status: 200, body: 'not json', code: 'AIGC_INVALID_RESPONSE', expectedStatus: 502 },
+    { status: 200, body: '{"status":"failed","msg":"bad input"}', code: 'AIGC_FAILED', expectedStatus: 502 },
+  ])('maps upstream response $status to $code without leaking the key', async ({
+    status,
+    body,
+    code,
+    expectedStatus,
+  }) => {
+    const { settings } = createSettings()
+    settings.update({ aigc: { baseUrl: 'https://gateway.example', apiKey: 'test-key' } })
+    const mockFetch = vi.fn(async () => new Response(body, { status }))
+    const service = new AigcDetectionService(settings, mockFetch as unknown as typeof fetch)
+    let caught: unknown = null
+    try {
+      await service.detect('正文')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code, status: expectedStatus })
+    expect(String(caught)).not.toContain('test-key')
+  })
 })
 
 describe('AIGC report mapping', () => {
+  function makeReport(id: string, createdAt: string): AigcDetectionReport {
+    return {
+      id,
+      createdAt,
+      provider: 'zhuque-text',
+      contentFingerprint: 'fingerprint',
+      softmaxConfidence: 0.5,
+      ratioConfidence: 0.5,
+      labelsRatio: { human: 0.5, ai: 0.5, suspectedAi: 0 },
+      segments: [],
+    }
+  }
+
+  it('keeps the newer report when an older save response or a detection merge arrives out of order', () => {
+    const oldReport = makeReport('old', '2026-12-28T09:00:00.000Z')
+    const newReport = makeReport('new', '2026-12-28T09:01:00.000Z')
+    const local = {
+      summary: { slug: 'article' },
+      content: 'edited while detecting',
+      latestAigcCheck: oldReport,
+    } as unknown as ArticleDetail
+    const incomingSave = {
+      summary: { slug: 'article' },
+      content: 'newer saved text',
+      latestAigcCheck: oldReport,
+    } as unknown as ArticleDetail
+
+    const afterSave = mergeIncomingArticleAigc(
+      { ...local, latestAigcCheck: newReport },
+      incomingSave,
+    )
+    expect(afterSave.content).toBe('newer saved text')
+    expect(afterSave.latestAigcCheck?.id).toBe('new')
+
+    const afterDetection = mergeAigcReportIntoArticle(local, 'article', newReport)
+    expect(afterDetection.content).toBe('edited while detecting')
+    expect(afterDetection.latestAigcCheck?.id).toBe('new')
+    expect(mergeAigcReportIntoArticle({ ...local, summary: { slug: 'other' } as ArticleDetail['summary'] }, 'article', newReport).latestAigcCheck?.id).toBe('old')
+  })
+
   it('marks only AI and suspected-AI paragraphs and invalidates stale reports', async () => {
     const { settings } = createSettings()
     settings.update({
@@ -242,6 +343,34 @@ describe('AIGC report mapping', () => {
 })
 
 describe('AIGC HTTP route', () => {
+  it('saves AIGC settings through HTTP and never returns the raw key', async () => {
+    const fixture = await startFixture(fetch)
+    const response = await fetch(`${fixture.baseUrl}${fixture.prefix}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        aigc: {
+          baseUrl: 'https://gateway.example',
+          apiKeyEnv: 'MAKERS_MODELS_KEY',
+          apiKey: 'secret-http-key',
+        },
+      }),
+    })
+    const saved = await response.json() as {
+      settings: { aigc: { hasApiKey: boolean } }
+    }
+    expect(response.status).toBe(200)
+    expect(saved.settings.aigc.hasApiKey).toBe(true)
+    expect(JSON.stringify(saved)).not.toContain('secret-http-key')
+
+    const loaded = await fetch(`${fixture.baseUrl}${fixture.prefix}/api/settings`).then(async (result) => (
+      await result.json() as { aigc: { hasApiKey: boolean; baseUrl: string } }
+    ))
+    expect(loaded.aigc.hasApiKey).toBe(true)
+    expect(loaded.aigc.baseUrl).toBe('https://gateway.example')
+    expect(JSON.stringify(loaded)).not.toContain('secret-http-key')
+  })
+
   it('detects the saved draft, persists the report, and returns the updated article', async () => {
     const draftText = '开头是人工的话。\n\n这一段像是 AI 写的。'
     const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {

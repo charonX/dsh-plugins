@@ -5,11 +5,13 @@ import type {
   MediaStationSettingsPatch,
   MediaStationSettingsView,
 } from '../shared/api.ts'
+import type { Translate } from './locales.ts'
 
 export interface SettingsModalProps {
   readonly settings: MediaStationSettingsView
   readonly onSave: (patch: MediaStationSettingsPatch) => Promise<void>
   readonly onClose: () => void
+  readonly t: Translate
 }
 
 export function SettingsModal(props: SettingsModalProps): ReactElement {
@@ -117,12 +119,12 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
           </div>
 
           <div style={groupStyle}>
-            <div style={groupTitleStyle}>AIGC 检测（腾讯云 EdgeOne Makers · 朱雀文本）</div>
+            <div style={groupTitleStyle}>{props.t('aigcSettingsTitle')}</div>
             <div style={{ fontSize: 11.5, lineHeight: 1.6, color: 'var(--dsw-alias-label-tertiary)' }}>
-              使用 Makers API Key 调用 zhuque-text 文本检测。检测为手动触发，按当前底稿发送；结果仅供辅助判断。
+              {props.t('aigcSettingsDesc')}
             </div>
             <label style={labelStyle}>
-              <span>网关 Base URL</span>
+              <span>{props.t('aigcSettingsBaseUrl')}</span>
               <input
                 value={aigcBaseUrl}
                 onChange={(e) => setAigcBaseUrl(e.target.value)}
@@ -132,7 +134,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
             </label>
             <div style={twoColStyle}>
               <label style={labelStyle}>
-                <span>优先读取的环境变量名</span>
+                <span>{props.t('aigcSettingsEnv')}</span>
                 <input
                   value={aigcApiKeyEnv}
                   onChange={(e) => setAigcApiKeyEnv(e.target.value)}
@@ -140,11 +142,13 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                   style={inputStyle}
                 />
                 <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' }}>
-                  环境变量状态：{props.settings.aigc.hasEnvKey ? '已检测到' : '未设置'}
+                  {props.settings.aigc.hasEnvKey
+                    ? props.t('aigcSettingsEnvDetected')
+                    : props.t('aigcSettingsEnvMissing')}
                 </span>
               </label>
               <label style={labelStyle}>
-                <span>本机私有 API Key（可选，留空不改动）</span>
+                <span>{props.t('aigcSettingsKey')}</span>
                 <input
                   type="password"
                   value={aigcApiKeyInput}
@@ -152,7 +156,9 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                     setAigcApiKeyInput(e.target.value)
                     setClearAigcStoredKey(false)
                   }}
-                  placeholder={props.settings.aigc.hasApiKey ? '已配置本机密钥（留空保持不变）' : '输入 Makers API Key'}
+                  placeholder={props.settings.aigc.hasApiKey
+                    ? props.t('aigcSettingsKeyConfigured')
+                    : props.t('aigcSettingsKeyPlaceholder')}
                   style={inputStyle}
                 />
                 {props.settings.aigc.hasApiKey && (
@@ -164,7 +170,9 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                     }}
                     style={{ ...ghostBtnStyle, alignSelf: 'flex-start', padding: 0, color: 'var(--dsw-alias-state-error-primary)' }}
                   >
-                    {clearAigcStoredKey ? '保存时将清除已存密钥' : '清除本机已存密钥'}
+                    {clearAigcStoredKey
+                      ? props.t('aigcSettingsClearPending')
+                      : props.t('aigcSettingsClear')}
                   </button>
                 )}
               </label>

@@ -1,4 +1,9 @@
-import type { AigcDetectionReport, AigcLabel, AigcSegment } from './api.js'
+import type {
+  AigcDetectionReport,
+  AigcLabel,
+  AigcSegment,
+  ArticleDetail,
+} from './api.js'
 import { normalizeLineEndings, parseDraftDocument } from './draftBlocks.js'
 
 export interface AigcBlockMark {
@@ -31,6 +36,39 @@ export function isAigcReportCurrent(
   report: AigcDetectionReport | null | undefined,
 ): boolean {
   return Boolean(report && report.contentFingerprint === aigcContentFingerprint(content))
+}
+
+export function pickNewerAigcReport(
+  current: AigcDetectionReport | null,
+  incoming: AigcDetectionReport | null,
+): AigcDetectionReport | null {
+  if (incoming === null) return current
+  if (current === null) return incoming
+  const currentTime = Date.parse(current.createdAt)
+  const incomingTime = Date.parse(incoming.createdAt)
+  if (Number.isNaN(currentTime) || Number.isNaN(incomingTime)) return incoming
+  return incomingTime >= currentTime ? incoming : current
+}
+
+export function mergeIncomingArticleAigc(
+  local: ArticleDetail | null,
+  incoming: ArticleDetail,
+): ArticleDetail {
+  if (local === null || local.summary.slug !== incoming.summary.slug) return incoming
+  const latestAigcCheck = pickNewerAigcReport(local.latestAigcCheck, incoming.latestAigcCheck)
+  if (latestAigcCheck === incoming.latestAigcCheck) return incoming
+  return { ...incoming, latestAigcCheck }
+}
+
+export function mergeAigcReportIntoArticle(
+  current: ArticleDetail,
+  slug: string,
+  report: AigcDetectionReport | null,
+): ArticleDetail {
+  if (current.summary.slug !== slug || report === null) return current
+  const latestAigcCheck = pickNewerAigcReport(current.latestAigcCheck, report)
+  if (latestAigcCheck === current.latestAigcCheck) return current
+  return { ...current, latestAigcCheck }
 }
 
 export function getAigcLabelCounts(segments: readonly AigcSegment[]): AigcLabelCounts {
