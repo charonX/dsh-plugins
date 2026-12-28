@@ -33,7 +33,7 @@ export const Config: Schema<Config> = Schema.object({
   wifiCheckIntervalMs: Schema.number().min(2000).max(120000).default(5000).description('Interval in ms for checking Wi-Fi status'),
   wifiFailureThreshold: Schema.number().min(1).max(20).default(2).description('Consecutive disconnected checks required before triggering Wi-Fi recovery'),
   wifiPowerCycleDelayMs: Schema.number().min(500).max(15000).default(2000).description('Delay in ms between turning Wi-Fi off and turning it back on'),
-  wifiReconnectWaitMs: Schema.number().min(1000).max(20000).default(5000).description('Wait time in ms after turning Wi-Fi on before attempting explicit SSID join'),
+  wifiReconnectWaitMs: Schema.number().min(1000).max(20000).default(5000).description('Wait time in ms for Wi-Fi to reconnect after a power cycle and for each saved-network join attempt'),
   wifiCooldownMs: Schema.number().min(5000).max(300000).default(30000).description('Cooldown in ms after a recovery cycle before starting another'),
   wifiPingCheckEnabled: Schema.boolean().default(false).description('Enable optional ICMP ping check to detect silent Wi-Fi blackholes'),
   wifiPingHost: Schema.string().default('').description('Host/IP to ping when ping check is enabled (defaults to active router IP or 223.5.5.5)'),
