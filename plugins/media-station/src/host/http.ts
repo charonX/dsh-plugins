@@ -31,6 +31,7 @@ import type { DbsSkillLoader } from './skills.js'
 import { renderTopicSeed, type TopicStore } from './topics.js'
 import type { VaultService } from './vaultService.js'
 import type { WechatSyncService } from './wechatMpSync.js'
+import type { XiaohongshuSyncService } from './xiaohongshuSync.js'
 
 export interface HttpDeps {
   readonly prefix: string
@@ -39,6 +40,7 @@ export interface HttpDeps {
   readonly analytics?: AnalyticsStore
   readonly aigc?: AigcDetectionService
   readonly wechatSync?: WechatSyncService
+  readonly xiaohongshuSync?: XiaohongshuSyncService
   readonly vault?: VaultService
   readonly styles?: StyleStore
   readonly settings: SettingsStore
@@ -966,19 +968,66 @@ async function dispatchAnalytics(
   }
 
   if (section === 'sync') {
-    if (!deps.wechatSync) {
-      throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'WeChat sync service is not configured')
+    if (!deps.wechatSync && !deps.xiaohongshuSync) {
+      throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'Sync service is not configured')
     }
     if (targetId === 'status' && segments.length === 4) {
       requireMethod(method, ['GET', 'HEAD'])
-      sendJson(response, 200, deps.wechatSync.getStatus())
+      const platformParam = searchParams.get('platform')
+      if (platformParam === 'xiaohongshu') {
+        if (!deps.xiaohongshuSync) {
+          throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'Xiaohongshu sync service is not configured')
+        }
+        sendJson(response, 200, deps.xiaohongshuSync.getStatus())
+        return
+      }
+      if (!deps.wechatSync) {
+        if (!deps.xiaohongshuSync) {
+          throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'Sync service is not configured')
+        }
+        sendJson(response, 200, deps.xiaohongshuSync.getStatus())
+        return
+      }
+      const wxState = deps.wechatSync.getStatus()
+      const xhsState = deps.xiaohongshuSync?.getPlatformState()
+      sendJson(response, 200, {
+        ...wxState,
+        ...(xhsState
+          ? {
+              platforms: {
+                wechat: {
+                  status: wxState.status,
+                  lastSyncedAt: wxState.lastSyncedAt,
+                  lastErrorCode: wxState.lastErrorCode,
+                  lastErrorMessage: wxState.lastErrorMessage,
+                  lastSummary: wxState.lastSummary,
+                },
+                xiaohongshu: xhsState,
+              },
+            }
+          : {}),
+      })
       return
     }
     if (targetId === 'wechat' && segments.length === 4) {
       requireMethod(method, ['POST'])
+      if (!deps.wechatSync) {
+        throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'WeChat sync service is not configured')
+      }
       const body = await readJsonObject(request)
       const forceFull = optBoolean(body, 'forceFull')
       const result = await deps.wechatSync.syncNow({ forceFull })
+      sendJson(response, 200, result)
+      return
+    }
+    if (targetId === 'xiaohongshu' && segments.length === 4) {
+      requireMethod(method, ['POST'])
+      if (!deps.xiaohongshuSync) {
+        throw new MediaStationError(503, 'SYNC_UNAVAILABLE', 'Xiaohongshu sync service is not configured')
+      }
+      const body = await readJsonObject(request)
+      const forceFull = optBoolean(body, 'forceFull')
+      const result = await deps.xiaohongshuSync.syncNow({ forceFull })
       sendJson(response, 200, result)
       return
     }
@@ -990,7 +1039,44 @@ async function dispatchAnalytics(
         autoSyncHour: optNumber(body, 'autoSyncHour'),
         autoSyncMinute: optNumber(body, 'autoSyncMinute'),
       }
-      sendJson(response, 200, deps.wechatSync.updateConfig(patch))
+      if (!deps.wechatSync) {
+        if (patch.autoSyncEnabled !== undefined) {
+          deps.analytics.setSyncMeta('autoSyncEnabled', patch.autoSyncEnabled ? '1' : '0')
+        }
+        if (patch.autoSyncHour !== undefined) {
+          if (!Number.isInteger(patch.autoSyncHour) || patch.autoSyncHour < 0 || patch.autoSyncHour > 23) {
+            throw new MediaStationError(400, 'INVALID_SYNC_CONFIG', 'autoSyncHour must be an integer 0..23')
+          }
+          deps.analytics.setSyncMeta('autoSyncHour', String(patch.autoSyncHour))
+        }
+        if (patch.autoSyncMinute !== undefined) {
+          if (!Number.isInteger(patch.autoSyncMinute) || patch.autoSyncMinute < 0 || patch.autoSyncMinute > 59) {
+            throw new MediaStationError(400, 'INVALID_SYNC_CONFIG', 'autoSyncMinute must be an integer 0..59')
+          }
+          deps.analytics.setSyncMeta('autoSyncMinute', String(patch.autoSyncMinute))
+        }
+        sendJson(response, 200, deps.xiaohongshuSync!.getStatus())
+        return
+      }
+      const wxState = deps.wechatSync.updateConfig(patch)
+      const xhsState = deps.xiaohongshuSync?.getPlatformState()
+      sendJson(response, 200, {
+        ...wxState,
+        ...(xhsState
+          ? {
+              platforms: {
+                wechat: {
+                  status: wxState.status,
+                  lastSyncedAt: wxState.lastSyncedAt,
+                  lastErrorCode: wxState.lastErrorCode,
+                  lastErrorMessage: wxState.lastErrorMessage,
+                  lastSummary: wxState.lastSummary,
+                },
+                xiaohongshu: xhsState,
+              },
+            }
+          : {}),
+      })
       return
     }
   }

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import type {
   AnalyticsAccountDailyInput,
   AnalyticsArticleImportInput,
@@ -6,10 +5,15 @@ import type {
   AnalyticsSyncConfigPatch,
   AnalyticsSyncRunResponse,
   AnalyticsSyncStateView,
-  AnalyticsSyncStatus,
   AnalyticsSyncSummary,
 } from '../shared/api.js'
 import type { AnalyticsStore, WechatSyncPlan } from './analyticsStore.js'
+import {
+  parseMarkedJsonOutput,
+  readSyncPlatformState,
+  runEgoBrowserNodejs,
+  type EgoBrowserRunner,
+} from './egoBrowserSync.js'
 import { MediaStationError } from './errors.js'
 
 const RESULT_START = '===WECHAT_MP_SYNC_RESULT==='
@@ -50,7 +54,7 @@ export interface WechatSyncRawPayload {
   readonly accountDaily?: readonly AnalyticsAccountDailyInput[]
 }
 
-export type WechatSyncRunner = (script: string, timeoutMs: number, signal?: AbortSignal) => Promise<string>
+export type WechatSyncRunner = EgoBrowserRunner
 
 export interface WechatSyncServiceOptions {
   readonly analytics: AnalyticsStore
@@ -92,25 +96,7 @@ export function parseTendencySeries(
 }
 
 export function parseWechatSyncOutput(stdout: string): WechatSyncRawPayload {
-  const startIdx = stdout.lastIndexOf(RESULT_START)
-  const endIdx = stdout.indexOf(RESULT_END, startIdx === -1 ? 0 : startIdx + RESULT_START.length)
-  if (startIdx === -1 || endIdx === -1) {
-    throw new MediaStationError(502, 'SYNC_RUNNER_NO_RESULT', 'ego-browser did not emit a valid sync result block')
-  }
-  const rawJson = stdout.slice(startIdx + RESULT_START.length, endIdx).trim()
-  try {
-    const parsed = JSON.parse(rawJson) as WechatSyncRawPayload
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.status !== 'string') {
-      throw new Error('Missing status')
-    }
-    return parsed
-  } catch (err) {
-    throw new MediaStationError(
-      502,
-      'SYNC_PARSE_ERROR',
-      `Failed to parse ego-browser sync JSON: ${err instanceof Error ? err.message : String(err)}`,
-    )
-  }
+  return parseMarkedJsonOutput<WechatSyncRawPayload>(stdout, RESULT_START, RESULT_END)
 }
 
 export function buildWechatSyncScript(plan: WechatSyncPlan): string {
@@ -345,70 +331,6 @@ try {
 `;
 }
 
-function runEgoBrowserNodejs(script: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    if (signal?.aborted) {
-      rejectPromise(new MediaStationError(499, 'SYNC_ABORTED', 'WeChat sync aborted during shutdown'))
-      return
-    }
-    const child = spawn('ego-browser', ['nodejs'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-
-    const cleanup = () => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-    }
-
-    const onAbort = () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.kill('SIGTERM')
-      rejectPromise(new MediaStationError(499, 'SYNC_ABORTED', 'WeChat sync aborted during shutdown'))
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      signal?.removeEventListener('abort', onAbort)
-      child.kill('SIGTERM')
-      rejectPromise(new MediaStationError(504, 'SYNC_TIMEOUT', `ego-browser sync timed out after ${timeoutMs}ms`))
-    }, timeoutMs)
-
-    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
-    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
-    child.on('error', (err) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      rejectPromise(new MediaStationError(502, 'SYNC_EXEC_ERROR', `Failed to spawn ego-browser: ${err.message}`))
-    })
-    child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      const combined = `${stdout}\n${stderr}`
-      if (code !== 0 && !combined.includes(RESULT_START)) {
-        rejectPromise(new MediaStationError(
-          502,
-          'SYNC_EXIT_ERROR',
-          stderr.trim().slice(-600) || `ego-browser exited with code ${String(code)}`,
-        ))
-        return
-      }
-      resolvePromise(combined)
-    })
-
-    child.stdin.write(script)
-    child.stdin.end()
-  })
-}
-
 export class WechatSyncService {
   private readonly analytics: AnalyticsStore
   private readonly runner: WechatSyncRunner
@@ -422,7 +344,7 @@ export class WechatSyncService {
 
   constructor(options: WechatSyncServiceOptions) {
     this.analytics = options.analytics
-    this.runner = options.runner ?? runEgoBrowserNodejs
+    this.runner = options.runner ?? ((script, timeoutMs, signal) => runEgoBrowserNodejs(script, timeoutMs, signal, RESULT_START))
     this.now = options.now ?? (() => options.analytics.getNow())
     this.logger = options.logger
     if (options.autoStartTimer) {
@@ -446,29 +368,14 @@ export class WechatSyncService {
   }
 
   getStatus(): AnalyticsSyncStateView {
-    const rawStatus = this.analytics.getSyncMeta('syncStatus') as AnalyticsSyncStatus | null
-    const status: AnalyticsSyncStatus = this.syncInFlight
-      ? 'running'
-      : (rawStatus === 'auth_expired' || rawStatus === 'error' ? rawStatus : 'idle')
-    const summaryRaw = this.analytics.getSyncMeta('lastSyncSummary')
-    let lastSummary: AnalyticsSyncSummary | null = null
-    if (summaryRaw) {
-      try {
-        lastSummary = JSON.parse(summaryRaw) as AnalyticsSyncSummary
-      } catch {
-      }
-    }
+    const platformState = readSyncPlatformState(this.analytics, '', this.syncInFlight)
     const hourMeta = this.analytics.getSyncMeta('autoSyncHour')
     const minuteMeta = this.analytics.getSyncMeta('autoSyncMinute')
     const hourRaw = hourMeta === null || hourMeta === '' ? Number.NaN : Number(hourMeta)
     const minuteRaw = minuteMeta === null || minuteMeta === '' ? Number.NaN : Number(minuteMeta)
 
     return {
-      status,
-      lastSyncedAt: this.analytics.getSyncMeta('lastSyncedAt'),
-      lastErrorCode: this.analytics.getSyncMeta('lastErrorCode'),
-      lastErrorMessage: this.analytics.getSyncMeta('lastErrorMessage'),
-      lastSummary,
+      ...platformState,
       autoSyncEnabled: this.analytics.getSyncMeta('autoSyncEnabled') === '1',
       autoSyncHour: Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : 8,
       autoSyncMinute: Number.isInteger(minuteRaw) && minuteRaw >= 0 && minuteRaw <= 59 ? minuteRaw : 30,
@@ -632,13 +539,13 @@ export class WechatSyncService {
     }
   }
 
-  async runAutoSyncTickIfDue(): Promise<boolean> {
+  async runAutoSyncTickIfDue(todayOverride?: string): Promise<boolean> {
     const state = this.getStatus()
     if (!state.autoSyncEnabled) return false
     if (state.status === 'auth_expired' || this.activeSync !== null) return false
 
     const now = this.now()
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const today = todayOverride ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
     if (state.lastAutoSyncDate === today) return false
 
     const currentMinutes = now.getHours() * 60 + now.getMinutes()

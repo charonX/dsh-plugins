@@ -101,7 +101,8 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
   const [comments, setComments] = useState<AnalyticsCommentRecord[]>([])
   const [reviews, setReviews] = useState<AnalyticsReviewInfo[]>([])
   const [syncState, setSyncState] = useState<AnalyticsSyncStateView | null>(null)
-  const [syncing, setSyncing] = useState(false)
+  const [syncingWechat, setSyncingWechat] = useState(false)
+  const [syncingXhs, setSyncingXhs] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -160,10 +161,28 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
   }, [props])
 
   const handleSyncWechat = async (forceFull = false): Promise<void> => {
-    setSyncing(true)
+    setSyncingWechat(true)
     try {
       const res = await mediaApi.syncWechatAnalytics(forceFull)
-      setSyncState(res.syncState)
+      setSyncState((prev) => ({
+        ...res.syncState,
+        platforms: {
+          wechat: {
+            status: res.syncState.status,
+            lastSyncedAt: res.syncState.lastSyncedAt,
+            lastErrorCode: res.syncState.lastErrorCode,
+            lastErrorMessage: res.syncState.lastErrorMessage,
+            lastSummary: res.syncState.lastSummary,
+          },
+          xiaohongshu: res.syncState.platforms?.xiaohongshu ?? prev?.platforms?.xiaohongshu ?? {
+            status: 'idle',
+            lastSyncedAt: null,
+            lastErrorCode: null,
+            lastErrorMessage: null,
+            lastSummary: null,
+          },
+        },
+      }))
       if (res.syncState.status === 'auth_expired') {
         props.onNotify(res.syncState.lastErrorMessage || props.t('analyticsAuthExpiredTitle'), 'error')
         return
@@ -172,7 +191,7 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
       const s = res.summary
       if (s) {
         props.onNotify(
-          `同步完成：更新 ${s.importedArticles} 篇，跳过 ${s.skippedFrozen} 篇冻结历史，新增 ${s.importedComments} 条留言`,
+          `公众号同步完成：更新 ${s.importedArticles} 篇，跳过 ${s.skippedFrozen} 篇冻结历史，新增 ${s.importedComments} 条留言`,
         )
       }
     } catch (err) {
@@ -180,7 +199,57 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
       if (st) setSyncState(st)
       props.onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
-      setSyncing(false)
+      setSyncingWechat(false)
+    }
+  }
+
+  const handleSyncXhs = async (forceFull = false): Promise<void> => {
+    setSyncingXhs(true)
+    try {
+      const res = await mediaApi.syncXiaohongshuAnalytics(forceFull)
+      const xhsSummary = res.syncState
+      setSyncState((prev) => ({
+        status: prev?.status ?? 'idle',
+        lastSyncedAt: prev?.lastSyncedAt ?? null,
+        lastErrorCode: prev?.lastErrorCode ?? null,
+        lastErrorMessage: prev?.lastErrorMessage ?? null,
+        lastSummary: prev?.lastSummary ?? null,
+        autoSyncEnabled: xhsSummary.autoSyncEnabled,
+        autoSyncHour: xhsSummary.autoSyncHour,
+        autoSyncMinute: xhsSummary.autoSyncMinute,
+        lastAutoSyncDate: prev?.lastAutoSyncDate ?? null,
+        platforms: {
+          wechat: prev?.platforms?.wechat ?? {
+            status: prev?.status ?? 'idle',
+            lastSyncedAt: prev?.lastSyncedAt ?? null,
+            lastErrorCode: prev?.lastErrorCode ?? null,
+            lastErrorMessage: prev?.lastErrorMessage ?? null,
+            lastSummary: prev?.lastSummary ?? null,
+          },
+          xiaohongshu: {
+            status: xhsSummary.status,
+            lastSyncedAt: xhsSummary.lastSyncedAt,
+            lastErrorCode: xhsSummary.lastErrorCode,
+            lastErrorMessage: xhsSummary.lastErrorMessage,
+            lastSummary: xhsSummary.lastSummary,
+          },
+        },
+      }))
+      if (xhsSummary.status === 'auth_expired') {
+        props.onNotify(xhsSummary.lastErrorMessage || props.t('analyticsXhsAuthExpiredTitle'), 'error')
+        return
+      }
+      await loadData()
+      const s = res.summary
+      if (s) {
+        props.onNotify(`小红书同步完成：更新 ${s.importedArticles} 篇笔记，跳过 ${s.skippedFrozen} 篇冻结历史`)
+      }
+    } catch (err) {
+      const st = await mediaApi.getAnalyticsSyncStatus().catch(() => null)
+      if (st) setSyncState(st)
+      props.onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSyncingXhs(false)
     }
   }
 
@@ -196,6 +265,7 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
       autoSyncHour: cur?.autoSyncHour ?? 8,
       autoSyncMinute: cur?.autoSyncMinute ?? 30,
       lastAutoSyncDate: cur?.lastAutoSyncDate ?? null,
+      platforms: cur?.platforms,
     }))
     try {
       const next = await mediaApi.updateAnalyticsSyncConfig({ autoSyncEnabled: enabled })
@@ -415,7 +485,10 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
     )
   }
 
-  const isPlannedPlatform = platform === 'xiaohongshu' || platform === 'wechat-tuwen'
+  const isPlannedPlatform = platform === 'wechat-tuwen'
+  const isXhsView = platform === 'xiaohongshu'
+  const wechatSyncState = syncState?.platforms?.wechat ?? syncState
+  const xhsSyncState = syncState?.platforms?.xiaohongshu ?? null
   const articles = snapshot?.articles ?? []
   const drawerComments = useMemo(() => {
     if (!selectedDetail) return []
@@ -435,7 +508,7 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               {props.t('platformWechat')}
             </button>
             <button type="button" onClick={() => setPlatform('xiaohongshu')} style={segBtn(platform === 'xiaohongshu')}>
-              {props.t('analyticsPlatformPlanned', { platform: props.t('platformXiaohongshu') })}
+              {props.t('platformXiaohongshu')}
             </button>
             <button type="button" onClick={() => setPlatform('wechat-tuwen')} style={segBtn(platform === 'wechat-tuwen')}>
               {props.t('analyticsPlatformPlanned', { platform: props.t('platformWechatTuwen') })}
@@ -458,14 +531,26 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               每日 {String(syncState.autoSyncHour).padStart(2, '0')}:{String(syncState.autoSyncMinute).padStart(2, '0')} 自动同步
             </span>
           )}
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSyncWechat(false)}
-            style={secondaryBtnStyle}
-          >
-            {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
-          </button>
+          {(platform === 'all' || platform === 'wechat') && (
+            <button
+              type="button"
+              disabled={syncingWechat}
+              onClick={() => void handleSyncWechat(false)}
+              style={secondaryBtnStyle}
+            >
+              {syncingWechat ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
+            </button>
+          )}
+          {(platform === 'all' || platform === 'xiaohongshu') && (
+            <button
+              type="button"
+              disabled={syncingXhs}
+              onClick={() => void handleSyncXhs(false)}
+              style={secondaryBtnStyle}
+            >
+              {syncingXhs ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncXhsBtn')}
+            </button>
+          )}
           <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
             {props.t('analyticsSyncAction')}
           </button>
@@ -495,18 +580,38 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
 
       <div style={scrollAreaStyle}>
         <div style={containerMaxStyle}>
-          {syncState?.status === 'auth_expired' && (
+          {(platform === 'all' || platform === 'wechat') && wechatSyncState?.status === 'auth_expired' && (
             <div style={errorPanelStyle}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <strong>{props.t('analyticsAuthExpiredTitle')}</strong>
-                <span style={pillBaseStyle}>{syncState.lastErrorCode ?? 'SYNC_AUTH_EXPIRED'}</span>
+                <span style={pillBaseStyle}>{wechatSyncState.lastErrorCode ?? 'SYNC_AUTH_EXPIRED'}</span>
               </div>
               <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
-                {syncState.lastErrorMessage ?? '请先在 ego-browser 中扫码登录 mp.weixin.qq.com 后点重试，本地历史数据不受影响。'}
+                {wechatSyncState.lastErrorMessage ?? '请先在 ego-browser 中扫码登录 mp.weixin.qq.com 后点重试，本地历史数据不受影响。'}
               </span>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" disabled={syncing} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
-                  {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsRetrySyncBtn')}
+                <button type="button" disabled={syncingWechat} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
+                  {syncingWechat ? props.t('analyticsSyncingBtn') : props.t('analyticsRetrySyncBtn')}
+                </button>
+                <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
+                  {props.t('analyticsSyncAction')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(platform === 'all' || platform === 'xiaohongshu') && xhsSyncState?.status === 'auth_expired' && (
+            <div style={errorPanelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <strong>{props.t('analyticsXhsAuthExpiredTitle')}</strong>
+                <span style={pillBaseStyle}>{xhsSyncState.lastErrorCode ?? 'XHS_AUTH_EXPIRED'}</span>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
+                {xhsSyncState.lastErrorMessage ?? '请先在 ego-browser 中扫码登录 creator.xiaohongshu.com 后点重试，本地历史数据不受影响。'}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" disabled={syncingXhs} onClick={() => void handleSyncXhs(false)} style={primaryBtnStyle}>
+                  {syncingXhs ? props.t('analyticsSyncingBtn') : props.t('analyticsRetrySyncBtn')}
                 </button>
                 <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
                   {props.t('analyticsSyncAction')}
@@ -526,7 +631,7 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
           {isPlannedPlatform && articles.length === 0 && subTab === 'overview' ? (
             <div style={emptyPanelStyle}>
               <span style={brandPillStyle}>多平台 Adapter 预留槽位</span>
-              <strong>{platform === 'xiaohongshu' ? props.t('platformXiaohongshu') : props.t('platformWechatTuwen')}暂未接入</strong>
+              <strong>{props.t('platformWechatTuwen')}暂未接入</strong>
               <span style={{ color: 'var(--dsw-alias-label-secondary)' }}>
                 统一复盘模型与能力声明矩阵已就绪；你也可以先通过「同步 / 导入数据」以 JSON/CSV 方式导入该平台数据验证展示效果。
               </span>
@@ -607,12 +712,28 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
           ) : articles.length === 0 ? (
             <div style={emptyPanelStyle}>
               <span style={pillBaseStyle}>首次使用引导</span>
-              <strong style={{ fontSize: 15 }}>{props.t('analyticsEmptyTitle')}</strong>
-              <span style={{ color: 'var(--dsw-alias-label-secondary)' }}>{props.t('analyticsEmptyHint')}</span>
+              <strong style={{ fontSize: 15 }}>
+                {isXhsView ? props.t('analyticsXhsEmptyTitle') : props.t('analyticsEmptyTitle')}
+              </strong>
+              <span style={{ color: 'var(--dsw-alias-label-secondary)' }}>
+                {isXhsView ? props.t('analyticsXhsEmptyHint') : props.t('analyticsEmptyHint')}
+              </span>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" disabled={syncing} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
-                  {syncing ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
-                </button>
+                {!isXhsView && (
+                  <button type="button" disabled={syncingWechat} onClick={() => void handleSyncWechat(false)} style={primaryBtnStyle}>
+                    {syncingWechat ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncWechatBtn')}
+                  </button>
+                )}
+                {(isXhsView || platform === 'all') && (
+                  <button
+                    type="button"
+                    disabled={syncingXhs}
+                    onClick={() => void handleSyncXhs(false)}
+                    style={isXhsView ? primaryBtnStyle : secondaryBtnStyle}
+                  >
+                    {syncingXhs ? props.t('analyticsSyncingBtn') : props.t('analyticsSyncXhsBtn')}
+                  </button>
+                )}
                 <button type="button" onClick={() => setShowImportModal(true)} style={secondaryBtnStyle}>
                   {props.t('analyticsSyncAction')}
                 </button>
@@ -621,18 +742,50 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
           ) : (
             <>
               <div style={kpiGridStyle}>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>{props.t('analyticsKpiReads')}</span>
-                  <span style={kpiValueStyle}>{snapshot!.kpis.totalReads.toLocaleString()}</span>
-                  <span style={kpiSubStyle}>{snapshot!.kpis.totalArticles} 篇文章统计</span>
-                </div>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>{props.t('analyticsKpiCompletion')}</span>
-                  <span style={kpiValueStyle}>
-                    {snapshot!.kpis.avgCompletionRate !== null ? `${snapshot!.kpis.avgCompletionRate}%` : '—'}
-                  </span>
-                  <span style={kpiSubStyle}>按含读完率字段的可用样本均值</span>
-                </div>
+                {isXhsView ? (
+                  <>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>{props.t('analyticsKpiImpressions')}</span>
+                      <span style={kpiValueStyle}>
+                        {snapshot!.kpis.totalImpressions !== null && snapshot!.kpis.totalImpressions !== undefined
+                          ? snapshot!.kpis.totalImpressions.toLocaleString()
+                          : '—'}
+                      </span>
+                      <span style={kpiSubStyle}>{snapshot!.kpis.totalArticles} 篇笔记统计</span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>{props.t('analyticsKpiViews')}</span>
+                      <span style={kpiValueStyle}>{snapshot!.kpis.totalReads.toLocaleString()}</span>
+                      <span style={kpiSubStyle}>
+                        收藏 {snapshot!.kpis.totalFavorites} · 点赞 {snapshot!.kpis.totalLikes}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>{props.t('analyticsKpiCoverClickRate')}</span>
+                      <span style={kpiValueStyle}>
+                        {snapshot!.kpis.avgCoverClickRate !== null && snapshot!.kpis.avgCoverClickRate !== undefined
+                          ? `${snapshot!.kpis.avgCoverClickRate}%`
+                          : '—'}
+                      </span>
+                      <span style={kpiSubStyle}>按含封面点击率的可用样本均值</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>{props.t('analyticsKpiReads')}</span>
+                      <span style={kpiValueStyle}>{snapshot!.kpis.totalReads.toLocaleString()}</span>
+                      <span style={kpiSubStyle}>{snapshot!.kpis.totalArticles} 篇文章统计</span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>{props.t('analyticsKpiCompletion')}</span>
+                      <span style={kpiValueStyle}>
+                        {snapshot!.kpis.avgCompletionRate !== null ? `${snapshot!.kpis.avgCompletionRate}%` : '—'}
+                      </span>
+                      <span style={kpiSubStyle}>按含读完率字段的可用样本均值</span>
+                    </div>
+                  </>
+                )}
                 <div style={kpiCardStyle}>
                   <span style={kpiLabelStyle}>{props.t('analyticsKpiFollows')}</span>
                   <span style={{ ...kpiValueStyle, color: 'var(--dsw-alias-state-success-primary)' }}>
@@ -715,13 +868,21 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
                   <table style={tableStyle}>
                     <thead>
                       <tr>
-                        <th style={thStyle}>文章标题与底稿关联</th>
+                        <th style={thStyle}>{isXhsView ? '笔记标题与底稿关联' : '文章标题与底稿关联'}</th>
                         <th style={thNumStyle}>发布时间</th>
-                        <th style={thNumStyle}>阅读</th>
-                        <th style={thNumStyle}>读完率</th>
+                        {isXhsView && <th style={thNumStyle}>曝光</th>}
+                        <th style={thNumStyle}>{isXhsView ? '观看' : '阅读'}</th>
+                        {isXhsView ? (
+                          <>
+                            <th style={thNumStyle}>封面点击率</th>
+                            <th style={thNumStyle}>人均时长</th>
+                          </>
+                        ) : (
+                          <th style={thNumStyle}>读完率</th>
+                        )}
                         <th style={thNumStyle}>转发</th>
                         <th style={thNumStyle}>赞/藏</th>
-                        <th style={thNumStyle}>留言</th>
+                        <th style={thNumStyle}>{isXhsView ? '评论' : '留言'}</th>
                         <th style={thNumStyle}>操作</th>
                       </tr>
                     </thead>
@@ -757,8 +918,18 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
                             </div>
                           </td>
                           <td style={tdNumStyle}>{art.publishedAt}</td>
+                          {isXhsView && (
+                            <td style={tdNumStyle}>{art.impressions !== null && art.impressions !== undefined ? art.impressions : '—'}</td>
+                          )}
                           <td style={tdNumStyle}><strong>{art.reads}</strong></td>
-                          <td style={tdNumStyle}>{art.completionRate !== null ? `${art.completionRate}%` : '—'}</td>
+                          {isXhsView ? (
+                            <>
+                              <td style={tdNumStyle}>{art.coverClickRate !== null && art.coverClickRate !== undefined ? `${art.coverClickRate}%` : '—'}</td>
+                              <td style={tdNumStyle}>{art.avgReadSeconds !== null ? `${art.avgReadSeconds}s` : '—'}</td>
+                            </>
+                          ) : (
+                            <td style={tdNumStyle}>{art.completionRate !== null ? `${art.completionRate}%` : '—'}</td>
+                          )}
                           <td style={tdNumStyle}>{art.shares}</td>
                           <td style={tdNumStyle}>{art.likes} / {art.favorites}</td>
                           <td style={tdNumStyle}><span style={brandPillStyle}>{art.commentsCount}</span></td>
@@ -839,30 +1010,63 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               </div>
 
               <div style={kpiGridStyle}>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>阅读次数 / 人数</span>
-                  <span style={{ ...kpiValueStyle, fontSize: 16 }}>
-                    {selectedDetail.article.reads} / {selectedDetail.article.readUsers ?? '—'}
-                  </span>
-                </div>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>读完率</span>
-                  <span style={{ ...kpiValueStyle, fontSize: 16 }}>
-                    {selectedDetail.article.completionRate !== null ? `${selectedDetail.article.completionRate}%` : '—'}
-                  </span>
-                </div>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>转发 / 收藏</span>
-                  <span style={{ ...kpiValueStyle, fontSize: 16 }}>
-                    {selectedDetail.article.shares} / {selectedDetail.article.favorites}
-                  </span>
-                </div>
-                <div style={kpiCardStyle}>
-                  <span style={kpiLabelStyle}>净增关注</span>
-                  <span style={{ ...kpiValueStyle, fontSize: 16, color: 'var(--dsw-alias-state-success-primary)' }}>
-                    +{selectedDetail.article.netFollows}
-                  </span>
-                </div>
+                {selectedDetail.article.platform === 'xiaohongshu' ? (
+                  <>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>曝光 / 观看</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.impressions ?? '—'} / {selectedDetail.article.reads}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>封面点击率</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.coverClickRate !== null && selectedDetail.article.coverClickRate !== undefined
+                          ? `${selectedDetail.article.coverClickRate}%`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>人均观看时长</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.avgReadSeconds !== null ? `${selectedDetail.article.avgReadSeconds}s` : '—'}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>赞 / 藏 / 涨粉</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16, color: 'var(--dsw-alias-state-success-primary)' }}>
+                        {selectedDetail.article.likes} / {selectedDetail.article.favorites} / +{selectedDetail.article.netFollows}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>阅读次数 / 人数</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.reads} / {selectedDetail.article.readUsers ?? '—'}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>读完率</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.completionRate !== null ? `${selectedDetail.article.completionRate}%` : '—'}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>转发 / 收藏</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16 }}>
+                        {selectedDetail.article.shares} / {selectedDetail.article.favorites}
+                      </span>
+                    </div>
+                    <div style={kpiCardStyle}>
+                      <span style={kpiLabelStyle}>净增关注</span>
+                      <span style={{ ...kpiValueStyle, fontSize: 16, color: 'var(--dsw-alias-state-success-primary)' }}>
+                        +{selectedDetail.article.netFollows}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {selectedDetail.article.readSources && selectedDetail.article.readSources.length > 0 ? (
@@ -920,11 +1124,15 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
         >
           <div style={modalCardStyle} role="dialog" aria-modal="true" aria-label={props.t('analyticsSyncAction')}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 15 }}>同步 / 导入公众号复盘数据</strong>
+              <strong style={{ fontSize: 15 }}>
+                {isXhsView ? '同步 / 导入小红书复盘数据' : '同步 / 导入复盘数据'}
+              </strong>
               <button type="button" onClick={() => setShowImportModal(false)} style={miniBtnStyle}>{props.t('close')}</button>
             </div>
             <div style={degradedBoxStyle}>
-              自动同步默认通过本机 <code>ego-browser</code> 只读抓取已登录的 <code>mp.weixin.qq.com</code> 后台并按 30 天窗口与留言游标增量更新；也可在此粘贴 CSV / JSON 作为兜底导入。
+              {isXhsView
+                ? <>自动同步通过本机 <code>ego-browser</code> 只读捕获已登录的 <code>creator.xiaohongshu.com</code> 接口响应（含曝光、观看、封面点击率、人均观看时长、观众来源与涨粉）；也可在此粘贴 CSV / JSON 作为兜底导入。</>
+                : <>自动同步默认通过本机 <code>ego-browser</code> 只读抓取已登录的 <code>mp.weixin.qq.com</code> 与 <code>creator.xiaohongshu.com</code> 后台并按 30 天窗口增量更新；也可在此粘贴 CSV / JSON 作为兜底导入。</>}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
               <input
@@ -934,18 +1142,32 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               />
               <span>{props.t('analyticsAutoSyncLabel')}</span>
             </label>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => {
-                  setShowImportModal(false)
-                  void handleSyncWechat(true)
-                }}
-                style={secondaryBtnStyle}
-              >
-                全量刷新公众号（忽略冻结与游标）
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {isXhsView ? (
+                <button
+                  type="button"
+                  disabled={syncingXhs}
+                  onClick={() => {
+                    setShowImportModal(false)
+                    void handleSyncXhs(true)
+                  }}
+                  style={secondaryBtnStyle}
+                >
+                  全量刷新小红书（忽略冻结）
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={syncingWechat}
+                  onClick={() => {
+                    setShowImportModal(false)
+                    void handleSyncWechat(true)
+                  }}
+                  style={secondaryBtnStyle}
+                >
+                  全量刷新公众号（忽略冻结与游标）
+                </button>
+              )}
               <select
                 value={importFormat}
                 onChange={(e) => setImportFormat(e.target.value as ImportFormat)}
@@ -962,7 +1184,9 @@ export function AnalyticsWorkspace(props: AnalyticsWorkspaceProps): ReactElement
               onChange={(e) => setImportRawText(e.target.value)}
               placeholder={importFormat === 'json'
                 ? '{"articles":[...],"comments":[...]}'
-                : '标题,发布时间,阅读次数,读完率,转发次数,点赞数,收藏数,留言数,净增关注\n"文章标题","2026-12-21 08:30",645,71.5%,58,39,84,11,21'}
+                : isXhsView
+                  ? '笔记标题,笔记首发时间,曝光,观看,封面点击率,点赞,评论,收藏,涨粉,分享,人均观看时长\n"笔记标题","2026-12-24 15:01",262,25,8.80%,1,1,0,0,0,8s'
+                  : '标题,发布时间,阅读次数,读完率,转发次数,点赞数,收藏数,留言数,净增关注\n"文章标题","2026-12-21 08:30",645,71.5%,58,39,84,11,21'}
               style={textareaStyle}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
