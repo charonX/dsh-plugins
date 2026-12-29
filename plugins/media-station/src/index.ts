@@ -36,7 +36,31 @@ export const name = LOCALE_NAMESPACE
 export const inject = ['webServer']
 
 function collectWorkspacePaths(ctx: Context): string[] {
-  return ctx.get('workspaceRegistry')?.list().map((workspace) => workspace.path) ?? []
+  const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
+  const paths: string[] = []
+  for (const workspace of workspaces) {
+    const candidate = (workspace as { readonly path?: unknown } | null | undefined)?.path
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      paths.push(candidate)
+    }
+  }
+  return paths
+}
+
+function collectAncestorCandidates(roots: readonly string[], maxDepth: number): string[] {
+  const candidates: string[] = []
+  for (const root of roots) {
+    if (typeof root !== 'string' || root.trim() === '') continue
+    let current = resolve(root)
+    candidates.push(current)
+    for (let depth = 0; depth < maxDepth; depth += 1) {
+      const parent = resolve(current, '..')
+      if (parent === current) break
+      current = parent
+      candidates.push(current)
+    }
+  }
+  return candidates
 }
 
 export function resolveAgentSessionCwd(ctx: Context, sessionId: string): string | null {
@@ -45,16 +69,15 @@ export function resolveAgentSessionCwd(ctx: Context, sessionId: string): string 
   return typeof cwd === 'string' && cwd !== '' ? cwd : null
 }
 
-function detectHomeReposRoot(ctx: Context): string | null {
+function detectHomeReposRoot(ctx: Context, extraRoots: readonly (string | undefined)[] = []): string | null {
   const workspaceRoots = collectWorkspacePaths(ctx)
+  const configuredRoots = extraRoots
+    .filter((root): root is string => typeof root === 'string' && root.trim() !== '')
+    .map((root) => expandHomePath(root))
   const candidates = [
-    ...workspaceRoots,
-    ...workspaceRoots.map((d) => resolve(d, '..')),
-    ...workspaceRoots.map((d) => resolve(d, '../..')),
-    process.cwd(),
-    resolve(process.cwd(), '..'),
-    resolve(process.cwd(), '../..'),
-    resolve(process.cwd(), '../../..'),
+    ...collectAncestorCandidates(workspaceRoots, 2),
+    ...collectAncestorCandidates([process.cwd()], 3),
+    ...collectAncestorCandidates(configuredRoots, 4),
   ]
   for (const dir of candidates) {
     if (existsSync(join(dir, 'repos', 'knowledge')) || existsSync(join(dir, 'skills', 'dbs'))) {
@@ -80,7 +103,7 @@ export function resolveDefaultPaths(ctx: Context, config: ConfigShape, dshHome: 
   dbsSkillsDir: string
   extraAssetDirs: string[]
 } {
-  const homeRoot = detectHomeReposRoot(ctx)
+  const homeRoot = detectHomeReposRoot(ctx, [config.vaultDir, config.draftsDir, config.dbsSkillsDir])
   const explicitDraftsDir = config.draftsDir ? expandHomePath(config.draftsDir) : null
   const derivedFromDrafts = explicitDraftsDir ? deriveVaultFromDraftsDir(explicitDraftsDir) : null
   const homeKnowledgeDir = homeRoot && existsSync(join(homeRoot, 'repos', 'knowledge'))
@@ -118,9 +141,11 @@ export function apply(ctx: Context, config: ConfigShape = {}): void {
     ? expandHomePath(config.statePath)
     : join(dshHome, 'media-station', 'settings.json')
   const defaults = resolveDefaultPaths(ctx, config, dshHome)
-  const getHomeRoot = (): string | null => detectHomeReposRoot(ctx)
-
   const settings = new SettingsStore(statePath, defaults)
+  const getHomeRoot = (): string | null => {
+    const current = settings.getRaw()
+    return detectHomeReposRoot(ctx, [current.vaultDir, current.draftsDir, current.dbsSkillsDir])
+  }
   const articles = new ArticleStore({
     getDraftsDir: () => settings.getRaw().draftsDir,
     getExtraAssetDirs: () => settings.getRaw().extraAssetDirs,
