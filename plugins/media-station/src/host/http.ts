@@ -20,6 +20,7 @@ import { validateCards } from '../styles/cardsValidate.js'
 import type { StyleStore } from '../styles/styleStore.js'
 import { validateWechatHtml } from '../styles/wechatValidate.js'
 import type { AnalyticsStore } from './analyticsStore.js'
+import type { AigcDetectionService } from './aigc.js'
 import type { ArticleStore } from './articles.js'
 import { MediaStationError } from './errors.js'
 import type { ImageGenService } from './images.js'
@@ -36,6 +37,7 @@ export interface HttpDeps {
   readonly articles: ArticleStore
   readonly topics: TopicStore
   readonly analytics?: AnalyticsStore
+  readonly aigc?: AigcDetectionService
   readonly wechatSync?: WechatSyncService
   readonly vault?: VaultService
   readonly styles?: StyleStore
@@ -619,6 +621,18 @@ async function dispatch(
       return
     }
 
+    if (sub === 'aigc' && item === 'detect' && segments.length === 5) {
+      requireMethod(method, ['POST'])
+      if (!deps.aigc) {
+        throw new MediaStationError(503, 'AIGC_NOT_CONFIGURED', 'AIGC detection service is not configured')
+      }
+      const bundle = deps.articles.ensureBundleDirectory(id)
+      const article = deps.articles.getArticle(bundle.slug)
+      const report = await deps.aigc.detect(article.content)
+      sendJson(response, 200, deps.articles.saveAigcCheck(bundle.slug, report))
+      return
+    }
+
     if (sub === 'snapshots' && segments.length === 4) {
       requireMethod(method, ['POST'])
       const body = await readJsonObject(request)
@@ -666,11 +680,12 @@ async function dispatch(
       if (channel !== 'wechat' && channel !== 'xiaohongshu' && channel !== 'wechat-tuwen') {
         throw new MediaStationError(400, 'INVALID_PLATFORM', 'Invalid channel')
       }
+      const targetChannel = channel === 'wechat-tuwen' ? 'xiaohongshu' : channel
       if (body.confirm === true) {
         const styleId = optString(body, 'styleId')
         const paletteId = optString(body, 'paletteId')
         const styles = deps.styles?.listStyles() ?? []
-        const currentPlan = deps.articles.getArticle(id).publishPrep[channel].plan
+        const currentPlan = deps.articles.getArticle(id).publishPrep[targetChannel].plan
         const effectiveStyleId = styleId !== undefined && styleId.trim() !== '' ? styleId : (currentPlan?.styleId ?? '')
         const effectivePaletteId = paletteId !== undefined && paletteId.trim() !== ''
           ? paletteId
@@ -680,14 +695,14 @@ async function dispatch(
           if (style === undefined) {
             throw new MediaStationError(400, 'STYLE_NOT_FOUND', `Style "${effectiveStyleId}" not found`)
           }
-          if (channel === 'wechat' ? !style.hasWechat : !style.hasCards) {
-            throw new MediaStationError(400, 'STYLE_NOT_SUPPORTED', `Style "${effectiveStyleId}" does not support ${channel}`)
+          if (targetChannel === 'wechat' ? !style.hasWechat : !style.hasCards) {
+            throw new MediaStationError(400, 'STYLE_NOT_SUPPORTED', `Style "${effectiveStyleId}" does not support ${targetChannel}`)
           }
           if (effectivePaletteId !== '' && !style.palettes.some((item) => item.id === effectivePaletteId)) {
             throw new MediaStationError(400, 'PALETTE_NOT_FOUND', `Palette "${effectivePaletteId}" not found in style "${effectiveStyleId}"`)
           }
         }
-        const updated = deps.articles.confirmPublishPlan(id, channel, { styleId, paletteId })
+        const updated = deps.articles.confirmPublishPlan(id, targetChannel, { styleId, paletteId })
         sendJson(response, 200, updated)
         return
       }
@@ -696,7 +711,7 @@ async function dispatch(
         throw new MediaStationError(400, 'INVALID_FIELD', '"brief" must be an object')
       }
       const brief = rawBrief as Record<string, unknown>
-      const updated = deps.articles.savePublishBrief(id, channel, {
+      const updated = deps.articles.savePublishBrief(id, targetChannel, {
         audience: optString(brief, 'audience') ?? '',
         goal: optString(brief, 'goal') ?? '',
         length: optString(brief, 'length') ?? '',

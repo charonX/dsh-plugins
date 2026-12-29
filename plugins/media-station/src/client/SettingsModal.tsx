@@ -5,11 +5,13 @@ import type {
   MediaStationSettingsPatch,
   MediaStationSettingsView,
 } from '../shared/api.ts'
+import type { Translate } from './locales.ts'
 
 export interface SettingsModalProps {
   readonly settings: MediaStationSettingsView
   readonly onSave: (patch: MediaStationSettingsPatch) => Promise<void>
   readonly onClose: () => void
+  readonly t: Translate
 }
 
 export function SettingsModal(props: SettingsModalProps): ReactElement {
@@ -17,6 +19,11 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
   const [draftsDir, setDraftsDir] = useState(props.settings.draftsDir)
   const [dbsSkillsDir, setDbsSkillsDir] = useState(props.settings.dbsSkillsDir)
   const [extraDirsText, setExtraDirsText] = useState(props.settings.extraAssetDirs.join('\n'))
+
+  const [aigcBaseUrl, setAigcBaseUrl] = useState(props.settings.aigc.baseUrl)
+  const [aigcApiKeyEnv, setAigcApiKeyEnv] = useState(props.settings.aigc.apiKeyEnv)
+  const [aigcApiKeyInput, setAigcApiKeyInput] = useState('')
+  const [clearAigcStoredKey, setClearAigcStoredKey] = useState(false)
 
   const [imgEnabled, setImgEnabled] = useState(props.settings.imageGen.enabled)
   const [imgProvider, setImgProvider] = useState<ImageGenProvider>(props.settings.imageGen.provider)
@@ -41,6 +48,15 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean),
+        aigc: {
+          baseUrl: aigcBaseUrl.trim(),
+          apiKeyEnv: aigcApiKeyEnv.trim(),
+          ...(clearAigcStoredKey
+            ? { apiKey: null }
+            : aigcApiKeyInput.trim() !== ''
+              ? { apiKey: aigcApiKeyInput.trim() }
+              : {}),
+        },
         imageGen: {
           enabled: imgEnabled,
           provider: imgProvider,
@@ -69,7 +85,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
       <div style={modalStyle}>
         <div style={headerStyle}>
           <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-            工作台与生图配置
+            工作台配置
           </span>
           <button type="button" onClick={props.onClose} style={ghostBtnStyle}>
             关闭
@@ -100,6 +116,67 @@ export function SettingsModal(props: SettingsModalProps): ReactElement {
                 style={{ ...inputStyle, resize: 'vertical' }}
               />
             </label>
+          </div>
+
+          <div style={groupStyle}>
+            <div style={groupTitleStyle}>{props.t('aigcSettingsTitle')}</div>
+            <div style={{ fontSize: 11.5, lineHeight: 1.6, color: 'var(--dsw-alias-label-tertiary)' }}>
+              {props.t('aigcSettingsDesc')}
+            </div>
+            <label style={labelStyle}>
+              <span>{props.t('aigcSettingsBaseUrl')}</span>
+              <input
+                value={aigcBaseUrl}
+                onChange={(e) => setAigcBaseUrl(e.target.value)}
+                placeholder="https://ai-gateway.edgeone.link"
+                style={inputStyle}
+              />
+            </label>
+            <div style={twoColStyle}>
+              <label style={labelStyle}>
+                <span>{props.t('aigcSettingsEnv')}</span>
+                <input
+                  value={aigcApiKeyEnv}
+                  onChange={(e) => setAigcApiKeyEnv(e.target.value)}
+                  placeholder="MAKERS_MODELS_KEY"
+                  style={inputStyle}
+                />
+                <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' }}>
+                  {props.settings.aigc.hasEnvKey
+                    ? props.t('aigcSettingsEnvDetected')
+                    : props.t('aigcSettingsEnvMissing')}
+                </span>
+              </label>
+              <label style={labelStyle}>
+                <span>{props.t('aigcSettingsKey')}</span>
+                <input
+                  type="password"
+                  value={aigcApiKeyInput}
+                  onChange={(e) => {
+                    setAigcApiKeyInput(e.target.value)
+                    setClearAigcStoredKey(false)
+                  }}
+                  placeholder={props.settings.aigc.hasApiKey
+                    ? props.t('aigcSettingsKeyConfigured')
+                    : props.t('aigcSettingsKeyPlaceholder')}
+                  style={inputStyle}
+                />
+                {props.settings.aigc.hasApiKey && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearAigcStoredKey(true)
+                      setAigcApiKeyInput('')
+                    }}
+                    style={{ ...ghostBtnStyle, alignSelf: 'flex-start', padding: 0, color: 'var(--dsw-alias-state-error-primary)' }}
+                  >
+                    {clearAigcStoredKey
+                      ? props.t('aigcSettingsClearPending')
+                      : props.t('aigcSettingsClear')}
+                  </button>
+                )}
+              </label>
+            </div>
           </div>
 
           <div style={groupStyle}>

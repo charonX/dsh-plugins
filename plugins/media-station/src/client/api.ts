@@ -142,6 +142,12 @@ export const mediaApi = {
   migrateLegacy: (slug: string): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/migrate`, { method: 'POST', body: '{}' }),
 
+  detectAigc: (slug: string): Promise<ArticleDetail> =>
+    requestJson(`/api/articles/${encodeURIComponent(slug)}/aigc/detect`, {
+      method: 'POST',
+      body: '{}',
+    }),
+
   createSnapshot: (slug: string, label: string): Promise<ArticleDetail> =>
     requestJson(`/api/articles/${encodeURIComponent(slug)}/snapshots`, {
       method: 'POST',

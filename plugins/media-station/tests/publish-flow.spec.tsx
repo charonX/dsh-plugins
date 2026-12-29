@@ -90,6 +90,7 @@ function makeArticle(overrides: Partial<PublishPrep> = {}): ArticleDetail {
     assets: [],
     extraAssets: [],
     latestAiCheck: null,
+    latestAigcCheck: null,
     latestSkillRuns: [],
     platforms: { wechatHtml: '', wechatMeta: null, xiaohongshu: '', wechatTuwen: '' },
     cards: {
@@ -147,6 +148,8 @@ describe('PublishWorkspace clarification flow', () => {
     render(<PublishWorkspace {...makeProps(makeArticle(), { onRequestPublishPlan, onOpenDock })} />)
 
     expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    expect(screen.queryByText('platformWechatTuwen')).toBeNull()
     expect(screen.queryByRole('radiogroup', { name: 'Style packs' })).toBeNull()
 
     const generate = screen.getByRole('button', { name: 'publishFlowGeneratePlan' })
@@ -208,6 +211,56 @@ describe('PublishWorkspace clarification flow', () => {
     await waitFor(() => expect(onConfirmPublishPlan).toHaveBeenCalledWith('wechat', undefined))
     expect(await screen.findByText('publishWechatEmptyTitle')).toBeTruthy()
     expect(screen.getByText('publishFlowOutputGenerating')).toBeTruthy()
+  })
+
+  it('locks the publish workspace while the plan is being generated', async () => {
+    const onRequestPublishPlan = vi.fn(async () => true)
+    const { container } = render(
+      <PublishWorkspace
+        {...makeProps(makeArticle(), { onRequestPublishPlan })}
+      />,
+    )
+    fireEvent.change(document.getElementById('publish-flow-audience')!, { target: { value: '创作者' } })
+    fireEvent.change(document.getElementById('publish-flow-goal')!, { target: { value: '先问再写' } })
+    fireEvent.click(screen.getByRole('button', { name: 'publishFlowGeneratePlan' }))
+
+    const banner = await screen.findByRole('status')
+    expect(banner.textContent).toContain('publishFlowPlanBusyTitle')
+    expect(banner.textContent).toContain('publishFlowPlanBusyDetail')
+    expect(banner.closest('[inert]')).toBeNull()
+    expect(screen.getByText('publishFlowPlanBusyTitle').style.fontSize).toBe('15px')
+    expect(screen.getByLabelText('Select draft for publish').closest('[inert]')).not.toBeNull()
+    expect(screen.getAllByRole('tab')[0]!.closest('[inert]')).not.toBeNull()
+    expect(container.querySelectorAll('[inert]')).toHaveLength(2)
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull()
+  })
+
+  it('locks remaining actions while confirmed output is generating, then unlocks when output arrives', async () => {
+    const onConfirmPublishPlan = vi.fn(async () => true)
+    const brief = { audience: '创作者', goal: '先问再写', length: '1200 字', constraints: '' }
+    const article = makeArticle({ brief, plan })
+    const { rerender, container } = render(
+      <PublishWorkspace {...makeProps(article, { onConfirmPublishPlan })} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'publishFlowConfirmWechat' }))
+    const banner = await screen.findByRole('status')
+    expect(banner.textContent).toContain('publishFlowOutputBusyTitle')
+    expect(banner.textContent).toContain('publishFlowOutputGenerating')
+    expect(banner.closest('[inert]')).toBeNull()
+    expect(screen.getByText('publishFlowOutputBusyTitle').style.fontSize).toBe('15px')
+    expect(screen.getByLabelText('Select draft for publish').closest('[inert]')).not.toBeNull()
+    expect(screen.getAllByText('publishGenerateWechatLayout')[0]!.closest('[inert]')).not.toBeNull()
+    expect(container.querySelectorAll('[inert]')).toHaveLength(2)
+
+    const completed = makeArticle({ brief, plan: { ...plan, confirmedAt: '2026-12-21T00:02:00.000Z' } })
+    completed.platforms.wechatHtml = '<section><p><span leaf="">生成完成。</span></p></section>'
+    rerender(<PublishWorkspace {...makeProps(completed, { onConfirmPublishPlan })} />)
+
+    await waitFor(() => {
+      expect(screen.queryByText('publishFlowOutputBusyTitle')).toBeNull()
+    })
+    expect(container.querySelectorAll('[inert]')).toHaveLength(0)
   })
 
   it('lets the user swap the recommended style before confirming', async () => {
@@ -284,7 +337,7 @@ describe('PublishWorkspace clarification flow', () => {
     expect(screen.getByText('publishWechatLayoutTitle')).toBeTruthy()
     expect(screen.getByText('publishFlowMoreChannels')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /小红书 3:4 套图/ }))
+    fireEvent.click(screen.getByRole('button', { name: /platformXiaohongshuTuwen/ }))
     await waitFor(() => {
       expect(screen.getByText('publishFlowBriefTitle')).toBeTruthy()
     })
@@ -323,7 +376,7 @@ describe('PublishWorkspace clarification flow', () => {
       },
     }
     render(<PublishWorkspace {...makeProps(article)} />)
-    fireEvent.click(screen.getByRole('button', { name: /^小红书 3:4 套图/ }))
+    fireEvent.click(screen.getByRole('button', { name: /platformXiaohongshuTuwen/ }))
     await waitFor(() => {
       expect(document.querySelector('select[aria-label="Card page count"]')).not.toBeNull()
     })

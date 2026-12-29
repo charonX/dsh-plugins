@@ -7,11 +7,16 @@ import {
 import { IconMaximize } from './Icons.tsx'
 import type { Translate } from './locales.ts'
 
-export type DockTab = 'session' | 'snapshots' | 'assets'
+export type DockTab = 'session' | 'snapshots' | 'assets' | 'aigc'
 
 export interface DockTabDescriptor {
   readonly id: DockTab
   readonly label: string
+}
+
+export interface SecondaryDockPane {
+  readonly tabId: Exclude<DockTab, 'session'>
+  readonly content: ReactNode
 }
 
 export interface RightDockProps {
@@ -23,8 +28,7 @@ export interface RightDockProps {
   readonly hidden?: boolean
   readonly onClose?: () => void
   readonly sessionPane: ReactNode
-  readonly secondaryPane: ReactNode
-  readonly secondaryTabId: Exclude<DockTab, 'session'>
+  readonly secondaryPanes: readonly SecondaryDockPane[]
   readonly t: Translate
 }
 
@@ -76,9 +80,14 @@ export function RightDock(props: RightDockProps): ReactElement {
         <div style={{ ...paneStyle, display: resolvedActiveTab === 'session' ? 'flex' : 'none' }}>
           {props.sessionPane}
         </div>
-        <div style={{ ...paneStyle, display: resolvedActiveTab === props.secondaryTabId ? 'flex' : 'none' }}>
-          {props.secondaryPane}
-        </div>
+        {props.secondaryPanes.map((pane) => (
+          <div
+            key={pane.tabId}
+            style={{ ...paneStyle, display: resolvedActiveTab === pane.tabId ? 'flex' : 'none' }}
+          >
+            {pane.content}
+          </div>
+        ))}
       </div>
     </aside>
   )

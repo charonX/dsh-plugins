@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import type {
+  AigcDetectionReport,
   AiCheckReport,
   ArticleDetail,
   ArticleSummary,
@@ -303,7 +304,8 @@ export class ArticleStore {
       assetCount,
       aiCheckCount: latestCheck ? latestCheck.findings.length : 0,
       hasWechatHtml: existsSync(join(platformsDir, 'wechat.html')),
-      hasXiaohongshu: existsSync(join(platformsDir, 'xiaohongshu.md')),
+      hasXiaohongshu: existsSync(join(platformsDir, 'xiaohongshu.md'))
+        || existsSync(join(platformsDir, 'wechat-tuwen.md')),
       hasWechatTuwen: existsSync(join(platformsDir, 'wechat-tuwen.md')),
     }
   }
@@ -416,6 +418,7 @@ export class ArticleStore {
         assets: [],
         extraAssets: this.scanExtraAssets(),
         latestAiCheck: null,
+        latestAigcCheck: null,
         latestSkillRuns: [],
         platforms: {
           wechatHtml: '',
@@ -433,6 +436,7 @@ export class ArticleStore {
     const assets = this.listBundleAssets(entry.slug, entry.dirPath)
     const extraAssets = this.scanExtraAssets()
     const latestAiCheck = this.readLatestAiCheck(entry.dirPath)
+    const latestAigcCheck = this.readLatestAigcCheck(entry.dirPath)
     const latestSkillRuns = this.readSkillRuns(entry.dirPath)
     const platforms = this.readPlatforms(entry.dirPath)
     const cards = this.readCards(entry.slug, entry.dirPath)
@@ -445,6 +449,7 @@ export class ArticleStore {
       assets,
       extraAssets,
       latestAiCheck,
+      latestAigcCheck,
       latestSkillRuns,
       platforms,
       cards,
@@ -533,7 +538,8 @@ export class ArticleStore {
   ): ArticleDetail {
     const bundle = this.ensureBundle(slug)
     const platformsDir = join(bundle.dirPath, 'platforms')
-    if (platform === 'wechat') {
+    const targetPlatform = platform === 'wechat-tuwen' ? 'xiaohongshu' : platform
+    if (targetPlatform === 'wechat') {
       writeFileSync(join(platformsDir, 'wechat.html'), content, 'utf8')
       if (wechatMeta?.styleId) {
         const meta: WechatPlatformMeta = {
@@ -543,16 +549,15 @@ export class ArticleStore {
         }
         writeFileSync(join(platformsDir, 'wechat-meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
       }
-    } else if (platform === 'xiaohongshu') {
-      writeFileSync(join(platformsDir, 'xiaohongshu.md'), content, 'utf8')
     } else {
-      writeFileSync(join(platformsDir, 'wechat-tuwen.md'), content, 'utf8')
+      writeFileSync(join(platformsDir, 'xiaohongshu.md'), content, 'utf8')
     }
     return this.getArticle(bundle.slug)
   }
 
   savePublishBrief(slug: string, channel: PlatformId, brief: PublishBrief): ArticleDetail {
     const bundle = this.ensureBundle(slug)
+    const targetChannel = channel === 'wechat-tuwen' ? 'xiaohongshu' : channel
     const state = this.readPublishPrep(bundle.dirPath)
     const nextBrief: PublishBrief = {
       audience: brief.audience.trim(),
@@ -560,17 +565,17 @@ export class ArticleStore {
       length: brief.length.trim(),
       constraints: brief.constraints.trim(),
     }
-    const previous = state[channel].brief
+    const previous = state[targetChannel].brief
     const changed = previous === null
       || previous.audience !== nextBrief.audience
       || previous.goal !== nextBrief.goal
       || previous.length !== nextBrief.length
       || previous.constraints !== nextBrief.constraints
-    state[channel] = {
-      ...state[channel],
+    state[targetChannel] = {
+      ...state[targetChannel],
       brief: nextBrief,
-      ...(changed && state[channel].plan !== null
-        ? { plan: { ...state[channel].plan, confirmedAt: null } }
+      ...(changed && state[targetChannel].plan !== null
+        ? { plan: { ...state[targetChannel].plan, confirmedAt: null } }
         : {}),
     }
     this.writePublishPrep(bundle.dirPath, state)
@@ -583,9 +588,10 @@ export class ArticleStore {
     plan: Omit<PublishPlan, 'generatedAt' | 'confirmedAt'>,
   ): ArticleDetail {
     const bundle = this.ensureBundle(slug)
+    const targetChannel = channel === 'wechat-tuwen' ? 'xiaohongshu' : channel
     const state = this.readPublishPrep(bundle.dirPath)
-    state[channel] = {
-      ...state[channel],
+    state[targetChannel] = {
+      ...state[targetChannel],
       plan: {
         claim: plan.claim.trim(),
         title: plan.title.trim(),
@@ -607,15 +613,16 @@ export class ArticleStore {
     selection?: { styleId?: string; paletteId?: string },
   ): ArticleDetail {
     const bundle = this.ensureBundle(slug)
+    const targetChannel = channel === 'wechat-tuwen' ? 'xiaohongshu' : channel
     const state = this.readPublishPrep(bundle.dirPath)
-    const plan = state[channel].plan
+    const plan = state[targetChannel].plan
     if (plan === null) {
       throw new MediaStationError(409, 'PUBLISH_PLAN_MISSING', '先生成发布方案，再确认')
     }
     const selectedStyleId = selection?.styleId?.trim() ?? ''
     const selectedPaletteId = selection?.paletteId?.trim() ?? ''
-    state[channel] = {
-      ...state[channel],
+    state[targetChannel] = {
+      ...state[targetChannel],
       plan: {
         ...plan,
         ...(selectedStyleId === '' ? {} : { styleId: selectedStyleId, styleReason: '用户手动选择的视觉方向' }),
@@ -918,6 +925,34 @@ export class ArticleStore {
     }
   }
 
+  private readLatestAigcCheck(dirPath: string): AigcDetectionReport | null {
+    const path = join(dirPath, 'checks', 'aigc-check.json')
+    if (!existsSync(path)) return null
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as AigcDetectionReport
+      if (
+        parsed === null
+        || typeof parsed !== 'object'
+        || typeof parsed.contentFingerprint !== 'string'
+        || !Array.isArray(parsed.segments)
+      ) {
+        return null
+      }
+      return parsed
+    } catch {
+      return null
+    }
+  }
+
+  saveAigcCheck(slug: string, report: AigcDetectionReport): ArticleDetail {
+    const bundle = this.ensureBundle(slug)
+    const checksDir = assertInside(bundle.dirPath, join(bundle.dirPath, 'checks'))
+    mkdirSync(checksDir, { recursive: true })
+    const target = assertInside(bundle.dirPath, join(checksDir, 'aigc-check.json'))
+    writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+    return this.getArticle(bundle.slug)
+  }
+
   private readSkillRuns(dirPath: string): SkillRunRecord[] {
     const path = join(dirPath, 'checks', 'skill-runs.json')
     if (!existsSync(path)) return []
@@ -936,10 +971,38 @@ export class ArticleStore {
     return channel as CardChannel
   }
 
+  private cardDeckDirectoryHasContent(dirPath: string): boolean {
+    if (!existsSync(dirPath)) return false
+    if (existsSync(join(dirPath, 'index.html')) || existsSync(join(dirPath, 'meta.json'))) return true
+    const outputDir = join(dirPath, 'output')
+    if (!existsSync(outputDir)) return false
+    try {
+      return readdirSync(outputDir).some((name) => IMAGE_EXTENSIONS.has(extname(name).toLowerCase()))
+    } catch {
+      return false
+    }
+  }
+
+  private cardDeckStateHasContent(deck: CardDeckState): boolean {
+    return deck.hasHtml || deck.meta !== null || deck.images.length > 0
+  }
+
+  private resolveCardDeckDirectory(dirPath: string, safeChannel: CardChannel): string {
+    const effectiveChannel = safeChannel === 'wechat-tuwen' ? 'xiaohongshu' : safeChannel
+    const canonical = assertInside(dirPath, join(dirPath, 'cards', effectiveChannel))
+    if (effectiveChannel === 'xiaohongshu') {
+      const legacy = assertInside(dirPath, join(dirPath, 'cards', 'wechat-tuwen'))
+      if (!this.cardDeckDirectoryHasContent(canonical) && this.cardDeckDirectoryHasContent(legacy)) {
+        return legacy
+      }
+    }
+    return canonical
+  }
+
   getCardDeckDirectory(slug: string, channel: string, options?: { createIfMissing?: boolean }): string {
     const safeChannel = this.assertValidCardChannel(channel)
     const bundle = this.ensureBundle(slug)
-    const cardsDir = assertInside(bundle.dirPath, join(bundle.dirPath, 'cards', safeChannel))
+    const cardsDir = this.resolveCardDeckDirectory(bundle.dirPath, safeChannel)
     if (options?.createIfMissing) {
       mkdirSync(cardsDir, { recursive: true })
     }
@@ -981,7 +1044,8 @@ export class ArticleStore {
     }
     const safeName = assertSafeName(filename, 'card image')
     assertImageExtension(safeName)
-    const outputDir = join(entry.dirPath, 'cards', safeChannel, 'output')
+    const deckDir = this.resolveCardDeckDirectory(entry.dirPath, safeChannel)
+    const outputDir = join(deckDir, 'output')
     const target = assertInside(outputDir, join(outputDir, safeName))
     if (!existsSync(target) || !statSync(target).isFile()) {
       throw new MediaStationError(404, 'CARD_IMAGE_NOT_FOUND', `Card image "${filename}" not found`)
@@ -1065,6 +1129,12 @@ export class ArticleStore {
         pairPreviewUrl,
       }
     }
+    if (
+      !this.cardDeckStateHasContent(result.xiaohongshu)
+      && this.cardDeckStateHasContent(result['wechat-tuwen'])
+    ) {
+      result.xiaohongshu = { ...result['wechat-tuwen'], channel: 'xiaohongshu' }
+    }
     return result
   }
 
@@ -1095,6 +1165,9 @@ export class ArticleStore {
       const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
       if (parsed === null || typeof parsed !== 'object') return state
       const source = parsed as Record<string, unknown>
+      const aliasVersion = typeof source.channelAliasVersion === 'number'
+        ? source.channelAliasVersion
+        : 0
       for (const channel of PUBLISH_CHANNELS) {
         const slot = source[channel]
         if (slot === null || typeof slot !== 'object') continue
@@ -1104,6 +1177,14 @@ export class ArticleStore {
           plan: normalizePublishPlan(record.plan),
         }
       }
+      if (aliasVersion < 1) {
+        const canonical = state.xiaohongshu
+        const legacy = state['wechat-tuwen']
+        state.xiaohongshu = {
+          brief: canonical.brief ?? legacy.brief,
+          plan: canonical.plan ?? legacy.plan,
+        }
+      }
     } catch (err) {
       console.warn(`[media-station] failed to read publish prep "${filePath}":`, err)
     }
@@ -1111,7 +1192,10 @@ export class ArticleStore {
   }
 
   private writePublishPrep(dirPath: string, state: PublishPrepState): void {
-    writeFileSync(join(dirPath, 'publish-prep.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+    writeFileSync(join(dirPath, 'publish-prep.json'), `${JSON.stringify({
+      ...state,
+      channelAliasVersion: 1,
+    }, null, 2)}\n`, 'utf8')
   }
 
   private readPlatforms(dirPath: string): PlatformOutputs {
@@ -1120,11 +1204,13 @@ export class ArticleStore {
     const xhsPath = join(platformsDir, 'xiaohongshu.md')
     const tuwenPath = join(platformsDir, 'wechat-tuwen.md')
 
+    const xiaohongshu = existsSync(xhsPath) ? readFileSync(xhsPath, 'utf8') : ''
+    const wechatTuwen = existsSync(tuwenPath) ? readFileSync(tuwenPath, 'utf8') : ''
     return {
       wechatHtml: existsSync(wechatPath) ? readFileSync(wechatPath, 'utf8') : '',
       wechatMeta: this.readWechatMeta(dirPath),
-      xiaohongshu: existsSync(xhsPath) ? readFileSync(xhsPath, 'utf8') : '',
-      wechatTuwen: existsSync(tuwenPath) ? readFileSync(tuwenPath, 'utf8') : '',
+      xiaohongshu: existsSync(xhsPath) ? xiaohongshu : wechatTuwen,
+      wechatTuwen,
     }
   }
 }

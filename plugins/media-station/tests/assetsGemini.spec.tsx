@@ -27,6 +27,7 @@ const article: ArticleDetail = {
   assets: [],
   extraAssets: [],
   latestAiCheck: null,
+  latestAigcCheck: null,
   latestSkillRuns: [],
   platforms: {
     wechatHtml: '',
@@ -52,6 +53,12 @@ const settings: MediaStationSettingsView = {
   topicsDir: '/tmp/vault/topics',
   dbsSkillsDir: '/tmp/skills',
   extraAssetDirs: [],
+  aigc: {
+    baseUrl: 'https://ai-gateway.edgeone.link',
+    apiKeyEnv: 'MAKERS_MODELS_KEY',
+    hasApiKey: false,
+    hasEnvKey: false,
+  },
   imageGen: {
     enabled: false,
     provider: 'gemini',
