@@ -5,7 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import DshManagerSteward from '../src/index.ts'
 import { truncateUtf8WithMarker } from '../src/memory.ts'
-import { createStewardTestHarness } from './helpers.ts'
+import { createStewardTestHarness, getTestTool } from './helpers.ts'
 
 describe('AC-2 home-repos memory isolation, search, and budget truncation', () => {
   it('injects MEMORY.md only into the Steward main session, blocks child memory access, searches topics, and enforces byte budget', async () => {
@@ -47,38 +47,22 @@ describe('AC-2 home-repos memory isolation, search, and budget truncation', () =
       const childText = [...childAssembly.sections, ...childAssembly.contexts].map(item => item.text).join('\n')
       expect(childText).not.toContain('MEM_ANCHOR_V1')
 
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-        get(name: string, scope?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
-
-      const childToolSet = await tools.resolve({
-        agent: childHandle.agent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      expect(tools.executable('steward_memory_read', childHandle.agent, childToolSet)).toBeUndefined()
-      expect(tools.executable('steward_memory_search', childHandle.agent, childToolSet)).toBeUndefined()
-      expect(tools.executable('steward_memory_write', childHandle.agent, childToolSet)).toBeUndefined()
-      expect(tools.executable('steward_spawn_session', childHandle.agent, childToolSet)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_memory_read', childHandle.agent)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_memory_search', childHandle.agent)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_memory_write', childHandle.agent)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_spawn_session', childHandle.agent)).toBeUndefined()
       await expect(
-        tools.get('steward_memory_read')!.execute({ target: 'core' }, { agent: childHandle.agent, signal: new AbortController().signal }),
+        getTestTool(fixture.ctx, 'steward_memory_read')!.execute({ target: 'core' }, { agent: childHandle.agent, signal: new AbortController().signal }),
       ).rejects.toThrow(/Steward Main/)
 
-      const mainToolSet = await tools.resolve({
-        agent: mainAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const writeTool = tools.executable('steward_memory_write', mainAgent, mainToolSet)!
+      const writeTool = getTestTool(fixture.ctx, 'steward_memory_write', mainAgent)!
       await writeTool.execute(
         { target: 'topic', topic: 'deploy', content: 'Deploy note UNIQUE_DEPLOY_KEY' },
         { agent: mainAgent, signal: new AbortController().signal },
       )
       expect(readFileSync(join(memDir, 'topics', 'deploy.md'), 'utf8')).toContain('UNIQUE_DEPLOY_KEY')
 
-      const searchTool = tools.executable('steward_memory_search', mainAgent, mainToolSet)!
+      const searchTool = getTestTool(fixture.ctx, 'steward_memory_search', mainAgent)!
       const hits = await searchTool.execute(
         { query: 'UNIQUE_DEPLOY_KEY' },
         { agent: mainAgent, signal: new AbortController().signal },
@@ -158,10 +142,6 @@ describe('AC-2b configurable memory root', () => {
           contexts: Array<{ text: string }>
         }>
       }
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
 
       const isoAgent = fixture.ctx.agents.get(brandString<SessionId>(isolatedBot.sessionId))!
       const isoAsm = await systemPrompt.assemble({ agent: isoAgent, scope: isoAgent })
@@ -185,30 +165,15 @@ describe('AC-2b configurable memory root', () => {
       expect(silentPrompt).not.toContain('SHARED_MEMORY_SECRET')
       expect(silentPrompt).not.toContain('ISOLATED_RESEARCH_MEMORY')
 
-      const silentTools = await tools.resolve({
-        agent: silentAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      expect(tools.executable('steward_memory_read', silentAgent, silentTools)).toBeUndefined()
-      expect(tools.executable('steward_memory_write', silentAgent, silentTools)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_memory_read', silentAgent)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_memory_write', silentAgent)).toBeUndefined()
 
       // Bot A writes to its isolated topic; Bot shared cannot find it via search
-      const isoTools = await tools.resolve({
-        agent: isoAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      await tools.executable('steward_memory_write', isoAgent, isoTools)!.execute(
+      await getTestTool(fixture.ctx, 'steward_memory_write', isoAgent)!.execute(
         { target: 'topic', topic: 'papers', content: 'ISO_ONLY_TOKEN' },
         { agent: isoAgent, signal: new AbortController().signal },
       )
-      const sharedTools = await tools.resolve({
-        agent: sharedAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const sharedHits = await tools.executable('steward_memory_search', sharedAgent, sharedTools)!.execute(
+      const sharedHits = await getTestTool(fixture.ctx, 'steward_memory_search', sharedAgent)!.execute(
         { query: 'ISO_ONLY_TOKEN' },
         { agent: sharedAgent, signal: new AbortController().signal },
       ) as { matches: unknown[] }

@@ -56,6 +56,7 @@ const DETECTED_ENDPOINT_FRAGMENTS: readonly string[] = [
   'cerebras.ai',
   'opencode.ai',
   'api.moonshot.',
+  'api.openai.com',
 ]
 
 /**

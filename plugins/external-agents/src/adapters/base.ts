@@ -117,7 +117,22 @@ export interface ExternalTurnRequest {
   readonly mcpServers?: readonly ExternalMcpServerConfig[]
   readonly signal: AbortSignal
   readonly onEvent: (event: ExternalTurnEvent) => void | Promise<void>
+  /** Register a handler once the CLI can accept steering during the active turn. */
+  readonly registerSteer?: (handler: ExternalSteerHandler) => void
 }
+
+export interface ExternalSteerInput {
+  readonly prompt: string
+  readonly images?: readonly ExternalImageInput[]
+}
+
+/**
+ * Accepts steering input for the currently running turn. `true` is a positive
+ * delivery acknowledgement (e.g. Claude replay, Pi/Codex protocol response, or
+ * ACP queueing that the adapter will drain before returning); adapters must
+ * resolve `false` when the turn ends before the input is accepted.
+ */
+export type ExternalSteerHandler = (input: ExternalSteerInput) => boolean | Promise<boolean>
 
 export interface ExternalTurnOutcome {
   readonly externalSessionId?: string
@@ -178,6 +193,8 @@ export interface ExternalAgentAdapter {
   readonly label: string
   readonly command: string
   readonly permissionModes: readonly AgentPermissionOption[]
+  /** Whether the adapter provides live steering through `ExternalTurnRequest.registerSteer`. */
+  readonly supportsLiveSteer?: boolean
   /** Whether the adapter accepts image inputs; omitted defaults to `true`. */
   readonly supportsImage?: boolean
   /** Selectable reasoning levels the CLI exposes for every model; absent when it has no effort control. */

@@ -36,6 +36,7 @@ import {
   type ExternalMcpServerConfig,
   type ExternalPermissionPolicy,
   type ExternalProbeResult,
+  type ExternalSteerInput,
   type ExternalTurnEvent,
   type ExternalTurnOutcome,
   type ExternalTurnRequest,
@@ -691,6 +692,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
   abstract readonly label: string
   abstract readonly command: string
   abstract readonly permissionModes: readonly AgentPermissionOption[]
+  readonly supportsLiveSteer = true
   readonly reasoning?: AgentReasoning
   readonly defaultPermissionMode?: string
 
@@ -1512,41 +1514,96 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
     }
     request.signal.addEventListener('abort', onAbort, { once: true })
 
+    let acceptingSteer = true
+    const queuedSteers: ExternalSteerInput[] = []
+    let promptInFlight = false
+    let cancelSent = false
+    const takeQueuedSteerBatch = (): ExternalSteerInput | undefined => {
+      if (queuedSteers.length === 0) return undefined
+      const batch = queuedSteers.splice(0)
+      const images = batch.flatMap(entry => entry.images ?? [])
+      return {
+        prompt: batch.map(entry => entry.prompt).filter(text => text.trim() !== '').join('\n\n'),
+        ...(images.length > 0 ? { images } : {}),
+      }
+    }
+    request.registerSteer?.(async (input) => {
+      if (!acceptingSteer || session.externalSessionId === '') return false
+      queuedSteers.push(input)
+      if (promptInFlight && !cancelSent) {
+        cancelSent = true
+        void session.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: session.externalSessionId,
+        }).catch(() => {})
+      }
+      return true
+    })
+
     try {
       await request.onEvent({ type: 'session', externalSessionId: session.externalSessionId })
       await this.applyTurnConfiguration(session, request, mode)
 
-      const promptBlocks = buildAcpPromptBlocks(request.prompt, request.images, session.supportsImage)
-      const promptResult = await session.connection.agent.request(methods.agent.session.prompt, {
-        sessionId: session.externalSessionId,
-        prompt: promptBlocks,
-      })
-
-      await session.notifyQueue
-
-      const responseUsage = extractAcpUsageEvent(promptResult)
-      if (responseUsage !== undefined) {
-        const merged = usageAccumulator.merge(responseUsage)
-        await request.onEvent({ type: 'usage', ...merged })
-      }
-
-      if (request.signal.aborted || promptResult.stopReason === 'cancelled') {
-        throw request.signal.reason ?? new DOMException('Aborted', 'AbortError')
-      }
-      if (promptResult.stopReason === 'refusal') {
-        const isResumedNoProgress =
-          request.externalSessionId !== undefined
-          && request.externalSessionId !== ''
-          && !sawOutputText
-          && !sawToolOrPermission
-          && !sawThinking
-        if (isResumedNoProgress) {
-          throw new ExternalResumeRejectedError(
-            `${this.label} refused resumed session "${request.externalSessionId}" with no activity`,
-          )
+      let promptText = request.prompt
+      let promptImages = request.images
+      for (;;) {
+        const promptBlocks = buildAcpPromptBlocks(promptText, promptImages, session.supportsImage)
+        let promptResult: { readonly stopReason?: string } & Record<string, unknown>
+        promptInFlight = true
+        cancelSent = false
+        try {
+          promptResult = await session.connection.agent.request(methods.agent.session.prompt, {
+            sessionId: session.externalSessionId,
+            prompt: promptBlocks,
+          }) as { readonly stopReason?: string } & Record<string, unknown>
+        } catch (error) {
+          promptInFlight = false
+          if (request.signal.aborted) throw error
+          const nextSteer = takeQueuedSteerBatch()
+          if (nextSteer === undefined) throw error
+          promptText = nextSteer.prompt
+          promptImages = nextSteer.images
+          continue
+        } finally {
+          promptInFlight = false
         }
-        throw new Error(`${this.label} refused to complete the request`)
+
+        await session.notifyQueue
+
+        const responseUsage = extractAcpUsageEvent(promptResult)
+        if (responseUsage !== undefined) {
+          const merged = usageAccumulator.merge(responseUsage)
+          await request.onEvent({ type: 'usage', ...merged })
+        }
+
+        if (request.signal.aborted) {
+          throw request.signal.reason ?? new DOMException('Aborted', 'AbortError')
+        }
+        const nextSteer = takeQueuedSteerBatch()
+        if (nextSteer !== undefined) {
+          promptText = nextSteer.prompt
+          promptImages = nextSteer.images
+          continue
+        }
+        if (promptResult.stopReason === 'cancelled') {
+          throw request.signal.reason ?? new DOMException('Aborted', 'AbortError')
+        }
+        if (promptResult.stopReason === 'refusal') {
+          const isResumedNoProgress =
+            request.externalSessionId !== undefined
+            && request.externalSessionId !== ''
+            && !sawOutputText
+            && !sawToolOrPermission
+            && !sawThinking
+          if (isResumedNoProgress) {
+            throw new ExternalResumeRejectedError(
+              `${this.label} refused resumed session "${request.externalSessionId}" with no activity`,
+            )
+          }
+          throw new Error(`${this.label} refused to complete the request`)
+        }
+        break
       }
+      acceptingSteer = false
 
       this.pruneNonBackgroundInFlightTools(session)
       const pendingToolCallIds = isPersistent ? [...session.inFlightTools] : undefined
@@ -1577,6 +1634,7 @@ export abstract class AcpSessionBase implements ExternalAgentAdapter {
       }
       throw explainExecFormatError(error, session.executablePath)
     } finally {
+      acceptingSteer = false
       request.signal.removeEventListener('abort', onAbort)
       session.inPrompt = false
       session.activeSink = undefined

@@ -805,6 +805,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
   readonly id = 'codex' as const
   readonly label = 'Codex'
   readonly command = 'codex'
+  readonly supportsLiveSteer = true
   readonly permissionModes = CODEX_SANDBOX_MODES
   readonly reasoning = CODEX_REASONING
   readonly defaultPermissionMode = 'workspace-write'
@@ -874,26 +875,31 @@ export class CodexAdapter implements ExternalAgentAdapter {
     const executablePath = await resolveAgentExecutable(subprocess, this.command, request.signal)
     const sandboxMode = request.permissionMode ?? (request.permissionPolicy === 'allow' ? this.defaultPermissionMode : 'read-only')
     let tempImageDir: string | undefined
-    const imagePaths: string[] = []
-    for (const [idx, img] of (request.images ?? []).entries()) {
-      if (img.hostPath !== undefined && img.hostPath !== '') {
-        imagePaths.push(img.hostPath)
-      } else {
+    let imageCounter = 0
+    const materializeImages = (images: readonly ExternalImageInput[]): string[] => {
+      const paths: string[] = []
+      for (const img of images) {
+        if (img.hostPath !== undefined && img.hostPath !== '') {
+          paths.push(img.hostPath)
+          continue
+        }
         if (tempImageDir === undefined) {
           tempImageDir = mkdtempSync(join(tmpdir(), 'dsh-codex-img-'))
         }
-        const filePath = join(tempImageDir, `img-${idx}${imageExt(img.mediaType)}`)
+        const filePath = join(tempImageDir, `img-${imageCounter++}${imageExt(img.mediaType)}`)
         writeFileSync(filePath, Buffer.from(img.base64, 'base64'))
-        imagePaths.push(filePath)
+        paths.push(filePath)
       }
+      return paths
     }
+    const imagePaths = materializeImages(request.images ?? [])
 
     const sharedHome = this.options.sharedCodexHome ?? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'))
     const taskHome = prepareCodexTaskHome(sharedHome, request.mcpServers ?? [])
 
     try {
       try {
-        return await this.runAppServerOnce(subprocess, executablePath, request, sandboxMode, imagePaths, taskHome.env, false)
+        return await this.runAppServerOnce(subprocess, executablePath, request, sandboxMode, imagePaths, materializeImages, taskHome.env, false)
       } catch (error) {
         if (
           error instanceof ResumeRejectedError
@@ -910,6 +916,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
             { ...freshRequest, prompt: `${notice}${request.prompt}` },
             sandboxMode,
             imagePaths,
+            materializeImages,
             taskHome.env,
             true,
           )
@@ -930,6 +937,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
     request: ExternalTurnRequest,
     sandboxMode: string,
     imagePaths: readonly string[],
+    materializeImages: (images: readonly ExternalImageInput[]) => readonly string[],
     codexEnv: Readonly<Record<string, string>>,
     isResumeFallback: boolean,
   ): Promise<ExternalTurnOutcome> {
@@ -988,7 +996,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
       }
     }
 
-    const sendRequest = (method: string, params: unknown, timeoutMs: number): Promise<unknown> => {
+    const sendRequest = (method: string, params: unknown, timeoutMs: number | undefined): Promise<unknown> => {
       const id = nextId++
       return new Promise<unknown>((resolve, reject) => {
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -1007,12 +1015,14 @@ export class CodexAdapter implements ExternalAgentAdapter {
           return
         }
         request.signal.addEventListener('abort', onAbort, { once: true })
-        timer = setTimeout(() => {
-          if (pending.delete(id)) {
-            cleanup()
-            reject(new Error(`codex app-server handshake timeout: ${method} did not respond after ${timeoutMs}ms`))
-          }
-        }, timeoutMs)
+        if (timeoutMs !== undefined) {
+          timer = setTimeout(() => {
+            if (pending.delete(id)) {
+              cleanup()
+              reject(new Error(`codex app-server handshake timeout: ${method} did not respond after ${timeoutMs}ms`))
+            }
+          }, timeoutMs)
+        }
 
         pending.set(id, {
           method,
@@ -1075,6 +1085,28 @@ export class CodexAdapter implements ExternalAgentAdapter {
         const suffix = lastReconnectReason ? ` (last reconnect: ${lastReconnectReason})` : ''
         rejectTurn(new Error(`codex semantic inactivity timeout after ${semanticInactivityTimeoutMs}ms${suffix}`))
       }, semanticInactivityTimeoutMs)
+    }
+
+    let steerRegistered = false
+    const registerSteerHandler = (): void => {
+      if (steerRegistered || request.registerSteer === undefined) return
+      if (activeThreadId === '' || activeTurnId === '' || turnCompleted || turnAborted) return
+      steerRegistered = true
+      request.registerSteer(async (input) => {
+        if (turnCompleted || turnAborted || activeThreadId === '' || activeTurnId === '') return false
+        try {
+          const steerImagePaths = materializeImages(input.images ?? [])
+          await sendRequest('turn/steer', {
+            threadId: activeThreadId,
+            expectedTurnId: activeTurnId,
+            input: buildCodexTurnInput(input.prompt, steerImagePaths),
+          }, undefined)
+          armSemanticTimer()
+          return true
+        } catch {
+          return false
+        }
+      })
     }
 
     const handleServerRequest = async (id: number | string, method: string, params: unknown): Promise<void> => {
@@ -1164,6 +1196,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
         gateStarted = true
         gateTurnId = getNestedString(params, 'turn', 'id') ?? ''
         activeTurnId = gateTurnId
+        registerSteerHandler()
       } else if (method === 'turn/completed') {
         if (gateStarted) {
           const tid = getNestedString(params, 'turn', 'id')
@@ -1367,6 +1400,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
         activeTurnId = startedTurnId
         gateTurnId = startedTurnId
       }
+      registerSteerHandler()
 
       await turnFinished
       clearWatchdogs()

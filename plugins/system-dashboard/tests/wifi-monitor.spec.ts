@@ -86,6 +86,84 @@ const DEFAULTS: WifiSettings = {
   pingHost: '',
 }
 
+class PingFailingWifiDriver extends FakeWifiDriver {
+  pingOk = false
+
+  override async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
+    this.actions.push(`join:${iface}:${ssid}`)
+    if (!this.preferred.includes(ssid)) return { ok: false, error: 'Could not find network' }
+    this.connected = true
+    this.ssid = ssid
+    this.pingOk = true
+    return { ok: true }
+  }
+
+  override async probeStatus(iface: string): Promise<WifiProbeResult> {
+    const base = await super.probeStatus(iface)
+    return { ...base, pingOk: base.connected ? this.pingOk : null }
+  }
+}
+
+class PersistentPingFailWifiDriver extends PingFailingWifiDriver {
+  override async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
+    this.actions.push(`join:${iface}:${ssid}`)
+    if (!this.preferred.includes(ssid)) return { ok: false, error: 'Could not find network' }
+    this.connected = true
+    this.ssid = ssid
+    return { ok: true }
+  }
+}
+
+class SlowJoinWifiDriver extends FakeWifiDriver {
+  private pendingSsid: string | null = null
+  private probesSinceJoin = 0
+
+  override async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
+    this.actions.push(`join:${iface}:${ssid}`)
+    if (!this.preferred.includes(ssid)) return { ok: false, error: 'Could not find network' }
+    this.pendingSsid = ssid
+    this.probesSinceJoin = 0
+    return { ok: true }
+  }
+
+  override async probeStatus(iface: string): Promise<WifiProbeResult> {
+    if (this.pendingSsid) {
+      this.probesSinceJoin += 1
+      if (this.probesSinceJoin >= 3) {
+        this.connected = true
+        this.ssid = this.pendingSsid
+        this.pendingSsid = null
+      }
+    }
+    return super.probeStatus(iface)
+  }
+}
+
+class DeniedPowerWifiDriver extends FakeWifiDriver {
+  override async setPower(iface: string, on: boolean): Promise<void> {
+    this.actions.push(`power:${iface}:${on ? 'on' : 'off'}`)
+    throw new Error(`Unable to toggle Wi-Fi power on ${iface}: WinRT radio access denied; netsh interface: Access is denied; Disable-NetAdapter: Access is denied`)
+  }
+}
+
+class TargetAwarePingWifiDriver extends FakeWifiDriver {
+  pingOk = false
+
+  override async joinNetwork(iface: string, ssid: string): Promise<{ ok: boolean; error?: string }> {
+    this.actions.push(`join:${iface}:${ssid}`)
+    if (!this.preferred.includes(ssid)) return { ok: false, error: 'Could not find network' }
+    this.connected = true
+    this.ssid = ssid
+    if (ssid === 'BackupWiFi') this.pingOk = true
+    return { ok: true }
+  }
+
+  override async probeStatus(iface: string): Promise<WifiProbeResult> {
+    const base = await super.probeStatus(iface)
+    return { ...base, pingOk: base.connected ? this.pingOk : null }
+  }
+}
+
 describe('WifiMonitor watchdog', () => {
   const dirs: string[] = []
 
@@ -180,5 +258,97 @@ describe('WifiMonitor watchdog', () => {
     expect(persisted.settings?.targetSsid).toBe('BackupWiFi')
     expect(persisted.settings?.failureThreshold).toBe(3)
     expect(persisted.events?.some(e => e.kind === 'manual_connect' && e.ssid === 'BackupWiFi')).toBe(true)
+  })
+
+  it('re-associates without a radio power cycle when the link is up but ping fails', async () => {
+    const driver = new PingFailingWifiDriver()
+    const { monitor } = createMonitor(driver, { pingCheckEnabled: true, failureThreshold: 1 })
+
+    await monitor.checkOnce()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(driver.actions).toEqual(['join:en1:OfficeWiFi'])
+    const view = monitor.getView()
+    expect(view.events[0]?.kind).toBe('reconnected')
+    expect(view.status.connected).toBe(true)
+  })
+
+  it('waits for a slow saved-network association instead of switching SSID after one probe', async () => {
+    const driver = new SlowJoinWifiDriver()
+    driver.connected = false
+    driver.ssid = null
+    const { monitor } = createMonitor(driver, { failureThreshold: 1, reconnectWaitMs: 5000 })
+
+    await monitor.checkOnce()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const view = monitor.getView()
+    expect(view.status.connected).toBe(true)
+    expect(view.status.ssid).toBe('OfficeWiFi')
+    expect(view.events[0]?.kind).toBe('reconnected')
+    expect(driver.actions.filter(action => action.startsWith('join:'))).toEqual(['join:en1:OfficeWiFi'])
+  })
+
+  it('falls back to saved-network rejoin when Wi-Fi power toggle is denied', async () => {
+    const driver = new DeniedPowerWifiDriver()
+    driver.connected = false
+    driver.ssid = null
+    const { monitor } = createMonitor(driver, { failureThreshold: 1 })
+
+    await monitor.checkOnce()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const view = monitor.getView()
+    expect(view.status.connected).toBe(true)
+    expect(view.events[0]?.kind).toBe('reconnected')
+    expect(driver.actions).toContain('join:en1:OfficeWiFi')
+  })
+
+  it('does not report reconnected when the ping check still fails after rejoin', async () => {
+    const driver = new PersistentPingFailWifiDriver()
+    const { monitor } = createMonitor(driver, { pingCheckEnabled: true, failureThreshold: 1, reconnectWaitMs: 1000 })
+
+    await monitor.checkOnce()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const view = monitor.getView()
+    expect(view.events[0]?.kind).toBe('recovery_failed')
+    expect(view.status.lastError).toContain('ping')
+  })
+
+  it('keeps the manual cycle off -> on semantics while the link is connected', async () => {
+    const driver = new FakeWifiDriver()
+    const { monitor } = createMonitor(driver)
+
+    await monitor.triggerRecovery()
+
+    expect(driver.actions.slice(0, 2)).toEqual(['power:en1:off', 'power:en1:on'])
+    expect(monitor.getView().events[0]?.kind).toBe('reconnected')
+  })
+
+  it('keeps targetSsid first when a ping-failing link is re-associated', async () => {
+    const driver = new TargetAwarePingWifiDriver()
+    const { monitor } = createMonitor(driver, {
+      pingCheckEnabled: true,
+      failureThreshold: 1,
+      targetSsid: 'BackupWiFi',
+      reconnectWaitMs: 1000,
+    })
+
+    await monitor.checkOnce()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(driver.actions).toEqual(['join:en1:BackupWiFi'])
+    expect(monitor.getView().events[0]?.kind).toBe('reconnected')
+  })
+
+  it('keeps targetSsid first after a manual power cycle', async () => {
+    const driver = new FakeWifiDriver()
+    const { monitor } = createMonitor(driver, { targetSsid: 'BackupWiFi' })
+
+    await monitor.triggerRecovery()
+
+    expect(driver.actions).toEqual(['power:en1:off', 'power:en1:on', 'join:en1:BackupWiFi'])
+    expect(monitor.getView().events[0]?.kind).toBe('reconnected')
   })
 })

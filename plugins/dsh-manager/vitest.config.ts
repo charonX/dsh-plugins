@@ -54,17 +54,27 @@ function resolveThrough(specifier: string): string | undefined {
 const FACADE: readonly (readonly [id: string, specifier: string])[] = [
   ['@deepseek-ai/dsh-api-session-controller/client', '@deepseek-ai/dsh-api-session-controller/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-ui-chat/client', '@deepseek-ai/dsh-client-ui-chat/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-context-menu/client', '@deepseek-ai/dsh-client-ui-context-menu/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-conversation/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-dockkit/client', '@deepseek-ai/dsh-client-ui-dockkit/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-dockkit', '@deepseek-ai/dsh-client-ui-dockkit/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-layout/client', '@deepseek-ai/dsh-client-ui-layout/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-ui-renderer/client', '@deepseek-ai/dsh-client-ui-renderer/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-responsive/client', '@deepseek-ai/dsh-client-ui-responsive/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-ui-session/client', '@deepseek-ai/dsh-client-ui-session/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-ui-session-status/client', '@deepseek-ai/dsh-client-ui-session-status/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-sidebar/client', '@deepseek-ai/dsh-client-ui-sidebar/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-theme/client', '@deepseek-ai/dsh-client-ui-theme/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-shortcuts/client', '@deepseek-ai/dsh-client-shortcuts/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-locale/client', '@deepseek-ai/dsh-client-locale/src/client/index.ts'],
   ['@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-store/src/index.ts'],
-  ['@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-slots/src/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-slots/client', '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'],
+  ['@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'],
   // The primitives alias targets a local facade, not the barrel: the barrel
   // pulls the whole markdown renderer (shiki, katex), while the bundled
   // client externals the package whole, so tests only need the icon face plus
   // SegmentedTabs — both light.
+  ['@deepseek-ai/dsh-client-ui-primitives/client', './tests/client/ui-primitives.facade.ts'],
   ['@deepseek-ai/dsh-client-ui-primitives', './tests/client/ui-primitives.facade.ts'],
   ['@deepseek-ai/dsh-client-test-runtime', '@deepseek-ai/dsh-client-test-runtime/src/index.ts'],
 ]
@@ -75,7 +85,6 @@ const SINGLETON_REACT = [
   'react/jsx-dev-runtime',
   'react-dom',
   'react-dom/client',
-  'react-dom/test-utils',
   '@testing-library/react',
   '@testing-library/dom',
   'use-sync-external-store',

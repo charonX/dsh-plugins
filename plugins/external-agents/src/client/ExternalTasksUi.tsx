@@ -1,14 +1,12 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  HoverCard,
   IconUsersOutlineRegular,
   StateDot,
-  type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
+import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ExternalTaskState } from '../types.ts'
 import type { ExternalAgentsLocaleKey } from './locales.ts'
 import { createExternalTasksStore, type ExternalTasksStore } from './external-tasks-store.ts'
@@ -38,12 +36,12 @@ function formatElapsedSeconds(startedAt: number, now: number): string {
   return `${mins}m ${secs % 60}s`
 }
 
-function dotStateForTask(status: ExternalTaskState['status']): StateDotState {
+function activityStatusForTask(status: ExternalTaskState['status']): SessionPanelActivityItemStatus {
   switch (status) {
-    case 'running': return 'ongoing'
+    case 'running': return 'running'
     case 'completed': return 'done'
-    case 'failed': return 'error'
-    case 'stopped': return 'idle'
+    case 'failed': return 'failed'
+    case 'stopped': return 'canceled'
   }
 }
 
@@ -100,26 +98,14 @@ export function ExternalTasksInputDock({
   )
 }
 
-export function ExternalTasksPanelSection({
-  sessionId,
-  useSessionStatus,
-  renderFactorySlot,
-  store,
-  t,
-}: PropsRuntime<'conversation.session.panel.section'> & PropsRenderFactories & ExternalTasksInjected & { readonly t: TranslateFn }) {
-  const running = useSessionStatus(snapshot => snapshot.get(sessionId)?.running ?? false)
-  const tasks = useExternalTasks(store, String(sessionId), running)
-  const [now, setNow] = useState(() => Date.now())
+export function ExternalTasksActivityIcon(): ReactNode {
+  return <IconUsersOutlineRegular size={16} />
+}
 
-  const hasRunning = tasks.some(task => task.status === 'running')
-  useEffect(() => {
-    if (!hasRunning) return
-    const timer = setInterval(() => { setNow(Date.now()) }, 1_000)
-    return () => { clearInterval(timer) }
-  }, [hasRunning])
-
-  if (tasks.length === 0) return null
-
+export function externalTasksToActivityItems(
+  tasks: readonly ExternalTaskState[],
+  t: TranslateFn,
+): readonly SessionPanelActivityItem[] {
   const statusText = (status: ExternalTaskState['status']): string => {
     switch (status) {
       case 'running': return t('tasksStatusRunning')
@@ -128,69 +114,31 @@ export function ExternalTasksPanelSection({
       case 'stopped': return t('tasksStatusStopped')
     }
   }
-
-  return (
-    <div className={css.panelSection} data-external-tasks-section="">
-      {tasks.map((task) => {
-        const title = task.description || task.label
-        const detail = task.lastToolName !== undefined
-          ? t('tasksLastTool', { name: task.lastToolName })
-          : task.summary
-        const detailsContent = renderFactorySlot('conversation.session.panel.details', {
-          title,
-          lines: [
-            task.label,
-            ...(task.summary ? [task.summary] : []),
-          ],
-          status: {
-            state: dotStateForTask(task.status),
-            label: statusText(task.status),
-          },
-          facts: [
-            { kind: 'duration', label: formatElapsedSeconds(task.startedAt, task.status === 'running' ? now : task.updatedAt) },
-            ...(task.totalTokens !== undefined ? [{ kind: 'tokens' as const, label: `${task.totalTokens} tok` }] : []),
-          ],
-        })
-
-        const row = (
-          <div data-session-panel-row="">
-            <span data-row-part="body">
-              <span data-row-part="icon" aria-hidden="true">
-                {task.status === 'running'
-                  ? <StateDot state="ongoing" size={14} />
-                  : <IconUsersOutlineRegular size={16} />}
-              </span>
-              <span data-row-part="lines">
-                <span data-row-part="content">{title}</span>
-                {detail !== undefined && <span data-row-part="detail">{detail}</span>}
-              </span>
-              <span data-row-part="trailing">
-                {formatElapsedSeconds(task.startedAt, task.status === 'running' ? now : task.updatedAt)}
-              </span>
-            </span>
-          </div>
-        )
-
-        return <HoverCard key={task.taskId} anchor={row} content={detailsContent} grouped />
-      })}
-    </div>
-  )
-}
-
-export function ExternalTasksPanelIndicator({
-  sessionId,
-  panelShown,
-  useSessionStatus,
-  store,
-  t,
-}: PropsRuntime<'conversation.session.panel.indicator'> & ExternalTasksInjected & { readonly t: TranslateFn }) {
-  const running = useSessionStatus(snapshot => snapshot.get(sessionId)?.running ?? false)
-  const tasks = useExternalTasks(store, String(sessionId), running)
-  const activeCount = tasks.filter(task => task.status === 'running').length
-  if (panelShown || activeCount === 0) return null
-  return (
-    <span className={css.indicatorDot} data-external-tasks-running="">
-      <span className={css.visuallyHidden}>{t('tasksIndicatorRunning', { count: activeCount })}</span>
-    </span>
-  )
+  return tasks.map((task) => {
+    const title = task.description || task.label
+    const description = [
+      task.label,
+      ...(task.lastToolName !== undefined ? [t('tasksLastTool', { name: task.lastToolName })] : []),
+      ...(task.summary ? [task.summary] : []),
+    ]
+    return {
+      id: task.taskId,
+      status: activityStatusForTask(task.status),
+      text: title,
+      time: task.status === 'running' ? task.startedAt : task.updatedAt,
+      details: {
+        title,
+        statusText: statusText(task.status),
+        description,
+        ...(task.totalTokens !== undefined || task.status !== 'running'
+          ? {
+            usage: {
+              ...(task.totalTokens !== undefined ? { tokens: task.totalTokens } : {}),
+              ...(task.status !== 'running' ? { durationMs: Math.max(0, task.updatedAt - task.startedAt) } : {}),
+            },
+          }
+          : {}),
+      },
+    }
+  })
 }

@@ -5,7 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import DshManagerSteward from '../src/index.ts'
 import { MAIN_RECORD_KEY, stewardDomain, type DispatchId } from '../src/domain.ts'
-import { createStewardTestHarness } from './helpers.ts'
+import { createStewardTestHarness, getTestTool } from './helpers.ts'
 
 describe('AC-1 & AC-4 multi-Bot CRUD, v2->v3 migration, session mutex, and model override', () => {
   it('migrates legacy v2 main and dispatch records to default bot without losing session identity', async () => {
@@ -139,16 +139,7 @@ describe('AC-1 & AC-4 multi-Bot CRUD, v2->v3 migration, session mutex, and model
 
       // Spawn inside Alpha inherits Alpha's modelOverride when not overridden
       const alphaAgent = fixture.ctx.agents.get(created.sessionId as never)!
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
-      const alphaToolSet = await tools.resolve({
-        agent: alphaAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const spawnTool = tools.executable('steward_spawn_session', alphaAgent, alphaToolSet)!
+      const spawnTool = getTestTool(fixture.ctx, 'steward_spawn_session', alphaAgent)!
       const child = await spawnTool.execute(
         { cwd: repoAlpha, title: 'Alpha audit', prompt: 'Inspect alpha repo' },
         { agent: alphaAgent, signal: new AbortController().signal },

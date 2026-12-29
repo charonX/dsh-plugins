@@ -11,6 +11,7 @@ import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { applySessionTitle, resolveAgentModelOptions, type BotManager } from './bot-manager.ts'
 import type { BotRecord, DispatchId, DispatchRecord, stewardDomain } from './domain.ts'
 import { deliverToBoundIm } from './im-delivery.ts'
+import { agentPresetFields } from './agent-preset.ts'
 import { getOptionalService } from './optional-service.ts'
 import { DEFAULT_BOT_ID, type DispatchStatus, type DispatchView } from './wire-types.ts'
 
@@ -50,6 +51,7 @@ function extractLastAssistantSummary(session: Session): string | undefined {
 
 export class SessionBridge {
   private readonly childHandles = new Map<string, AgentHandle>()
+  private readonly changeListeners = new Set<() => void>()
   private dispatchQueue = Promise.resolve()
   private disposed = false
 
@@ -58,6 +60,19 @@ export class SessionBridge {
     private readonly domain: Domain<typeof stewardDomain>,
     private readonly botManager: BotManager,
   ) {}
+
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
+  private notifyChanged(): void {
+    for (const listener of [...this.changeListeners]) {
+      listener()
+    }
+  }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.dispatchQueue.then(fn, fn)
@@ -79,6 +94,7 @@ export class SessionBridge {
     })
     this.ctx.effect(() => () => {
       this.disposed = true
+      this.changeListeners.clear()
       offStatus()
       offDisposed()
     }, 'dsh-manager: unregister session bridge listeners')
@@ -178,10 +194,12 @@ export class SessionBridge {
       reasoningEffort: owner.modelOverride?.reasoningEffort,
     })
 
+    const preset = agentPresetFields(this.ctx)
     const handle = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: resolvedCwd },
+      meta: { cwd: resolvedCwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     applySessionTitle(this.ctx, handle.agent.session, title)
     this.trackChildHandle(handle)
@@ -202,6 +220,7 @@ export class SessionBridge {
         updatedAt: now,
       }
       await this.domain.table('dispatches').put(sessionId as unknown as DispatchId, record)
+      this.notifyChanged()
       handle.agent.followup(createUserMessage({
         content: [{ type: 'text', text: input.prompt }],
         source: { kind: 'user' },
@@ -235,9 +254,11 @@ export class SessionBridge {
     const targetId = brandString<SessionId>(existing.id)
     let resolvedAgent = agents.get(targetId)
     if (resolvedAgent === undefined) {
+      const preset = agentPresetFields(this.ctx)
       const resumed = await agents.resume({
         resumeSessionId: targetId,
         agentOptions: resolveAgentModelOptions(this.ctx, callerBot.modelOverride),
+        ...(preset.setup === undefined ? {} : { setup: preset.setup }),
       })
       this.trackChildHandle(resumed)
       resolvedAgent = resumed.agent

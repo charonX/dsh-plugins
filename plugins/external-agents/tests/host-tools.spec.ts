@@ -8,8 +8,8 @@ function tool(name: string): ToolDefinition {
   return { name, description: `${name} tool` } as unknown as ToolDefinition
 }
 
-function catalogWith(definitions: ToolsService['definitions'], agents: readonly Agent[]): HostToolCatalog {
-  const tools = { definitions } as unknown as ToolsService
+function catalogWith(getAll: ToolsService['getAll'], agents: readonly Agent[]): HostToolCatalog {
+  const tools = { getAll } as unknown as ToolsService
   const ctx = {
     get: (service: string) => (service === 'tools' ? tools : { list: () => agents }),
   } as unknown as Context

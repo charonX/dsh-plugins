@@ -307,49 +307,51 @@ export class WifiMonitor {
         `Started ${trigger} Wi-Fi recovery cycle on ${iface}`,
       )
 
-      await this.driver.setPower(iface, false)
-      this.appendEvent('power_off', `Turned Wi-Fi off on ${iface}`)
-      this.persist()
-
-      await this.sleepFn(this.settings.powerCycleDelayMs, signal)
-
-      await this.driver.setPower(iface, true)
-      this.appendEvent('power_on', `Turned Wi-Fi back on on ${iface}`)
-      this.persist()
-
+      const current = await this.driver.probeStatus(iface, {
+        includeRadioDetails: true,
+        pingCheck: this.settings.pingCheckEnabled,
+        pingHost: this.settings.pingHost,
+      })
+      this.latestProbe = current
+      const targetSsid = explicitSsid ?? this.settings.targetSsid
       let connectedProbe: WifiProbeResult | undefined
-      if (!explicitSsid) {
-        const stepMs = 1000
-        const maxChecks = Math.max(1, Math.ceil(this.settings.reconnectWaitMs / stepMs))
-        for (let i = 0; i < maxChecks; i += 1) {
-          await this.sleepFn(Math.min(stepMs, this.settings.reconnectWaitMs), signal)
-          const probe = await this.driver.probeStatus(iface)
-          this.latestProbe = probe
-          if (probe.connected) {
-            connectedProbe = probe
-            break
-          }
-        }
-      } else {
-        await this.sleepFn(Math.min(1500, this.settings.reconnectWaitMs), signal)
+      const triedReconnectFirst = trigger === 'auto' && current.connected
+
+      if (triedReconnectFirst) {
+        connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid || current.ssid || '', signal)
       }
 
       if (!connectedProbe) {
-        const preferred = await this.driver.listPreferredNetworks(iface)
-        const candidates = buildCandidateSsids(explicitSsid ?? this.settings.targetSsid, preferred)
+        let powerCycleError: unknown
+        try {
+          await this.driver.setPower(iface, false)
+          this.appendEvent('power_off', `Turned Wi-Fi off on ${iface}`)
+          this.persist()
 
-        for (const ssid of candidates) {
-          if (signal.aborted) throw new Error('Aborted')
-          this.appendEvent('connect_attempt', `Attempting to join saved Wi-Fi "${ssid}"`, { ssid })
-          const joinRes = await this.driver.joinNetwork(iface, ssid)
-          if (joinRes.ok) {
-            await this.sleepFn(1500, signal)
-            const probe = await this.driver.probeStatus(iface, { includeRadioDetails: true })
-            this.latestProbe = probe
-            if (probe.connected) {
-              connectedProbe = probe
-              break
-            }
+          await this.sleepFn(this.settings.powerCycleDelayMs, signal)
+
+          await this.driver.setPower(iface, true)
+          this.appendEvent('power_on', `Turned Wi-Fi back on on ${iface}`)
+          this.persist()
+        } catch (err) {
+          powerCycleError = err
+        }
+
+        if (powerCycleError === undefined) {
+          if (explicitSsid) {
+            await this.sleepFn(Math.min(1500, this.settings.reconnectWaitMs), signal)
+          } else {
+            connectedProbe = await this.waitForHealthy(iface, this.settings.reconnectWaitMs, signal)
+          }
+          if (!connectedProbe) {
+            connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid, signal)
+          }
+        } else {
+          if (!triedReconnectFirst) {
+            connectedProbe = await this.reconnectSavedNetworks(iface, targetSsid, signal)
+          }
+          if (!connectedProbe) {
+            throw powerCycleError
           }
         }
       }
@@ -358,13 +360,17 @@ export class WifiMonitor {
       this.lastRecoveryAt = this.nowFn()
       this.recoveryCount += 1
 
-      if (connectedProbe?.connected) {
-        const finalProbe = await this.driver.probeStatus(iface, {
+      let finalProbe: WifiProbeResult | undefined
+      if (connectedProbe) {
+        finalProbe = await this.driver.probeStatus(iface, {
           includeRadioDetails: true,
           pingCheck: this.settings.pingCheckEnabled,
           pingHost: this.settings.pingHost,
         })
         this.latestProbe = finalProbe
+      }
+
+      if (finalProbe && this.isHealthy(finalProbe)) {
         this.consecutiveFailures = 0
         this.lastError = null
         this.cooldownUntil = this.nowFn() + this.settings.cooldownMs
@@ -379,7 +385,12 @@ export class WifiMonitor {
       } else {
         this.cooldownUntil = this.nowFn() + this.settings.cooldownMs
         this.phase = 'cooldown'
-        this.lastError = 'Wi-Fi did not reconnect to any saved network after power cycle'
+        const pingStillFailed = this.settings.pingCheckEnabled
+          && this.latestProbe?.connected === true
+          && this.latestProbe.pingOk === false
+        this.lastError = pingStillFailed
+          ? 'Wi-Fi reconnected but the ping check still failed'
+          : 'Wi-Fi did not reconnect to any saved network after power cycle'
         this.appendEvent('recovery_failed', this.lastError, { durationMs: elapsedMs, success: false })
         this.logger?.warn?.(`[SystemDashboard] ${this.lastError}`)
       }
@@ -399,6 +410,44 @@ export class WifiMonitor {
 
     this.persist()
     return this.getView()
+  }
+
+  private isHealthy(probe: WifiProbeResult): boolean {
+    return probe.connected && !(this.settings.pingCheckEnabled && probe.pingOk === false)
+  }
+
+  private async waitForHealthy(iface: string, timeoutMs: number, signal: AbortSignal): Promise<WifiProbeResult | undefined> {
+    const deadline = this.nowFn() + timeoutMs
+    while (this.nowFn() < deadline) {
+      const remaining = deadline - this.nowFn()
+      await this.sleepFn(Math.min(1000, remaining), signal)
+      const probe = await this.driver.probeStatus(iface, {
+        pingCheck: this.settings.pingCheckEnabled,
+        pingHost: this.settings.pingHost,
+      })
+      this.latestProbe = probe
+      if (this.isHealthy(probe)) return probe
+    }
+    return undefined
+  }
+
+  private async reconnectSavedNetworks(
+    iface: string,
+    primarySsid: string,
+    signal: AbortSignal,
+  ): Promise<WifiProbeResult | undefined> {
+    const preferred = await this.driver.listPreferredNetworks(iface)
+    const candidates = buildCandidateSsids(primarySsid, preferred)
+
+    for (const ssid of candidates) {
+      if (signal.aborted) throw new Error('Aborted')
+      this.appendEvent('connect_attempt', `Attempting to join saved Wi-Fi "${ssid}"`, { ssid })
+      const joinRes = await this.driver.joinNetwork(iface, ssid)
+      if (!joinRes.ok) continue
+      const probe = await this.waitForHealthy(iface, this.settings.reconnectWaitMs, signal)
+      if (probe) return probe
+    }
+    return undefined
   }
 
   private async resolveInterface(): Promise<string | null> {

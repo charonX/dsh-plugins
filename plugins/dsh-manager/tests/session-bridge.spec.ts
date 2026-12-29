@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import DshManagerSteward from '../src/index.ts'
-import { createStewardTestHarness } from './helpers.ts'
+import { createStewardTestHarness, getTestTool } from './helpers.ts'
 
 describe('AC-4 cross-session spawn, send, list, and stop without task scaffolding', () => {
   it('spawns clean root workspace sessions without worktree or scratch scaffolding, steers/stops them, and resets stale running dispatches on reload', async () => {
@@ -18,21 +18,12 @@ describe('AC-4 cross-session spawn, send, list, and stop without task scaffoldin
       })
       const main = await fixture.ctx.dshManagerSteward.ensureMainSession()
       const mainAgent = fixture.ctx.agents.get(brandString<SessionId>(main.sessionId))!
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
-      const mainToolSet = await tools.resolve({
-        agent: mainAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
 
-      const mainStatusTool = tools.executable('steward_main_status', mainAgent, mainToolSet)!
+      const mainStatusTool = getTestTool(fixture.ctx, 'steward_main_status', mainAgent)!
       const statusOut = await mainStatusTool.execute({}, { agent: mainAgent, signal: new AbortController().signal }) as { homeRepoRoot: string }
       expect(statusOut.homeRepoRoot).toBe(fixture.homeRepoRoot)
 
-      const spawnTool = tools.executable('steward_spawn_session', mainAgent, mainToolSet)!
+      const spawnTool = getTestTool(fixture.ctx, 'steward_spawn_session', mainAgent)!
       const spawned = await spawnTool.execute(
         { cwd: targetRepo, title: 'Fix API bug', prompt: 'Inspect code-dev.md and fix the API bug' },
         { agent: mainAgent, signal: new AbortController().signal },
@@ -47,7 +38,7 @@ describe('AC-4 cross-session spawn, send, list, and stop without task scaffoldin
       const childDriver = fixture.drivers.get(spawned.sessionId)!
       expect(childDriver.followups).toEqual(['Inspect code-dev.md and fix the API bug'])
 
-      const sendTool = tools.executable('steward_session_send', mainAgent, mainToolSet)!
+      const sendTool = getTestTool(fixture.ctx, 'steward_session_send', mainAgent)!
       await sendTool.execute(
         { sessionId: spawned.sessionId, message: 'Also verify edge cases while running' },
         { agent: mainAgent, signal: new AbortController().signal },
@@ -64,14 +55,14 @@ describe('AC-4 cross-session spawn, send, list, and stop without task scaffoldin
         'Run one more check',
       ])
 
-      const listTool = tools.executable('steward_session_list', mainAgent, mainToolSet)!
+      const listTool = getTestTool(fixture.ctx, 'steward_session_list', mainAgent)!
       const listed = await listTool.execute(
         {},
         { agent: mainAgent, signal: new AbortController().signal },
       ) as { dispatches: Array<{ sessionId: string; status: string }> }
       expect(listed.dispatches.find(d => d.sessionId === spawned.sessionId)?.status).toBe('running')
 
-      const stopTool = tools.executable('steward_session_stop', mainAgent, mainToolSet)!
+      const stopTool = getTestTool(fixture.ctx, 'steward_session_stop', mainAgent)!
       await stopTool.execute(
         { sessionId: spawned.sessionId },
         { agent: mainAgent, signal: new AbortController().signal },
@@ -119,63 +110,53 @@ describe('AC-4 cross-session spawn, send, list, and stop without task scaffoldin
       const agentB = fixture.ctx.agents.get(brandString<SessionId>(botB.sessionId))!
       const agentC = fixture.ctx.agents.get(brandString<SessionId>(botC.sessionId))!
 
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-        get(name: string, scope?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
-
-      const toolSetA = await tools.resolve({ agent: agentA, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
-      const toolSetB = await tools.resolve({ agent: agentB, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
-      const toolSetC = await tools.resolve({ agent: agentC, modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
-
-      expect(tools.executable('steward_main_status', agentC, toolSetC)).toBeDefined()
-      expect(tools.executable('steward_spawn_session', agentC, toolSetC)).toBeUndefined()
-      expect(tools.executable('steward_session_send', agentC, toolSetC)).toBeUndefined()
-      expect(tools.executable('steward_session_stop', agentC, toolSetC)).toBeUndefined()
-      const listToolC = tools.executable('steward_session_list', agentC, toolSetC)
+      expect(getTestTool(fixture.ctx, 'steward_main_status', agentC)).toBeDefined()
+      expect(getTestTool(fixture.ctx, 'steward_spawn_session', agentC)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_session_send', agentC)).toBeUndefined()
+      expect(getTestTool(fixture.ctx, 'steward_session_stop', agentC)).toBeUndefined()
+      const listToolC = getTestTool(fixture.ctx, 'steward_session_list', agentC)
       expect(listToolC).toBeDefined()
       const listC = await listToolC!.execute({}, { agent: agentC, signal: new AbortController().signal }) as { dispatches: unknown[] }
       expect(listC.dispatches).toEqual([])
 
-      const childA = await tools.executable('steward_spawn_session', agentA, toolSetA)!.execute(
+      const childA = await getTestTool(fixture.ctx, 'steward_spawn_session', agentA)!.execute(
         { cwd: targetRepo, title: 'Task A1', prompt: 'Do A1' },
         { agent: agentA, signal: new AbortController().signal },
       ) as { sessionId: string }
 
-      const childB = await tools.executable('steward_spawn_session', agentB, toolSetB)!.execute(
+      const childB = await getTestTool(fixture.ctx, 'steward_spawn_session', agentB)!.execute(
         { cwd: targetRepo, title: 'Task B1', prompt: 'Do B1' },
         { agent: agentB, signal: new AbortController().signal },
       ) as { sessionId: string }
 
-      const listA = await tools.executable('steward_session_list', agentA, toolSetA)!.execute(
+      const listA = await getTestTool(fixture.ctx, 'steward_session_list', agentA)!.execute(
         {},
         { agent: agentA, signal: new AbortController().signal },
       ) as { dispatches: Array<{ sessionId: string; botId: string }> }
       expect(listA.dispatches.map(d => d.sessionId)).toEqual([childA.sessionId])
 
-      const listB = await tools.executable('steward_session_list', agentB, toolSetB)!.execute(
+      const listB = await getTestTool(fixture.ctx, 'steward_session_list', agentB)!.execute(
         {},
         { agent: agentB, signal: new AbortController().signal },
       ) as { dispatches: Array<{ sessionId: string; botId: string }> }
       expect(listB.dispatches.map(d => d.sessionId)).toEqual([childB.sessionId])
 
       await expect(
-        tools.executable('steward_session_send', agentB, toolSetB)!.execute(
+        getTestTool(fixture.ctx, 'steward_session_send', agentB)!.execute(
           { sessionId: childA.sessionId, message: 'cross-bot hijack' },
           { agent: agentB, signal: new AbortController().signal },
         ),
       ).rejects.toThrow(/belongs to another bot/)
 
       await expect(
-        tools.executable('steward_session_stop', agentB, toolSetB)!.execute(
+        getTestTool(fixture.ctx, 'steward_session_stop', agentB)!.execute(
           { sessionId: childA.sessionId },
           { agent: agentB, signal: new AbortController().signal },
         ),
       ).rejects.toThrow(/belongs to another bot/)
 
       await expect(
-        tools.executable('steward_session_send', agentB, toolSetB)!.execute(
+        getTestTool(fixture.ctx, 'steward_session_send', agentB)!.execute(
           { sessionId: botA.sessionId, message: 'direct bot-to-bot forbidden' },
           { agent: agentB, signal: new AbortController().signal },
         ),

@@ -1,5 +1,7 @@
 # dsh-media-station 设计方案
 
+> 状态说明：本文是插件早期的产品构想记录，当前实现与用户可见行为以仓库根目录的 README.md 为准。文中 AIHOT、信源采集、自定义直连 LLM 等能力未在当前版本保留。
+
 面向 DeepSeek Harness（下称 dsh）的 **自媒体创作工作台插件（Media Station）**：将 `/Users/zhanglei/charon/code/workspace/workstation`（OPC Workstation）中成熟验证的自媒体全流程能力（信源采集、文章排重、AIHOT 热点挖掘与双打分、自媒体切入视角提炼、知识库规范脚手架、一键立项草稿与大盘指标）重构为 dsh 原生的 bundle（Host 半 + Web Client 半 + Agent 工具集）。
 
 ---

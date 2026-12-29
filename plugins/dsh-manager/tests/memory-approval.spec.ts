@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import DshManagerSteward from '../src/index.ts'
-import { createStewardTestHarness } from './helpers.ts'
+import { createStewardTestHarness, getTestTool } from './helpers.ts'
 
 describe('AC-3 core memory write native userApproval gate', () => {
   it('requires native userApproval for MEMORY.md edits while allowing direct log appends', async () => {
@@ -21,16 +21,7 @@ describe('AC-3 core memory write native userApproval gate', () => {
       })
       const main = await fixture.ctx.dshManagerSteward.ensureMainSession()
       const mainAgent = fixture.ctx.agents.get(brandString<SessionId>(main.sessionId))!
-      const tools = fixture.ctx.get('tools') as {
-        resolve(ctx: { agent: unknown; modelSelection: { provider: string; model: string }; signal: AbortSignal }): Promise<unknown>
-        executable(name: string, scope?: unknown, toolSet?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown> } | undefined
-      }
-      const mainToolSet = await tools.resolve({
-        agent: mainAgent,
-        modelSelection: { provider: 'mock', model: 'mock' },
-        signal: new AbortController().signal,
-      })
-      const writeTool = tools.executable('steward_memory_write', mainAgent, mainToolSet)!
+      const writeTool = getTestTool(fixture.ctx, 'steward_memory_write', mainAgent)!
 
       fixture.approvalOutcome = 'rejected'
       const denied = await writeTool.execute(

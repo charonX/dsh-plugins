@@ -621,6 +621,7 @@ export class PiAdapter implements ExternalAgentAdapter {
   readonly id = 'pi' as const
   readonly label = 'Pi Agent'
   readonly command = 'pi'
+  readonly supportsLiveSteer = true
   // Pi Agent exposes tool allowlists rather than a permission/approval mode system.
   readonly permissionModes = [] as const
   readonly reasoning = PI_REASONING
@@ -777,7 +778,6 @@ export class PiAdapter implements ExternalAgentAdapter {
       : undefined
 
     const images = request.images ?? []
-    const useRpc = images.length > 0
     const bridgedServers = (request.mcpServers ?? []).filter(srv => (srv.tools?.length ?? 0) > 0)
     let tempExtDir: string | undefined
     const extensionPaths: string[] = []
@@ -787,7 +787,13 @@ export class PiAdapter implements ExternalAgentAdapter {
       writeFileSync(extPath, buildPiMcpExtensionSource(bridgedServers), { encoding: 'utf8', mode: 0o600 })
       extensionPaths.push(extPath)
     }
-    const args = buildPiRunArgs(request, useRpc, extensionPaths)
+    const args = buildPiRunArgs(request, true, extensionPaths)
+    const pendingSteerResponses = new Map<string, (success: boolean) => void>()
+    const resolvePendingSteerResponses = (success: boolean): void => {
+      const entries = [...pendingSteerResponses.values()]
+      pendingSteerResponses.clear()
+      for (const resolve of entries) resolve(success)
+    }
 
     try {
       let handle: SubprocessHandle
@@ -797,7 +803,7 @@ export class PiAdapter implements ExternalAgentAdapter {
           cwd: request.cwd,
           env: buildSanitizedChildEnv(),
           stdio: {
-            stdin: useRpc ? 'pipe' : { data: request.prompt },
+            stdin: 'pipe',
             stdout: 'pipe',
             stderr: { maxBytes: 100_000 },
           },
@@ -808,51 +814,88 @@ export class PiAdapter implements ExternalAgentAdapter {
         throw diagnoseSpawnError(error, executablePath)
       }
 
-      if (useRpc) {
-        if (handle.stdin === undefined) {
-          try { handle.terminate() } catch { /* ignore */ }
-          throw new Error('pi rpc subprocess did not expose stdin pipe')
-        }
-        const rpcPrompt = JSON.stringify({
-          id: 'turn-1',
-          type: 'prompt',
-          message: request.prompt,
-          images: images.map(img => ({
-            type: 'image',
-            data: img.base64,
-            mimeType: img.mediaType,
-          })),
-        })
-        handle.stdin.write(`${rpcPrompt}\n`)
+      if (handle.stdin === undefined) {
+        try { handle.terminate() } catch { /* ignore */ }
+        throw new Error('pi rpc subprocess did not expose stdin pipe')
       }
+      const stdin = handle.stdin
+      let stdinEnded = false
+      let acceptingSteer = true
+      const endStdin = (): void => {
+        if (stdinEnded) return
+        stdinEnded = true
+        acceptingSteer = false
+        resolvePendingSteerResponses(false)
+        try { stdin.end() } catch { /* ignore */ }
+      }
+      let steerCounter = 0
+      request.registerSteer?.(async (input) => {
+        if (!acceptingSteer) return false
+        const id = `steer-${++steerCounter}`
+        const steerImages = (input.images ?? []).map(img => ({
+          type: 'image',
+          data: img.base64,
+          mimeType: img.mediaType,
+        }))
+        return await new Promise<boolean>((resolve) => {
+          pendingSteerResponses.set(id, resolve)
+          try {
+            stdin.write(`${JSON.stringify({
+              id,
+              type: 'steer',
+              message: input.prompt,
+              ...(steerImages.length > 0 ? { images: steerImages } : {}),
+            })}\n`)
+          } catch {
+            if (pendingSteerResponses.delete(id)) resolve(false)
+          }
+        })
+      })
+      const rpcPrompt = JSON.stringify({
+        id: 'turn-1',
+        type: 'prompt',
+        message: request.prompt,
+        images: images.map(img => ({
+          type: 'image',
+          data: img.base64,
+          mimeType: img.mediaType,
+        })),
+      })
+      stdin.write(`${rpcPrompt}\n`)
 
       const state: PiParseState = { sawStreamDeltas: false, lastText: '' }
       const [outcome] = await Promise.all([
         handle.done,
         readNdjsonLines(handle, async (line) => {
-          if (useRpc) {
-            try {
-              const parsed = JSON.parse(line) as Record<string, unknown>
-              const uiReply = buildPiExtensionDialogResponse(parsed)
-              if (uiReply !== undefined) {
-                try { handle.stdin?.write(`${uiReply}\n`) } catch { /* ignore */ }
-                return
-              }
-              if (parsed.type === 'response' && parsed.command === 'prompt' && parsed.success === false) {
-                state.errorText = typeof parsed.error === 'string' && parsed.error !== ''
-                  ? parsed.error
-                  : 'pi prompt command rejected'
-                try { handle.stdin?.end() } catch { /* ignore */ }
-                return
-              }
-              if (parsed.type === 'agent_settled' || (parsed.type === 'agent_end' && parsed.willRetry !== true)) {
-                if (parsed.type === 'agent_settled') {
-                  state.sawAgentEnd = true
-                }
-                try { handle.stdin?.end() } catch { /* ignore */ }
-              }
-            } catch {
+          try {
+            const parsed = JSON.parse(line) as Record<string, unknown>
+            const uiReply = buildPiExtensionDialogResponse(parsed)
+            if (uiReply !== undefined) {
+              try { stdin.write(`${uiReply}\n`) } catch { /* ignore */ }
+              return
             }
+            if (parsed.type === 'response' && parsed.command === 'prompt' && parsed.success === false) {
+              state.errorText = typeof parsed.error === 'string' && parsed.error !== ''
+                ? parsed.error
+                : 'pi prompt command rejected'
+              endStdin()
+              return
+            }
+            if (parsed.type === 'response' && parsed.command === 'steer' && typeof parsed.id === 'string') {
+              const resolveSteer = pendingSteerResponses.get(parsed.id)
+              if (resolveSteer !== undefined) {
+                pendingSteerResponses.delete(parsed.id)
+                resolveSteer(parsed.success === true)
+              }
+              return
+            }
+            if (parsed.type === 'agent_settled' || (parsed.type === 'agent_end' && parsed.willRetry !== true)) {
+              if (parsed.type === 'agent_settled') {
+                state.sawAgentEnd = true
+              }
+              endStdin()
+            }
+          } catch {
           }
           for (const event of parsePiLine(line, state)) {
             await request.onEvent(event)
@@ -890,6 +933,7 @@ export class PiAdapter implements ExternalAgentAdapter {
         finalText: state.lastText,
       }
     } finally {
+      resolvePendingSteerResponses(false)
       releaseSessionLock?.()
       if (tempExtDir !== undefined) {
         try { rmSync(tempExtDir, { recursive: true, force: true }) } catch { /* ignore */ }

@@ -3,12 +3,24 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import SessionPlugin, { type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { Storage } from '@deepseek-ai/dsh-storage'
 import * as StorageDomainPlugin from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJsonPlugin from '@deepseek-ai/dsh-storage-json'
-import ToolsPlugin from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
+import ToolsPlugin, { type ToolsService } from '@deepseek-ai/dsh-tools'
+
+export interface TestToolHandle {
+  execute(args: unknown, exec: { readonly agent?: Agent; readonly callId?: string; readonly signal: AbortSignal }): Promise<unknown>
+}
+
+export function getTestTool(ctx: Context, name: string, scope?: Agent): TestToolHandle | undefined {
+  const tools = ctx.get('tools') as ToolsService | undefined
+  return tools?.get(name, scope) as TestToolHandle | undefined
+}
 
 export interface FakeAgentDriver {
   readonly agent: Agent
@@ -87,11 +99,13 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
   await ctx.plugin(Storage)
   await ctx.plugin(StorageJsonPlugin, { root: storageDir })
   await ctx.plugin(StorageDomainPlugin, { backend: 'json' })
-  await ctx.plugin(SessionPlugin)
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionStore)
   await ctx.plugin(ToolsPlugin)
+  await ctx.plugin(NativeToolRegistryPlugin)
 
   const drivers = new Map<string, FakeAgentDriver>()
-  const persistedSessions = new Map<string, ReturnType<Context['sessions']['create']>>()
+  const persistedSessions = new Map<string, Session>()
   const createdSessions: string[] = []
   const createdAgentOptions = new Map<string, Record<string, unknown>>()
   const resumedSessions: string[] = []
@@ -112,7 +126,7 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
   let approvalOutcome: HarnessFixture['approvalOutcome'] = 'allowed-once'
 
   const createDriver = async (sessionId: SessionId, cwd: string): Promise<FakeAgentDriver> => {
-    const session = ctx.sessions.get(sessionId) ?? ctx.sessions.create(sessionId, { meta: { cwd } })
+    const session = ctx.sessions.get(sessionId) ?? await createLiveSession(ctx, { id: sessionId, meta: { cwd } })
     persistedSessions.set(sessionId, session)
     const driver: FakeAgentDriver = {
       id: sessionId,
@@ -189,6 +203,7 @@ export async function createStewardTestHarness(): Promise<HarnessFixture> {
     } as unknown as Agent
     ;(driver as { agent: Agent }).agent = agent
     drivers.set(sessionId, driver)
+    await ctx.serial('agent/created' as never, { agent: driver.agent, source: 'new' } as never)
     return driver
   }
 

@@ -14,6 +14,7 @@ import {
   type BotRecord,
   type stewardDomain,
 } from './domain.ts'
+import { agentPresetFields } from './agent-preset.ts'
 import { getOptionalService } from './optional-service.ts'
 import {
   DEFAULT_BOT_ID,
@@ -201,6 +202,7 @@ export interface UpdateBotParams {
 export class BotManager {
   private readonly liveHandles = new Map<string, AgentHandle>()
   private readonly ensuring = new Map<string, Promise<BotRecord>>()
+  private readonly changeListeners = new Set<() => void>()
   private mutationQueue = Promise.resolve()
   private migrated = false
   private disposed = false
@@ -212,8 +214,27 @@ export class BotManager {
     private readonly legacyPinnedSessionId?: string,
   ) {}
 
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
+  private notifyChanged(): void {
+    for (const listener of [...this.changeListeners]) {
+      listener()
+    }
+  }
+
+  private async putBot(key: BotKey, record: BotRecord): Promise<void> {
+    await this.domain.table('bots').put(key, record)
+    this.notifyChanged()
+  }
+
   dispose(): void {
     this.disposed = true
+    this.changeListeners.clear()
   }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -244,7 +265,7 @@ export class BotManager {
           createdAt: legacy.createdAt,
           updatedAt: legacy.updatedAt,
         }
-        await botsTable.put(DEFAULT_BOT_KEY, migratedBot)
+        await this.putBot(DEFAULT_BOT_KEY, migratedBot)
       }
       if (legacy !== undefined) {
         await mainTable.delete(MAIN_RECORD_KEY)
@@ -366,7 +387,7 @@ export class BotManager {
         updatedAt: now,
       }
       if (this.domain.table('bots').size === 0) {
-        await this.domain.table('bots').put(DEFAULT_BOT_KEY, seed)
+        await this.putBot(DEFAULT_BOT_KEY, seed)
         return seed
       }
       return this.listRecords()[0] ?? seed
@@ -416,6 +437,7 @@ export class BotManager {
       throw new Error('dsh-manager: agents service is unavailable')
     }
     const agentOptions = resolveAgentModelOptions(this.ctx, existing.modelOverride)
+    const preset = agentPresetFields(this.ctx)
 
     if (botId === DEFAULT_BOT_ID && this.legacyPinnedSessionId !== undefined) {
       const pinned = await this.ensurePinned(agents, existing, this.legacyPinnedSessionId, agentOptions)
@@ -456,7 +478,11 @@ export class BotManager {
         return existing
       }
       try {
-        const resumed = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        const resumed = await agents.resume({
+          resumeSessionId: targetId,
+          agentOptions,
+          ...(preset.setup === undefined ? {} : { setup: preset.setup }),
+        })
         const latest = this.getRecord(existing.id)
         if (this.disposed || latest === undefined || !latest.enabled) {
           await resumed.dispose().catch(() => {})
@@ -476,7 +502,8 @@ export class BotManager {
       const recreated = await agents.create({
         sessionId: targetId,
         agentOptions,
-        meta: { cwd: existing.cwd },
+        meta: { cwd: existing.cwd, ...preset.meta },
+        ...(preset.setup === undefined ? {} : { setup: preset.setup }),
       })
       const latestAfterCreate = this.getRecord(existing.id)
       if (this.disposed || latestAfterCreate === undefined || !latestAfterCreate.enabled) {
@@ -495,7 +522,8 @@ export class BotManager {
     const created = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: existing.cwd },
+      meta: { cwd: existing.cwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     if (this.disposed) {
       await created.dispose().catch(() => {})
@@ -510,7 +538,7 @@ export class BotManager {
         pinned: false,
         updatedAt: Date.now(),
       }
-      await this.domain.table('bots').put(existing.id as BotKey, next)
+      await this.putBot(existing.id as BotKey, next)
       return next
     })
     if (updated === undefined) {
@@ -537,6 +565,7 @@ export class BotManager {
     pinnedId: string,
     agentOptions: AgentOptions,
   ): Promise<BotRecord | undefined> {
+    const preset = agentPresetFields(this.ctx)
     this.assertSessionNotBoundElsewhere(existing.id, pinnedId)
     const targetId = brandString<SessionId>(pinnedId)
     const live = agents.get(targetId)
@@ -544,7 +573,11 @@ export class BotManager {
     let cwd = live?.session.header.cwd
     if (live === undefined) {
       try {
-        resumedHandle = await agents.resume({ resumeSessionId: targetId, agentOptions })
+        resumedHandle = await agents.resume({
+          resumeSessionId: targetId,
+          agentOptions,
+          ...(preset.setup === undefined ? {} : { setup: preset.setup }),
+        })
         if (this.disposed) {
           await resumedHandle.dispose().catch(() => {})
           throw new Error('dsh-manager: steward service is disposed')
@@ -587,7 +620,7 @@ export class BotManager {
           pinned: true,
           updatedAt: Date.now(),
         }
-        await this.domain.table('bots').put(existing.id as BotKey, next)
+        await this.putBot(existing.id as BotKey, next)
         return next
       })
     } catch (error) {
@@ -613,12 +646,14 @@ export class BotManager {
     nextCwd: string,
     agentOptions: AgentOptions,
   ): Promise<BotRecord> {
+    const preset = agentPresetFields(this.ctx)
     await this.disposeTrackedHandle(existing.id, existing.sessionId)
     const sessionId = synthesizeSessionIdForBot(existing.id)
     const created = await agents.create({
       sessionId,
       agentOptions,
-      meta: { cwd: nextCwd },
+      meta: { cwd: nextCwd, ...preset.meta },
+      ...(preset.setup === undefined ? {} : { setup: preset.setup }),
     })
     if (this.disposed) {
       await created.dispose().catch(() => {})
@@ -634,7 +669,7 @@ export class BotManager {
         pinned: false,
         updatedAt: Date.now(),
       }
-      await this.domain.table('bots').put(existing.id as BotKey, next)
+      await this.putBot(existing.id as BotKey, next)
       return next
     })
     if (updated === undefined) {
@@ -682,7 +717,7 @@ export class BotManager {
     await this.disposeTrackedHandle(botId, existing.sessionId)
     await this.serialize(async () => {
       const latest = this.getRecord(botId) ?? existing
-      await this.domain.table('bots').put(botId as BotKey, {
+      await this.putBot(botId as BotKey, {
         ...latest,
         sessionId: '',
         pinned: false,
@@ -720,7 +755,7 @@ export class BotManager {
         createdAt: now,
         updatedAt: now,
       }
-      await this.domain.table('bots').put(id as BotKey, record)
+      await this.putBot(id as BotKey, record)
       return record
     })
     if (created.enabled && getOptionalService<Context['agents']>(this.ctx, 'agents') !== undefined) {
@@ -769,7 +804,7 @@ export class BotManager {
         createdAt: latest.createdAt,
         updatedAt: Date.now(),
       }
-      await this.domain.table('bots').put(latest.id as BotKey, next)
+      await this.putBot(latest.id as BotKey, next)
       return next
     })
 
@@ -794,6 +829,7 @@ export class BotManager {
     await this.disposeTrackedHandle(botId, existing.sessionId)
     await this.serialize(async () => {
       await this.domain.table('bots').delete(botId as BotKey)
+      this.notifyChanged()
     })
     return true
   }
